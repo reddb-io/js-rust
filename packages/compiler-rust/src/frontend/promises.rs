@@ -2790,6 +2790,18 @@ impl Lowerer<'_> {
                 .map(|arg| {
                     let source = self.ty(arg)?;
                     self.refuse_thenable(&source, arg)?;
+                    // A callback may return T or Promise<T>. Contextualizing
+                    // its call as T projects the union before Promise.resolve
+                    // gets a chance to adopt a live promise.
+                    if let Type::Union { union_id } = &source
+                        && self.unions[*union_id]
+                            .arms
+                            .iter()
+                            .any(|arm| matches!(arm, Type::Promise { .. }))
+                    {
+                        let value = self.expression(arg)?;
+                        return self.coerce(value, Type::Dyn, arg);
+                    }
                     if contextual
                         && !matches!(**payload, Type::Void | Type::Undefined)
                         && !matches!(source, Type::Promise { .. } | Type::Null | Type::Undefined)

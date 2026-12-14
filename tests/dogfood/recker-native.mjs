@@ -7,7 +7,8 @@ import { join } from "node:path";
 
 const args = process.argv.slice(2);
 const raffel = args[2] === "--raffel";
-assert.equal(args.length, raffel ? 3 : 2, "Pass the checkout, native executable and optionally --raffel");
+const jsonLog = raffel && args[3] === "--json-log";
+assert.equal(args.length, jsonLog ? 4 : raffel ? 3 : 2, "Pass the checkout, native executable and optionally --raffel [--json-log]");
 assert.equal(process.versions.node.split(".")[0], "24", "Use Node 24 to run the original CLI");
 const [cwd, binary] = args.slice(0, 2).map(path => realpathSync(path));
 const entry = join(cwd, raffel ? "src/mcp/cli.ts" : "src/cli/bootstrap.ts");
@@ -17,6 +18,7 @@ function run(command, argv) {
   const home = mkdtempSync(join(tmpdir(), raffel ? "raffel-cli-" : "recker-cli-"));
   try {
     const env = { CI: "1", NO_COLOR: "1", TSX_DISABLE_CACHE: "1" };
+    if (jsonLog) env.LOG_FORMAT = "json";
     for (const key of ["PATH", "SystemRoot", "WINDIR", "SYSTEMDRIVE", "PROCESSOR_ARCHITECTURE", "COMSPEC", "PATHEXT"]) {
       if (process.env[key]) env[key] = process.env[key];
     }
@@ -24,6 +26,7 @@ function run(command, argv) {
       "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]) {
       env[key] = home;
     }
+    if (raffel && command === binary) env.PATH = "";
     const result = spawnSync(command, argv, {
       cwd, env, windowsHide: true, timeout: 120_000, stdio: ["ignore", "pipe", "pipe"],
     });

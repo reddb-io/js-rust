@@ -5,6 +5,7 @@ use std::collections::HashMap;
 pub(super) struct Emission<'a> {
     module: &'a Module,
     pub(super) capture_errors: bool,
+    pub(super) generated: generated_functions::Catalog,
     functions_by_name: HashMap<&'a str, &'a Function>,
     classes_by_name: HashMap<&'a str, &'a crate::ir::Class>,
     value_types: Vec<Type>,
@@ -32,9 +33,11 @@ impl<'a> Emission<'a> {
             stamp = std::time::Instant::now();
         };
         let mut capture_errors = false;
+        let mut lookup = false;
         let mut callable_functions = std::collections::HashSet::new();
         module.visit_expressions(&mut |value| {
             capture_errors |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "error.stack");
+            lookup |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "function.precompiled");
             if let Expr::Closure { fn_name, .. } = value {
                 callable_functions.insert(fn_name.clone());
             }
@@ -75,6 +78,11 @@ impl<'a> Emission<'a> {
         Self {
             module,
             capture_errors,
+            generated: if lookup {
+                generated_functions::collect(module)
+            } else {
+                Default::default()
+            },
             functions_by_name: module
                 .functions
                 .iter()

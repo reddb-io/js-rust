@@ -64,6 +64,13 @@ fn native_callable_receiver(store: &runtime::Gc<NativeRecordData>) -> NativeValu
         .map(|view| view.function)
         .unwrap_or_else(|| NativeValue::Object(store.clone()))
 }
+#[track_caller]
+fn native_check_dictionary(value: &NativeValue, tag: usize) -> runtime::Gc<NativeRecordData> {
+    if let Some(store) = native_function_properties(value) {
+        return native_callable_attach(store, value.clone(), tag);
+    }
+    native_check_shared_record(value, tag)
+}
 fn native_callable_cast(value: &NativeValue, tag: usize) -> Option<runtime::Gc<NativeRecordData>> {
     let store = native_function_properties(value)?;
     native_callable_view(&store)

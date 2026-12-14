@@ -373,9 +373,46 @@ JSR1031 js-rust: computed class prototype write is not ported
 }
 
 #[test]
+fn generated_constructors_require_an_exact_precompiled_body() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let fixture = root().join("tests/corpus/rust-native-js-precompiled-constructor");
+    for file in ["main.cjs", "schema.json"] {
+        fs::copy(fixture.join(file), dir.join(file)).unwrap();
+    }
+    let input = dir.join("main.cjs");
+    let exe = binary(dir, "precompiled");
+    let build = Command::new(compiler())
+        .arg("build")
+        .arg(&input)
+        .args(["--no-engine", "--out"])
+        .arg(&exe)
+        .output()
+        .unwrap();
+    success(&build);
+    let metadata: serde_json::Value = serde_json::from_slice(&build.stdout).unwrap();
+    assert_eq!(metadata["engine"], "none");
+    assert_eq!(metadata["externalFfi"], false);
+    assert_eq!(metadata["semanticDiagnosticsAccepted"], false);
+    let expected = Command::new(oracle()).arg(input).output().unwrap();
+    success(&expected);
+    let actual = Command::new(&exe).env("PATH", "").output().unwrap();
+    assert_eq!(actual.status.code(), expected.status.code());
+    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(actual.stderr, expected.stderr);
+    let miss = Command::new(exe)
+        .env("PATH", "")
+        .arg("\nconsole.log('unexpected')")
+        .output()
+        .unwrap();
+    assert!(!miss.status.success());
+    assert_eq!(miss.stdout, expected.stdout);
+    assert!(String::from_utf8_lossy(&miss.stderr).contains("Dynamic Function construction"));
+}
+
+#[test]
 fn function_constructor_calls_refuse_without_an_engine() {
-    // `Function(source)` and `Function.apply(null, params)` construct like
-    // `new Function`; a no-engine binary throws the same TypeError.
+    // Unknown source and indirect calls still fail without an engine.
     let temp = tempfile::tempdir().unwrap();
     let target = binary(temp.path(), "function-call-codegen");
     let build = Command::new(compiler())
@@ -3236,6 +3273,10 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-js-typed-array-typeof-probe/main.cjs",
         "rust-native-js-disguised-require/main.cjs",
         "rust-native-js-function-call-codegen/main.cjs",
+        "rust-native-js-precompiled-constructor/main.cjs",
+        "rust-native-js-prototype-reflection/main.cjs",
+        "rust-native-js-eager-export/main.cjs",
+        "rust-native-promise-all-settled/promise-handler.ts",
         "rust-native-js-function-own-to-string/main.cjs",
         "rust-native-promise-all-settled/main.ts",
         "rust-native-js-reduce-spread-accumulator/main.cjs",

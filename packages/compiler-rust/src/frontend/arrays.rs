@@ -342,7 +342,13 @@ impl Lowerer<'_> {
             let array_arm = |id| self.checker.is_array_type(id) || self.is_regex_capture_type(id);
             let array = array_arm(checked)
                 || (self.checker.ty(checked).flags.intersects(TypeFlags::UNION)
-                    && self.checker.ty(checked).types().iter().copied().any(array_arm));
+                    && self
+                        .checker
+                        .ty(checked)
+                        .types()
+                        .iter()
+                        .copied()
+                        .any(array_arm));
             if array {
                 // The checker may prove an array while its heterogeneous
                 // element union has no closed native layout. The owning value
@@ -1929,6 +1935,24 @@ impl Lowerer<'_> {
             unreachable!()
         };
         let elem = elem.as_ref().clone();
+        // The checker cannot distinguish a scalar from a nested array
+        // behind a dynamic argument. Evaluate all arguments first and
+        // decide whether to spread each one at runtime.
+        if elem == Type::Dyn
+            && values.iter().skip(1).any(|value| value.ty() == Type::Dyn)
+            && values
+                .iter()
+                .all(|value| matches!(value.ty(), Type::Dyn) || value.ty() == array_type)
+        {
+            let mut values = values.into_iter();
+            return Ok(Expr::ArrayIntrinsic {
+                method: "concat".into(),
+                receiver: Box::new(values.next().expect("concat receiver")),
+                args: values.collect(),
+                r#type: array_type,
+                loc: self.loc(node),
+            });
+        }
         let mut helper = Helper::new(
             "array_concat",
             values.iter().map(Expr::ty).collect(),

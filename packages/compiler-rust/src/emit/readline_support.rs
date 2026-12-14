@@ -1,3 +1,22 @@
+fn native_readline_on(id: f64, args: Vec<NativeValue>) -> NativeValue {
+    let name = args.first().cloned().map(native_value_string).unwrap_or_default();
+    let callback = args.get(1).cloned().unwrap_or(NativeValue::Undefined);
+    if !native_value_is_function(&callback) {
+        runtime::throw_type_error("The listener argument must be of type function".into());
+    }
+    let receiver = NativeValue::Readline(id);
+    match name.well_formed_utf8() {
+        Some("line") => runtime::readline_on_line(id, std::rc::Rc::new(move |line| {
+            native_value_call_with_this(callback.clone(), NativeValue::Readline(id), vec![NativeValue::String(line)], "readline line");
+        })),
+        Some("close") => runtime::readline_on_close(id, Box::new(move || {
+            native_value_call_with_this(callback, NativeValue::Readline(id), vec![], "readline close");
+        })),
+        _ => runtime::throw_error_code("js-rust: unsupported readline event".into(), "JSR1031"),
+    }
+    receiver
+}
+
 fn native_readline_write(stream: NativeValue, text: String) -> bool {
     if text.is_empty() || matches!(stream, NativeValue::Null | NativeValue::Undefined) {
         return true;

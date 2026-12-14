@@ -76,7 +76,7 @@ pub(super) fn apis() -> Vec<Api> {
             String,
             "url_string_to_path"
         )],
-        "Represented string file URL; URL object and options overloads refused",
+        "String file URL or standard URL object, without options",
         &["tests/corpus/rust-native-file-urls/paths.ts"],
     ));
     entries.push(Api::native(

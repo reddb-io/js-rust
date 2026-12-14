@@ -244,7 +244,7 @@ impl Lowerer<'_> {
                 "Object.getOwnPropertyDescriptor requires a native target and property key",
             ));
         }
-        let target = self.expression(args[0])?;
+        let target = self.descriptor_target(args[0])?;
         let target = self.coerce(target, Type::Dyn, args[0])?;
         let key = self.expression(args[1])?;
         if !self.reflected_property_key(&key.ty()) {
@@ -529,6 +529,27 @@ impl Lowerer<'_> {
         false
     }
 
+    // The checker models C.prototype as C for member lookup. Reflection
+    // operates on the prototype object itself, which has no instance slots.
+    // Keep the evaluated property read (including its constructor identity).
+    fn descriptor_target(&mut self, node: Node) -> Result<Expr, String> {
+        let target = self.expression(node)?;
+        if node.kind() == SyntaxKind::PropertyAccessExpression
+            && node.name().text() == "prototype"
+            && let Expr::DynCheck {
+                value,
+                r#type: Type::Object { .. },
+                ..
+            } = &target
+            && let Expr::DynKeyGet { value: owner, .. } = value.as_ref()
+            && let Expr::DynFrom { value: class, .. } = owner.as_ref()
+            && matches!(class.ty(), Type::Classval { .. })
+        {
+            return Ok(*value.clone());
+        }
+        Ok(target)
+    }
+
     pub(super) fn object_define_data(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let member = node.expression();
         if member.kind() != SyntaxKind::PropertyAccessExpression
@@ -580,7 +601,7 @@ impl Lowerer<'_> {
                     )
             });
         if args[2].kind() != SyntaxKind::ObjectLiteralExpression || attribute_only {
-            let target = self.expression(args[0])?;
+            let target = self.descriptor_target(args[0])?;
             let target = if target.ty() != Type::Dyn
                 && parameter_abi::is_javascript(node)
                 && self.dynamic_erasure_reason(&target.ty()).is_none()
@@ -743,7 +764,7 @@ impl Lowerer<'_> {
                 loc: self.loc(args[0]),
             }
         } else {
-            self.expression(args[0])?
+            self.descriptor_target(args[0])?
         };
         let record = match target.ty() {
             Type::Record { shape_id } => {
@@ -1004,7 +1025,7 @@ impl Lowerer<'_> {
         }
         let getter =
             getter.ok_or_else(|| self.refuse(node, "getter descriptor requires a getter"))?;
-        let target = self.expression(args[0])?;
+        let target = self.descriptor_target(args[0])?;
         let target_type = target.ty();
         if !matches!(
             target_type,
@@ -1186,7 +1207,7 @@ impl Lowerer<'_> {
             getter.ok_or_else(|| self.refuse(node, "accessor descriptor needs a getter"))?;
         let setter =
             setter.ok_or_else(|| self.refuse(node, "accessor descriptor needs a setter"))?;
-        let target = self.expression(args[0])?;
+        let target = self.descriptor_target(args[0])?;
         let target_type = target.ty();
         if !matches!(
             target_type,
@@ -1325,7 +1346,7 @@ impl Lowerer<'_> {
         }
         let setter =
             setter.ok_or_else(|| self.refuse(node, "setter descriptor requires a setter"))?;
-        let target = self.expression(args[0])?;
+        let target = self.descriptor_target(args[0])?;
         let target_type = target.ty();
         if !matches!(
             target_type,
@@ -1547,6 +1568,7 @@ impl Lowerer<'_> {
         let value = self.primitive_capture(value, node)?;
         if !(if matches!(name, "keys" | "values" | "entries") {
             self.reflected_keys(&value.ty())
+                || (parameter_abi::is_javascript(node) && matches!(value.ty(), Type::Object { .. }))
         } else {
             self.reflected_record(&value.ty())
         }) {

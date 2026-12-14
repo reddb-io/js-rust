@@ -3384,21 +3384,9 @@ impl Lowerer<'_> {
                 node,
             )?));
         }
-        // `if (socket.setTimeout) socket.setTimeout(0)` (ws's setSocket on a
-        // value documented as a Duplex): a member the native stream class
-        // does not declare is read from the live object, undefined on a plain
-        // stream and present on the socket that actually arrives.
-        if ty.is_none()
-            && parameter_abi::is_javascript(node)
-            && [
-                node_streams::TRANSFORM,
-                node_streams::DUPLEX,
-                node_streams::READABLE,
-                node_streams::WRITABLE,
-            ]
-            .iter()
-            .any(|stream| self.classes.subclass(&class_name, stream))
-        {
+        // JS constructors can add fields indirectly through an alias of
+        // this. Read missing layout slots from the live property store.
+        if ty.is_none() && parameter_abi::is_javascript(node) {
             let value = self.coerce(obj, Type::Dyn, node.expression())?;
             return Ok(Some(self.dynamic_get(
                 node,

@@ -3,10 +3,30 @@ fn readline_test_interface() -> f64 {
     readline_finish();
     READLINE_STATE.with(|state| state.borrow_mut().interfaces.push(ReadlineInterface {
         id: 1, closed: false, dead: false, output: false, question: None, next_line: None,
-        close_listeners: Vec::new(), buffer: Vec::new(), iterating: false,
+        line_listeners: Vec::new(), close_listeners: Vec::new(), buffer: Vec::new(), iterating: false,
         lines: VecDeque::new(),
     }));
     1.0
+}
+
+#[test]
+fn readline_line_events_snapshot_listeners_and_flush_the_tail() {
+    let id = readline_test_interface();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let output = events.clone();
+    readline_on_line(id, Rc::new(move |line| {
+        output.borrow_mut().push(line);
+        let late = output.clone();
+        readline_on_line(id, Rc::new(move |_| late.borrow_mut().push(string("late"))));
+    }));
+    let closed = events.clone();
+    readline_on_close(id, Box::new(move || closed.borrow_mut().push(string("close"))));
+    readline_stdin_data(b"one\r");
+    readline_stdin_data(b"\ntail");
+    readline_stdin_end();
+    assert_eq!(*events.borrow(), vec![string("one"), string("tail"), string("late"), string("close")]);
+    assert_eq!(Rc::strong_count(&events), 1);
+    readline_finish();
 }
 
 #[test]

@@ -2799,6 +2799,17 @@ impl<'a> Lowerer<'a> {
                 .enumerate()
                 .map(|(index, arg)| {
                     if api.lowering == builtins::Lowering::Direct {
+                        if module == "url" && member == "fileURLToPath" && index == 0 {
+                            let checked = self.checker.get_type_at_location(*arg);
+                            if self.standard_url_type(checked) {
+                                let url = self.expression(*arg)?;
+                                return Ok(Expr::ToString {
+                                    operand: Box::new(self.coerce(url, Type::Dyn, *arg)?),
+                                    r#type: Type::String,
+                                    loc: self.loc(*arg),
+                                });
+                            }
+                        }
                         if let Some(expected) = builtin.args.get(index) {
                             self.expected_expression(*arg, expected.clone())
                         } else {
@@ -5650,9 +5661,8 @@ impl<'a> Lowerer<'a> {
         if let Some(value) = self.disguised_require_call(node)? {
             return Ok(value);
         }
-        // `Function(source)` and `Function.apply(null, params)` (protobufjs's
-        // codegen) construct exactly like `new Function(...)`: a no-engine
-        // binary evaluates the arguments, then refuses with the same error.
+        // Direct calls and new Function share the ahead-of-time lookup.
+        // Preserve argument effects even for unsupported call conventions.
         if node.kind() == SyntaxKind::CallExpression {
             let callee = primitives::primitive_source(node.expression());
             let direct = self.standard_function_constructor_origin(callee, &mut HashSet::new());
@@ -5661,7 +5671,7 @@ impl<'a> Lowerer<'a> {
                 && self
                     .standard_function_constructor_origin(callee.expression(), &mut HashSet::new());
             if direct || applied {
-                return self.unsupported_function_constructor(node);
+                return self.function_constructor(node, direct);
             }
         }
         if optional_access::is_access(node) {
@@ -6162,7 +6172,7 @@ impl<'a> Lowerer<'a> {
                 }
                 if self.standard_function_constructor_origin(node.expression(), &mut HashSet::new())
                 {
-                    return self.unsupported_function_constructor(node);
+                    return self.function_constructor(node, true);
                 }
                 if parameter_abi::is_javascript(node)
                     && self.standard_buffer_value(node.expression())

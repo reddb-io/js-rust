@@ -2207,7 +2207,7 @@ fn validate_function(
             }
             Expr::LibCall {
                 r#fn, args, r#type, ..
-            } if r#fn == "function.prototype" => {
+            } if matches!(r#fn.as_str(), "function.prototype" | "function.precompiled") => {
                 for arg in args {
                     expr(arg, locals, initialized, functions, module)?;
                 }
@@ -2216,7 +2216,7 @@ fn validate_function(
                 {
                     Ok(())
                 } else {
-                    Err("invalid native function prototype read".into())
+                    Err(format!("invalid native {fn} arguments or result"))
                 }
             }
             Expr::LibCall {

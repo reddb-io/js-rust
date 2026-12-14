@@ -21,6 +21,16 @@ impl Lowerer<'_> {
         let node = receivers::reference_node(node);
         if node.kind() == SyntaxKind::Identifier {
             let symbol = self.symbol(node);
+            // A standalone JavaScript entry may have no Node declarations.
+            // Only the unresolved host global qualifies. Local bindings and
+            // TypeScript keep the declaration-based checks below.
+            if symbol == 0
+                && node.text() == "Buffer"
+                && parameter_abi::is_javascript(node)
+                && self.ambient_reference(symbol)
+            {
+                return true;
+            }
             return self.standard_buffer_symbol(symbol);
         }
         if node.kind() == SyntaxKind::PropertyAccessExpression && node.name().text() == "Buffer" {

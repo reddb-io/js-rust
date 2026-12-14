@@ -145,6 +145,9 @@ impl Lowerer<'_> {
         }
         let name = node.text().to_string();
         let symbol = self.symbol(node);
+        if name == "Buffer" && self.standard_buffer_value(node) {
+            return false;
+        }
         // JavaScript deliberately permits `typeof missingName`: an
         // unresolvable reference is observed as "undefined" instead of
         // throwing. Build tools use this for feature stamps whose spelling is
@@ -325,11 +328,17 @@ impl Lowerer<'_> {
             && self.standard_function_constructor_origin(declaration.initializer(), seen)
     }
 
-    pub(super) fn unsupported_function_constructor(&mut self, node: Node) -> Result<Expr, String> {
+    pub(super) fn function_constructor(&mut self, node: Node, direct: bool) -> Result<Expr, String> {
         self.ensure_exception_classes(node)?;
         let mut stmts = Vec::new();
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
-        if arguments
+        let mut inputs = Vec::new();
+        if direct && let [source] = arguments.as_slice()
+            && source.kind() != SyntaxKind::SpreadElement
+        {
+            let value = self.expression(*source)?;
+            inputs.push(self.coerce(value, Type::Dyn, *source)?);
+        } else if arguments
             .iter()
             .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
         {
@@ -355,9 +364,8 @@ impl Lowerer<'_> {
                 });
             }
         }
-        // The constructor always throws in a no-engine binary, but its normal
-        // completion type is still callable. Keeping that ABI lets guarded
-        // feature-detection/JIT code type-check without making it executable.
+        // The function has a callable ABI even on a path that only tests
+        // whether code generation is supported. Evaluate the input once.
         let arguments = Type::Array {
             elem: Box::new(Type::Dyn),
         };
@@ -367,11 +375,43 @@ impl Lowerer<'_> {
             ret: Box::new(Type::Dyn),
         };
         let mut helper = Helper::new(
-            "unsupported_function_constructor",
-            vec![],
+            "function_constructor",
+            inputs.iter().map(Expr::ty).collect(),
             result_type.clone(),
             self.loc(node),
         );
+        if !inputs.is_empty() {
+            let matched = helper.local("compiled", Type::Dyn, false);
+            helper.function.body.push(Stmt::VarDecl {
+                local_id: matched.id.clone(),
+                init: Expr::LibCall {
+                    r#fn: "function.precompiled".into(),
+                    args: vec![helper.read(&helper.param(0))],
+                    r#type: Type::Dyn,
+                    loc: helper.loc(),
+                },
+                loc: helper.loc(),
+            });
+            helper.function.body.push(Stmt::If {
+                cond: Expr::DynTest {
+                    value: Box::new(helper.read(&matched)),
+                    test: "function".into(),
+                    negated: false,
+                    r#type: Type::Bool,
+                    loc: helper.loc(),
+                },
+                then: vec![Stmt::Return {
+                    value: Some(Expr::DynCheck {
+                        value: Box::new(helper.read(&matched)),
+                        r#type: result_type.clone(),
+                        loc: helper.loc(),
+                    }),
+                    loc: helper.loc(),
+                }],
+                else_: None,
+                loc: helper.loc(),
+            });
+        }
         helper.function.body.push(Stmt::Throw {
             value: Expr::LibCall {
                 r#fn: "error.new".into(),
@@ -391,7 +431,7 @@ impl Lowerer<'_> {
         });
         let call = Expr::Call {
             callee: self.install_helper(helper.function),
-            args: vec![],
+            args: inputs,
             r#type: result_type.clone(),
             loc: self.loc(node),
         };

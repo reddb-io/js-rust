@@ -292,7 +292,8 @@ pub(super) fn require_calls(
         }
         if node.kind() == SyntaxKind::CallExpression
             && node.expression().kind() == SyntaxKind::Identifier
-            && ((node.expression().text() == "require" && ambient(checker, node.expression())
+            && ((node.expression().text() == "require"
+                && ambient(checker, node.expression())
                 && !unbound_esm_require(checker, node))
                 || created_require_binding(checker, node.expression()))
         {
@@ -952,7 +953,9 @@ impl Lowerer<'_> {
                         self,
                         value,
                         owner,
-                        Some(&export),
+                        // An effectful initializer executes even if nobody imports
+                        // this export. Its dependencies must survive pruning too.
+                        Self::pure_export_value(value).then_some(export.as_str()),
                         &aliases,
                         &mut edges,
                         &mut member_reads,
@@ -1135,7 +1138,7 @@ impl Lowerer<'_> {
             && left_symbol
                 .is_some_and(|symbol| self.commonjs.pruned_export_functions.contains(&symbol))
         {
-            return pure(expression.right());
+            return Self::pure_export_value(expression.right());
         }
         if left.kind() != SyntaxKind::PropertyAccessExpression
             || left.expression().kind() != SyntaxKind::Identifier
@@ -1148,27 +1151,28 @@ impl Lowerer<'_> {
         {
             return false;
         }
-        fn pure(node: Node) -> bool {
-            match node.kind() {
-                SyntaxKind::Identifier
-                | SyntaxKind::StringLiteral
-                | SyntaxKind::NumericLiteral
-                | SyntaxKind::TrueKeyword
-                | SyntaxKind::FalseKeyword
-                | SyntaxKind::NullKeyword => true,
-                SyntaxKind::PropertyAccessExpression => pure(node.expression()),
-                SyntaxKind::ElementAccessExpression => {
-                    pure(node.expression())
-                        && matches!(
-                            node.argument_expression().kind(),
-                            SyntaxKind::StringLiteral | SyntaxKind::NumericLiteral
-                        )
-                }
-                SyntaxKind::ParenthesizedExpression => pure(node.expression()),
-                _ => false,
+        Self::pure_export_value(expression.right())
+    }
+
+    fn pure_export_value(node: Node) -> bool {
+        match node.kind() {
+            SyntaxKind::Identifier
+            | SyntaxKind::StringLiteral
+            | SyntaxKind::NumericLiteral
+            | SyntaxKind::TrueKeyword
+            | SyntaxKind::FalseKeyword
+            | SyntaxKind::NullKeyword => true,
+            SyntaxKind::PropertyAccessExpression => Self::pure_export_value(node.expression()),
+            SyntaxKind::ElementAccessExpression => {
+                Self::pure_export_value(node.expression())
+                    && matches!(
+                        node.argument_expression().kind(),
+                        SyntaxKind::StringLiteral | SyntaxKind::NumericLiteral
+                    )
             }
+            SyntaxKind::ParenthesizedExpression => Self::pure_export_value(node.expression()),
+            _ => false,
         }
-        pure(expression.right())
     }
 
     pub(super) fn json_import(&mut self, node: Node, file: &str) -> Result<(), String> {

@@ -1,0 +1,9 @@
+{
+  "Group": {
+    "fields": {
+      "entries": { "rule": "repeated", "type": "string" },
+      "values": { "keyType": "string", "type": "uint32" },
+      "id": { "type": "uint32" }
+    }
+  }
+}

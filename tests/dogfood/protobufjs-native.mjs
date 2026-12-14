@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const [driver, library, scratch] = process.argv.slice(2);
+const [driver, library, scratch, loader] = process.argv.slice(2);
 assert.ok(driver && library && scratch, "Pass the Rust compiler, protobufjs entry and an isolated scratch directory");
 const cwd = resolve(scratch);
 mkdirSync(cwd, { recursive: true });
@@ -48,4 +48,28 @@ for (const name of ["basic", "wire", "schema"]) {
   assert.deepEqual(actual.stdout, expected.stdout, name);
   assert.deepEqual(actual.stderr, expected.stderr, name);
   console.log("MATCH", name, "exit", actual.status, "stdout bytes", actual.stdout.length);
+}
+
+// A separate consumer forces initialization of the descriptor graph and
+// construction of the message types before any API is invoked.
+if (loader) {
+  const file = join(cwd, "proto-loader.cjs");
+  const target = join(cwd, process.platform === "win32" ? "proto-loader.exe" : "proto-loader");
+  const entry = JSON.stringify(realpathSync(loader).replaceAll("\\", "/"));
+  writeFileSync(file, `const loader = require(${entry});
+console.log(Object.keys(loader).sort().join(","));
+console.log(typeof loader.loadSync, typeof loader.fromJSON);
+`);
+  const build = run(realpathSync(driver), ["build", file, "--no-engine", "--crate-bytes", "2300000", "--out", target]);
+  const metadata = JSON.parse(build.stdout.toString());
+  assert.equal(metadata.project, null);
+  assert.equal(metadata.engine, "none");
+  assert.equal(metadata.externalFfi, false);
+  assert.equal(metadata.semanticDiagnosticsAccepted, false);
+  const reference = run(process.execPath, [file]);
+  assert.ok(reference.stdout.includes("function function"));
+  const actual = run(target, [], { ...process.env, PATH: "" });
+  assert.deepEqual(actual.stdout, reference.stdout);
+  assert.deepEqual(actual.stderr, reference.stderr);
+  console.log("MATCH proto-loader exit", actual.status, "stdout bytes", actual.stdout.length);
 }

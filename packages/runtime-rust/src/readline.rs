@@ -5,6 +5,7 @@ struct ReadlineInterface {
     output: bool,
     question: Option<Box<dyn FnOnce(JsString)>>,
     next_line: Option<Box<dyn FnOnce(Option<JsString>)>>,
+    line_listeners: Vec<std::rc::Rc<dyn Fn(JsString)>>,
     close_listeners: Vec<Box<dyn FnOnce()>>,
     buffer: Vec<u8>,
     iterating: bool,
@@ -38,6 +39,7 @@ pub fn readline_create_with_output(output: bool) -> f64 {
             output,
             question: None,
             next_line: None,
+            line_listeners: Vec::new(),
             close_listeners: Vec::new(),
             buffer: Vec::new(),
             iterating: false,
@@ -89,13 +91,39 @@ fn readline_take_line(id: u64) -> Option<ReadlineLine> {
     })
 }
 
+pub fn readline_on_line(id: f64, callback: std::rc::Rc<dyn Fn(JsString)>) {
+    READLINE_STATE.with(|state| {
+        if let Some(id) = readline_id(id)
+            && let Some(interface) = state.borrow_mut().interfaces.iter_mut().find(|i| i.id == id)
+            && !interface.closed
+        {
+            interface.line_listeners.push(callback);
+        }
+    });
+}
+
+fn readline_deliver(id: u64, consumer: Option<ReadlineConsumer>, line: JsString) {
+    if let Some(ReadlineConsumer::Question(callback)) = consumer {
+        callback(line);
+        return;
+    }
+    // Snapshot before invoking JS callbacks. A listener can close the
+    // interface, add another listener or start a question synchronously.
+    let listeners = READLINE_STATE.with(|state| {
+        state.borrow().interfaces.iter().find(|i| i.id == id)
+            .map(|i| i.line_listeners.clone()).unwrap_or_default()
+    });
+    for listener in listeners {
+        listener(line.clone());
+    }
+    if let Some(ReadlineConsumer::Iterator(callback)) = consumer {
+        callback(Some(line));
+    }
+}
+
 fn readline_drain(id: u64) {
     while let Some((consumer, answer)) = readline_take_line(id) {
-        match consumer {
-            Some(ReadlineConsumer::Question(callback)) => callback(answer),
-            Some(ReadlineConsumer::Iterator(callback)) => callback(Some(answer)),
-            None => {},
-        }
+        readline_deliver(id, consumer, answer);
     }
 }
 
@@ -163,6 +191,7 @@ fn readline_settle_close(id: u64) {
             return (None, Vec::new());
         }
         interface.closed = true;
+        interface.line_listeners.clear();
         interface.question = None;
         interface.buffer.clear();
         (
@@ -243,10 +272,8 @@ fn readline_stdin_end() {
             if consumer.is_none() && interface.iterating { interface.lines.push_back(line.clone()); }
             Some((consumer, line))
         });
-        match last {
-            Some((Some(ReadlineConsumer::Question(callback)), line)) => callback(line),
-            Some((Some(ReadlineConsumer::Iterator(callback)), line)) => callback(Some(line)),
-            _ => {},
+        if let Some((consumer, line)) = last {
+            readline_deliver(id, consumer, line);
         }
         readline_settle_close(id);
     }

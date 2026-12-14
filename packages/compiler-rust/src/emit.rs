@@ -16,6 +16,7 @@ mod iteration;
 use context::Emission;
 mod exceptions;
 mod functions;
+mod generated_functions;
 mod generators;
 mod json_functions;
 mod layouts;

@@ -612,6 +612,8 @@ pub(super) fn expression(
                     .map(|(i, arg)| {
                         if matches!(arg.ty(), Type::Array { .. }) {
                             format!("runtime::array_concat_from(&result, &arg{i});")
+                        } else if arg.ty() == Type::Dyn {
+                            format!("match arg{i} {{ NativeValue::Array(source) => {{ runtime::array_concat_from(&result, &source); }}, value => {{ runtime::array_push(&result, value); }} }}")
                         } else {
                             format!(
                                 "runtime::array_push(&result, {});",
