@@ -27,6 +27,9 @@ fn native_weak_map_invoke(recv: &NativeValue, method: &str, args: &[NativeValue]
         NativeValue::Record(_, value) => Some(runtime::WeakKey::new(&value)),
         NativeValue::Object(value) => Some(runtime::WeakKey::new(&value)),
         NativeValue::Instance(value) => Some(runtime::WeakKey::new(&value)),
+        value if native_value_is_function(&value) => {
+            native_function_properties(&value).map(|store| runtime::WeakKey::new(&store))
+        }
         NativeValue::Undefined
         | NativeValue::Null
         | NativeValue::Number(_)

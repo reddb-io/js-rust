@@ -15,6 +15,7 @@ fn key_type(ty: &Type, records: &[ir::Record], unions: &[ir::Union]) -> bool {
         | Type::String
         | Type::Undefined
         | Type::Null
+        | Type::Func { .. }
         | Type::Object { .. } => true,
         Type::Record { shape_id } => !records[*shape_id].tuple,
         Type::Union { union_id } => unions[*union_id]

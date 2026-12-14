@@ -93,6 +93,7 @@ impl Lowerer<'_> {
                     || path.ends_with("lib.es5.d.ts")
                     || path.ends_with("lib.es2021.weakref.d.ts")
                     || (path.contains("@types/node") && path.ends_with("util.d.ts"))
+                    || path.ends_with("/@types/node/web-globals/encoding.d.ts")
                     || path.contains("bun-types")
             })
             .then(|| symbol.name.to_string())
@@ -518,15 +519,28 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
-        if name != "Uint8Array" && !args.is_empty() && args.len() <= 3 && {
-            let first = self.ty(args[0]).ok();
-            args.len() > 1 || matches!(first, Some(Type::Dyn | Type::Union { .. }))
-        } {
+        let array_like = args.len() == 1
+            && matches!(self.ty(args[0]), Ok(Type::Record { .. }));
+        if array_like
+            || (name != "Uint8Array"
+                && !args.is_empty()
+                && args.len() <= 3
+                && (args.len() > 1
+                    || matches!(self.ty(args[0]), Ok(Type::Dyn | Type::Union { .. }))))
+        {
             // `new Int32Array(memory.buffer)`, `new Float64Array(buf, off, n)`
             // and erased array-likes: a view over an ArrayBuffer, a numeric
             // length, or a copy, chosen by the live value.
-            let source = self.expression(args[0])?;
-            let source = self.coerce(source, Type::Dyn, args[0])?;
+            // An overloaded API can have a structural declaration while
+            // fulfilling with an ArrayBuffer. Let the constructor observe
+            // the actual result, including a rejected suspension, before
+            // deciding between an alias and an array-like copy.
+            let source = if array_like && args[0].kind() == SyntaxKind::AwaitExpression {
+                self.terminal_await(args[0], &Type::Dyn)?
+            } else {
+                let source = self.expression(args[0])?;
+                self.coerce(source, Type::Dyn, args[0])?
+            };
             let number = |lowerer: &mut Self, index: usize| -> Result<(Expr, Expr), String> {
                 Ok(match args.get(index) {
                     Some(arg) => (
@@ -1502,14 +1516,19 @@ impl Lowerer<'_> {
                 ));
             }
             let (method, result, values) = match method {
-                // Node's readUInt8/16BE/32BE share readUIntBE's per-width
-                // readers; an omitted offset is 0.
+                // Fixed-width unsigned reads share the variable-width
+                // operation for their byte order. An omitted offset is 0.
                 "readUInt8" | "readUint8" | "readUInt16BE" | "readUint16BE" | "readUInt32BE"
-                | "readUint32BE"
-                    if args.len() <= 1 =>
+                | "readUint32BE" | "readUInt16LE" | "readUint16LE" | "readUInt32LE"
+                | "readUint32LE"
+                    if ty == Type::bytes() && args.len() <= 1 =>
                 {
                     (
-                        "readUIntBE",
+                        if method.ends_with("LE") {
+                            "readUIntLE"
+                        } else {
+                            "readUIntBE"
+                        },
                         Type::F64,
                         vec![
                             match args.first() {
@@ -1536,13 +1555,21 @@ impl Lowerer<'_> {
                         ],
                     )
                 }
-                "readUIntBE" if args.len() == 2 => (
-                    "readUIntBE",
-                    Type::F64,
-                    args.iter()
-                        .map(|a| self.expected_expression(*a, Type::F64))
-                        .collect::<Result<Vec<_>, _>>()?,
-                ),
+                "readUIntBE" | "readUintBE" | "readUIntLE" | "readUintLE"
+                    if ty == Type::bytes() && args.len() == 2 =>
+                {
+                    (
+                        if method.ends_with("LE") {
+                            "readUIntLE"
+                        } else {
+                            "readUIntBE"
+                        },
+                        Type::F64,
+                        args.iter()
+                            .map(|a| self.expected_expression(*a, Type::F64))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    )
+                }
                 "write" if ty == Type::bytes() && (1..=4).contains(&args.len()) => {
                     if args
                         .iter()
@@ -1558,15 +1585,18 @@ impl Lowerer<'_> {
                         .collect::<Result<Vec<_>, _>>()?;
                     ("writeString", Type::F64, values)
                 }
-                // `output.writeUInt8(0, 0)` (grpc-js's message framing): Node's
-                // writeUInt8/16BE/32BE are writeUIntBE's per-width writers; an
-                // omitted offset is 0.
+                // TCP framing can use either byte order for the same width.
                 "writeUInt8" | "writeUint8" | "writeUInt16BE" | "writeUint16BE"
-                | "writeUInt32BE" | "writeUint32BE"
-                    if (1..=2).contains(&args.len()) =>
+                | "writeUInt32BE" | "writeUint32BE" | "writeUInt16LE" | "writeUint16LE"
+                | "writeUInt32LE" | "writeUint32LE"
+                    if ty == Type::bytes() && (1..=2).contains(&args.len()) =>
                 {
                     (
-                        "writeUIntBE",
+                        if method.ends_with("LE") {
+                            "writeUIntLE"
+                        } else {
+                            "writeUIntBE"
+                        },
                         Type::F64,
                         vec![
                             self.expected_expression(args[0], Type::F64)?,
@@ -1638,13 +1668,21 @@ impl Lowerer<'_> {
                     };
                     (canonical, Type::Bigint, vec![offset])
                 }
-                "writeUIntBE" if args.len() == 3 => (
-                    "writeUIntBE",
-                    Type::F64,
-                    args.iter()
-                        .map(|a| self.expected_expression(*a, Type::F64))
-                        .collect::<Result<Vec<_>, _>>()?,
-                ),
+                "writeUIntBE" | "writeUintBE" | "writeUIntLE" | "writeUintLE"
+                    if ty == Type::bytes() && args.len() == 3 =>
+                {
+                    (
+                        if method.ends_with("LE") {
+                            "writeUIntLE"
+                        } else {
+                            "writeUIntBE"
+                        },
+                        Type::F64,
+                        args.iter()
+                            .map(|a| self.expected_expression(*a, Type::F64))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    )
+                }
                 "copy" if ty == Type::bytes() && (1..=4).contains(&args.len()) => {
                     let mut values = vec![self.expected_expression(args[0], Type::bytes())?];
                     values.extend(

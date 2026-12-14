@@ -149,7 +149,7 @@ pub(super) fn strict(node: Node) -> bool {
     false
 }
 
-fn package_type_module(path: &std::path::Path) -> bool {
+pub(super) fn package_type_module(path: &std::path::Path) -> bool {
     thread_local! {
         static CACHE: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, bool>> =
             std::cell::RefCell::new(std::collections::HashMap::new());
@@ -456,21 +456,29 @@ impl Lowerer<'_> {
     /// Run after reachability closes, when every possible function target is known.
     pub(super) fn validate_call_receivers(&self, functions: &[Function]) -> Result<(), String> {
         let targets = ir::receiver_aware_function_types(functions);
+        // Keep the first diagnostic stable for normal builds. With phase
+        // tracing enabled, report every affected call in this traversal.
+        let trace = std::env::var("JS_RUST_TRACE_PHASES").is_ok_and(|v| v == "1");
+        let mut failure = None;
         for PendingCall { ty, loc, boundary } in &self.receiver_calls {
             if targets.contains(ty) || (*ty == Type::Dyn && !targets.is_empty()) {
-                return Err(format!(
+                let message = format!(
                     "JSRN1001: {}:{}..{}: {}; native subset only, no fallback",
                     loc.file,
                     loc.start,
                     loc.end,
                     boundary.reason()
-                ));
+                );
+                if !trace {
+                    return Err(message);
+                }
+                eprintln!("js-rust: receiver diagnostic: {message}");
+                failure.get_or_insert(message);
             }
         }
-        let mut failure = None;
         for function in functions {
             function.visit_expressions(&mut |value| {
-                if failure.is_some() {
+                if failure.is_some() && !trace {
                     return;
                 }
                 let (callee, loc) = match value {
@@ -483,10 +491,14 @@ impl Lowerer<'_> {
                 if let Some(receiver) = callee.call_receiver()
                     && let Some(reason) = self.dynamic_erasure_reason(&receiver.ty())
                 {
-                    failure = Some(format!(
+                    let message = format!(
                         "JSRN1001: {}:{}..{}: {} (call receiver); native subset only, no fallback",
                         loc.file, loc.start, loc.end, reason
-                    ));
+                    );
+                    if trace {
+                        eprintln!("js-rust: receiver diagnostic: {message}");
+                    }
+                    failure.get_or_insert(message);
                 }
             });
         }

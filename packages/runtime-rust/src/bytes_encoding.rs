@@ -1152,14 +1152,32 @@ mod buffer_allocation_tests {
         assert!(bytes_is_buffer(&buffer_alloc(-0.0)));
     }
     #[test]
-    fn unsupported_pool_offsets_fail_explicitly_through_typed_aliases() {
-        let value = buffer_alloc(1.0);
-        let failure =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bytes_source_offset(&value)))
-                .unwrap_err();
+    fn buffer_offsets_address_the_same_backing_store_through_typed_aliases() {
+        // Buffer.alloc has its own backing store in Node. A nested slice
+        // retains the cumulative offset, but a typed array copy starts at zero.
+        let owner = buffer_alloc(8.0);
+        let view = bytes_slice_method(&owner, 2.0, 7.0);
+        let nested = bytes_slice_method(&view, 3.0, 5.0);
+        let copy = bytes_copy(&nested);
+        assert_eq!(bytes_source_offset(&owner), 0.0);
+        assert_eq!(bytes_source_offset(&view), 2.0);
+        assert_eq!(bytes_source_offset(&nested), 5.0);
+        assert_eq!(bytes_source_offset(&copy), 0.0);
+
+        let backing = bytes_array_buffer(&nested);
+        let offset = bytes_source_offset(&nested);
+        let alias = buffer_array_buffer_view(&backing, offset, Some(bytes_len(&nested)));
+        bytes_set(&alias, 0.0, 91.0);
+        assert_eq!(bytes_get(&owner, 5.0), 91.0);
+        assert_eq!(bytes_get(&copy, 0.0), 0.0);
+
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            buffer_array_buffer_view(&backing, offset, Some(4.0));
+        }))
+        .unwrap_err();
         let caught = caught_from_panic(failure);
-        assert_eq!(caught_error_name(&caught).as_ref(), "TypeError");
-        assert!(caught_error_message(&caught).contains("not ported"));
+        assert_eq!(caught_error_name(&caught).as_ref(), "RangeError");
+        assert_eq!(caught_error_message(&caught).as_ref(), "Invalid typed array length: 4");
     }
 }
 

@@ -18,7 +18,7 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
                 "cp.execFileNative" | "cp.execFilePromise" | "cp.execNative" | "cp.execPromise"
             );
             spawn_sync |= matches!(r#fn.as_str(), "cp.spawnSyncUtf8" | "bun.spawnSync");
-            exec_file_sync |= r#fn == "cp.execFileSyncUtf8";
+            exec_file_sync |= matches!(r#fn.as_str(), "cp.execFileSyncUtf8" | "cp.execFileSyncBuffer");
             bun_stdin_write |= r#fn == "bun.stdinWrite";
             child_spawn |= r#fn == "cp.spawn";
             child_listener |= matches!(r#fn.as_str(), "child.on" | "child.once");
@@ -123,6 +123,14 @@ fn native_child_listener(child: runtime::JsChild, event: runtime::JsString, call
         runtime::throw_type_error("The listener argument must be of type function".into());
     }
     match event.well_formed_utf8().unwrap_or("") {
+        "spawn" => {
+            let traced = callback.clone();
+            runtime::child_on_spawn(
+                &child,
+                std::rc::Rc::new(move || { let _ = native_value_call(callback.clone(), vec![], "ChildProcess spawn listener"); }),
+                std::rc::Rc::new(move |tracer| traced.trace_native(tracer)),
+            );
+        }
         "exit" | "close" => {
             let invoke = callback.clone();
             let traced = callback.clone();
@@ -291,7 +299,7 @@ fn native_bun_spawn_sync(argv: runtime::JsArray<runtime::JsString>, stdin: f64, 
     ];
     NativeValue::Object(runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: fields, hash_index: NativeHashIndex::default() }))
 }
-fn native_exec_file_sync_utf8(command: runtime::JsString, args: runtime::JsArray<runtime::JsString>, options: NativeValue) -> runtime::JsString {
+fn native_exec_file_sync(command: runtime::JsString, args: runtime::JsArray<runtime::JsString>, options: NativeValue, buffer: bool) -> runtime::JsSpawnResult {
     let cwd = match native_value_get(options.clone(), runtime::string("cwd")) {
         NativeValue::Undefined => runtime::string(""),
         NativeValue::String(value) => value,
@@ -354,14 +362,14 @@ fn native_exec_file_sync_utf8(command: runtime::JsString, args: runtime::JsArray
                 let error = object.error.as_mut().expect("native Error header");
                 error.own.extend([
                     ("status".into(), status.map(NativeValue::Number).unwrap_or(NativeValue::Null)),
-                    ("stdout".into(), NativeValue::String(runtime::spawn_result_stdout(&result))),
-                    ("stderr".into(), NativeValue::String(stderr)),
+                    ("stdout".into(), if buffer { native_box_web_bytes(runtime::buffer_from_bytes(&runtime::spawn_result_stdout_bytes(&result))) } else { NativeValue::String(runtime::spawn_result_stdout(&result)) }),
+                    ("stderr".into(), if buffer { native_box_web_bytes(runtime::buffer_from_bytes(&runtime::spawn_result_stderr_bytes(&result))) } else { NativeValue::String(stderr) }),
                 ]);
             });
         }
         runtime::throw_value(value);
     }
-    runtime::spawn_result_stdout(&result)
+    result
 }
 "#);
     }
@@ -446,6 +454,34 @@ pub(super) fn expression(
                 r#fn == "child.once"
             ));
         }
+        "child.stdinWriteString" => {
+            return Some(format!(
+                r#"{{ let child = {}; let writer = runtime::child_stdin(&child).unwrap_or_else(|| runtime::throw_type_error("Cannot read properties of null (reading 'write')".into())); runtime::child_writer_write_string(&writer, &({})) }}"#,
+                expr(&args[0], function, module),
+                expr(&args[1], function, module)
+            ));
+        }
+        "child.stdinOnceDrain" => {
+            return Some(format!(
+                r#"{{
+                    let child = {};
+                    let writer = runtime::child_stdin(&child).unwrap_or_else(|| runtime::throw_type_error("Cannot read properties of null (reading 'once')".into()));
+                    let callback = {};
+                    if !native_value_is_function(&callback) {{
+                        runtime::throw_type_error("ChildProcess stdin listener must be a function".into());
+                    }}
+                    let invoked = callback.clone();
+                    runtime::child_writer_on_drain(
+                        &writer,
+                        std::rc::Rc::new(move || {{ let _ = native_value_call(invoked.clone(), vec![], "ChildProcess stdin drain listener"); }}),
+                        std::rc::Rc::new(move |tracer| callback.trace_native(tracer)),
+                        true,
+                    )
+                }}"#,
+                expr(&args[0], function, module),
+                expr(&args[1], function, module)
+            ));
+        }
         "child.stdinWriteCallback" => {
             return Some(format!(
                 "native_child_stdin_write_callback({}, {}, {})",
@@ -483,13 +519,19 @@ pub(super) fn expression(
                 expr(&args[3], function, module)
             ));
         }
-        "cp.execFileSyncUtf8" => {
-            return Some(format!(
-                "native_exec_file_sync_utf8({}, {}, {})",
+        "cp.execFileSyncUtf8" | "cp.execFileSyncBuffer" => {
+            let buffer = r#fn == "cp.execFileSyncBuffer";
+            let call = format!(
+                "native_exec_file_sync({}, {}, {}, {buffer})",
                 expr(&args[0], function, module),
                 expr(&args[1], function, module),
                 expr(&args[2], function, module)
-            ));
+            );
+            return Some(if buffer {
+                format!("runtime::buffer_from_bytes(&runtime::spawn_result_stdout_bytes(&{call}))")
+            } else {
+                format!("runtime::spawn_result_stdout(&{call})")
+            });
         }
         "bun.exited" => {
             return Some(format!(
@@ -569,14 +611,14 @@ pub(super) fn expression(
                 expr(&args[1], function, module)
             ));
         }
-        "child.stdout" | "child.stderr" => {
-            let getter = if r#fn == "child.stdout" {
-                "child_stdout"
-            } else {
-                "child_stderr"
+        "child.stdin" | "child.stdout" | "child.stderr" => {
+            let fd = match r#fn.as_str() {
+                "child.stdin" => 0,
+                "child.stdout" => 1,
+                _ => 2,
             };
             return Some(format!(
-                "runtime::{getter}(&({})).map(native_child_stream_value).unwrap_or(NativeValue::Null)",
+                "native_child_pipe(&({}), {fd})",
                 expr(&args[0], function, module)
             ));
         }

@@ -44,7 +44,12 @@ where
 enum ArrayAux<T: ArrayElement> {
     Raw(JsArray<T>),
     FrozenTemplate { raw: Option<JsArray<T>> },
-    RegexMatch { index: f64, input: JsString, groups: Vec<(JsString, usize)> },
+    RegexMatch {
+        index: f64,
+        input: JsString,
+        groups: Vec<(JsString, usize)>,
+        named: Vec<(JsString, Option<JsString>)>,
+    },
 }
 
 const ARRAY_HOLE: u8 = 0;

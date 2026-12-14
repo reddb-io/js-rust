@@ -377,6 +377,10 @@ impl Lowerer<'_> {
             .map(|shape| Type::Record { shape_id: *shape })
     }
 
+    pub(super) fn is_compiled_enum_statement(&self, node: Node) -> bool {
+        self.enums.statements.contains_key(&declarations::Key::of(node))
+    }
+
     pub(super) fn enum_statement(&mut self, node: Node) -> Result<Option<Vec<Stmt>>, String> {
         let Some(definition) = self
             .enums

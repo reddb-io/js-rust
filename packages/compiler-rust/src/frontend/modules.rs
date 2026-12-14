@@ -39,6 +39,7 @@ pub(super) struct ModulePlan {
     /// `import('tsx/esm/api')` (raffel's inspect loader): targets outside the
     /// native lazy-evaluation subset reject with JSR1031 when the import runs.
     pub unported_lazy_imports: HashSet<declarations::Key>,
+    deferred_imports: Vec<(declarations::Key, Node)>,
     /// Source paths of those targets; they are never lowered or evaluated.
     pub unported_lazy_targets: HashSet<String>,
     /// ES modules in those targets' evaluation graphs that nothing executed
@@ -202,13 +203,47 @@ pub(crate) fn runtime_specifier(node: Node) -> Option<Node> {
     (!specifier.is_nil()).then_some(specifier)
 }
 
+/// Only drop an options expression if it is exactly the inert JSON attribute.
+/// Computed names, spread properties and extra fields can have side effects.
+pub(super) fn json_import_attributes(args: &[Node]) -> bool {
+    fn single_property(node: Node, key: &str) -> Option<Node> {
+        if node.kind() != SyntaxKind::ObjectLiteralExpression {
+            return None;
+        }
+        let properties = node.properties().into_iter().collect::<Vec<_>>();
+        let [field] = properties.as_slice() else {
+            return None;
+        };
+        (field.kind() == SyntaxKind::PropertyAssignment
+            && matches!(
+                field.name().kind(),
+                SyntaxKind::Identifier | SyntaxKind::StringLiteral
+            )
+            && field.name().text() == key)
+            .then(|| field.initializer())
+    }
+    let [specifier, options] = args else {
+        return false;
+    };
+    matches!(
+        specifier.kind(),
+        SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
+    ) && specifier.text().ends_with(".json")
+        && single_property(*options, "with")
+            .and_then(|attributes| single_property(attributes, "type"))
+            .is_some_and(|value| {
+                value.kind() == SyntaxKind::StringLiteral && value.text() == "json"
+            })
+}
+
 pub(crate) fn dynamic_imports(file: Node) -> Vec<(Node, Node)> {
     fn visit(node: Node, imports: &mut Vec<(Node, Node)>) {
         if node.kind() == SyntaxKind::CallExpression
             && node.expression().kind() == SyntaxKind::ImportKeyword
         {
             let args = node.arguments().into_iter().collect::<Vec<_>>();
-            if let [specifier] = args.as_slice()
+            if let Some(specifier) = args.first()
+                && (args.len() == 1 || json_import_attributes(&args))
                 && matches!(
                     specifier.kind(),
                     SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
@@ -443,6 +478,7 @@ impl ModulePlan {
             dynamic_commonjs: HashMap::new(),
             missing_dynamic_imports: HashSet::new(),
             unported_lazy_imports: HashSet::new(),
+            deferred_imports: Vec::new(),
             unported_lazy_targets: HashSet::new(),
             unported_lazy_modules: Vec::new(),
             missing_requires: HashMap::new(),
@@ -474,6 +510,19 @@ impl ModulePlan {
             .into_iter()
             .map(|index| plan.graph_files[index])
             .collect();
+        // visit() classifies dynamic imports before the static graph is
+        // complete. A module already scheduled by a static edge needs no
+        // second initializer, even if its exports include mutable bindings.
+        if !plan.deferred_imports.is_empty() {
+            let static_targets = plan.execution_order.iter().copied().collect::<HashSet<_>>();
+            for (key, target) in plan.deferred_imports.drain(..) {
+                if !static_targets.contains(&target) {
+                    plan.unported_lazy_imports.insert(key);
+                    plan.unported_lazy_targets
+                        .insert(source_file_info(target).file_name.to_string());
+                }
+            }
+        }
         let mut seen_targets = HashSet::new();
         let dynamic_targets = plan
             .graph
@@ -639,7 +688,9 @@ impl ModulePlan {
                 }
                 let target = resolved_dynamic_target(file, specifier);
                 if !target.is_nil() && target.kind() == SyntaxKind::SourceFile {
-                    if commonjs::is_module(target) {
+                    if commonjs::is_module(target)
+                        || source_file_info(target).file_name.ends_with(".json")
+                    {
                         continue;
                     }
                     let dependency = self.schedule(checker, target, visited);
@@ -780,6 +831,11 @@ impl ModulePlan {
             let target_path = (!target.is_nil())
                 .then(|| source_file_info(target).file_name.to_string())
                 .unwrap_or_default();
+            if target_path.ends_with(".json") && call.arguments().len() == 2 {
+                self.dynamic_commonjs
+                    .insert(declarations::Key::of(call), target);
+                continue;
+            }
             if !target.is_nil()
                 && target.kind() == SyntaxKind::SourceFile
                 && commonjs::is_module(target)
@@ -828,11 +884,8 @@ impl ModulePlan {
                 && !inert_dynamic_module(target)
                 && !simple_lazy_module(target, false)
             {
-                // The program compiles; this import() rejects with JSR1031.
-                self.unported_lazy_imports
-                    .insert(declarations::Key::of(call));
-                self.unported_lazy_targets
-                    .insert(source_file_info(target).file_name.to_string());
+                // Defer the refusal until all static imports are known.
+                self.deferred_imports.push((declarations::Key::of(call), target));
                 continue;
             }
             self.visit(checker, target, active, visited, allow_unsupported_lazy)?;

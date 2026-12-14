@@ -33,8 +33,8 @@ pub(in crate::frontend) struct Checkpoint {
     records: usize,
     unions: usize,
     types: usize,
-    classes: classes::ClassGraph,
-    namespaces: namespace_values::NamespaceValues,
+    classes: Snapshot<classes::ClassGraph>,
+    namespaces: Snapshot<namespace_values::NamespaceValues>,
     globals: usize,
     lifted: usize,
 }

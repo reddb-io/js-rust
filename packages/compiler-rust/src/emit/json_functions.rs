@@ -2,22 +2,7 @@
 use super::*;
 use std::fmt::Write;
 pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
-    let mut used = false;
-    module.visit_expressions(&mut |expr| {
-        if let Expr::LibCall { r#fn, .. } = expr {
-            used |= matches!(
-                r#fn.as_str(),
-                "json.stringifyNative"
-                    | "json.parseNative"
-                    | "json.rawJSONNative"
-                    | "json.isRawJSONNative"
-                    | "bun.tomlParse"
-            );
-        }
-    });
-    if !used {
-        return;
-    }
+    // Dynamic Fetch methods also use JSON, even in modules without JSON.* calls.
     out.push_str(include_str!("../json_values_support.rs"));
     out.push_str("fn native_json_kind(value: &NativeValue) -> runtime::NativeJsonKind { use runtime::NativeJsonKind as K; match value { NativeValue::Undefined => K::Undefined, NativeValue::Null => K::Null, NativeValue::Boolean(v) => K::Boolean(*v), NativeValue::Number(v) => K::Number(*v), NativeValue::String(v) => K::String(runtime::string(v)), NativeValue::Symbol(_) => K::Symbol, NativeValue::BigInt(_) => K::BigInt, NativeValue::Callable(_) => K::Function, NativeValue::FormData(v) | NativeValue::FormDataIterator(v, _, _) => K::Object { identity: v.identity() }, NativeValue::Array(v) => K::Array { identity: v.identity(), length: runtime::array_len(v) as usize }, NativeValue::RawJson(v) => K::Object { identity: v.identity() }, NativeValue::Object(v) => K::Object { identity: v.identity() }, NativeValue::Record(_,v) => K::Object { identity: v.identity() }, NativeValue::Map(v) => K::Object { identity: v.identity() }, NativeValue::Promise(v) => K::Object { identity: runtime::promise_view_identity(v) }, NativeValue::Regex(v) => K::Object { identity: std::rc::Rc::as_ptr(v) as usize },\n");
     for (index, ty) in values::types(module).iter().enumerate() {

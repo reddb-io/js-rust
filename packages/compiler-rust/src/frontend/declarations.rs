@@ -379,6 +379,10 @@ pub(super) fn snapshot(
         }
         let mut lowerer = Lowerer::new(checker, source, console_prelude);
         lowerer.declaration_abi = true;
+        // Collect owning interfaces before caching any exported signature.
+        // A JS class may declare its implements clause only in the paired
+        // .d.ts. Its instances must keep their identity across calls too.
+        lowerer.inventory_implemented_interfaces(&files);
         let mut exports = Vec::new();
         let mut members = Vec::new();
         for file in &files {
@@ -787,6 +791,10 @@ pub(super) fn snapshot(
                 return true;
             }
             match t {
+                // The intrinsic Error instance has the same reserved class
+                // name in both programs. Rejecting it inside a public tuple
+                // loses the distinct signatures of getter and setter slots.
+                Type::Object { class_name } if class_name == "%Error" => true,
                 Type::Object { .. } | Type::Classval { .. } => false,
                 Type::Func { params, ret, .. } => {
                     params.iter().all(|p| portable(p, records, unions, seen))
@@ -844,12 +852,46 @@ pub(super) fn snapshot(
             projection_cache: &mut HashMap<TypeId, bool>,
             portable_cache: &mut HashMap<Type, bool>,
         ) {
+            // A generic JS function may take an erased argument while its
+            // declaration supplies the only concrete layout for new Map().
+            // Allocate that layout before the map escapes into a closure.
+            if !lowerer.declaration_abi
+                && node.kind() == SyntaxKind::NewExpression
+                && node.parent().kind() == SyntaxKind::CallExpression
+                && node.expression().kind() == SyntaxKind::Identifier
+                && node.expression().text() == "Map"
+                && node.type_arguments().is_empty()
+                && node.arguments().is_empty()
+            {
+                let context = lowerer
+                    .checker
+                    .get_contextual_type(node, source_frontend::flags::ContextFlags::NONE);
+                if context.0 != 0
+                    && let Some(ty @ Type::Map { .. }) = lowerer.type_id(context)
+                    && portable_cached(&ty, &lowerer.records, &lowerer.unions, portable_cache)
+                {
+                    out.insert(Key::of(node), ty);
+                }
+            }
             if !lowerer.declaration_abi
                 && node.kind() == SyntaxKind::ObjectLiteralExpression
                 && let Some(choice) = lowerer.contextual_union_literal(node)
                 && portable_cached(&choice, &lowerer.records, &lowerer.unions, portable_cache)
             {
                 lowerer.literal_choices.insert(Key::of(node), choice);
+            }
+            // A typed handler assigned into a union-valued dictionary may
+            // lose its imported parameter types in the implementation graph.
+            // Keep only a unique, portable signature from the checked graph.
+            if lowerer.declaration_abi
+                && matches!(node.kind(), SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression)
+                && node.parent().kind() == SyntaxKind::BinaryExpression
+                && node.parent().operator_token().kind() == SyntaxKind::EqualsToken
+                && node.parent().right() == node
+                && let Some(ty) = lowerer.checked_handler_signature(node)
+                && portable_cached(&ty, &lowerer.records, &lowerer.unions, portable_cache)
+            {
+                out.insert(Key::of(node), ty);
             }
             if matches!(
                 node.kind(),
@@ -882,9 +924,6 @@ pub(super) fn snapshot(
         // concrete consumer views separately so that transport-mode cache
         // entries never erase local class or container storage.
         let mut projections = HashMap::new();
-        // Interfaces implemented by classes are owning values in every
-        // lowerer; project them consistently with the main pipeline.
-        lowerer.inventory_implemented_interfaces(&files);
         for transport in [true, false] {
             if std::env::var("JS_RUST_TRACE_PHASES").is_ok_and(|value| value == "1") {
                 eprintln!(
@@ -894,7 +933,7 @@ pub(super) fn snapshot(
             }
             lowerer.declaration_abi = transport;
             if !transport {
-                lowerer.types = type_graph::TypeCache::default();
+                lowerer.types = Snapshot::default();
             }
             let mut projection_cache = HashMap::new();
             let mut portable_cache = HashMap::new();
@@ -927,8 +966,8 @@ pub(super) fn snapshot(
             edges,
             exports,
             members,
-            records: lowerer.records,
-            unions: lowerer.unions,
+            records: lowerer.records.into_inner(),
+            unions: lowerer.unions.into_inner(),
             callables: lowerer.callables,
         }
     }))
@@ -1112,6 +1151,39 @@ fn is_javascript(path: &str) -> bool {
 }
 
 impl Lowerer<'_> {
+    pub(super) fn checked_handler_signature(&mut self, node: Node) -> Option<Type> {
+        let parameters = node.parameters();
+        if parameters.is_empty()
+            || parameters.into_iter().any(|param| {
+                param.type_().is_nil() || !param.dot_dot_dot_token().is_nil()
+            })
+        {
+            return None;
+        }
+        let context = self
+            .checker
+            .get_contextual_type(node, source_frontend::flags::ContextFlags::NONE);
+        if context.0 == 0 || !self.checker.ty(context).flags.intersects(TypeFlags::UNION) {
+            return None;
+        }
+        let own = self.checker.get_type_at_location(node);
+        let mut compatible = None;
+        for arm in self.checker.ty(context).types().to_vec() {
+            if !self.checker.is_type_assignable_to(own, arm) {
+                continue;
+            }
+            let ty = self.type_id(arm)?;
+            if !matches!(&ty, Type::Func { params, rest: false, .. } if params.len() == node.parameters().len()) {
+                continue;
+            }
+            if compatible.is_some() {
+                return None;
+            }
+            compatible = Some(ty);
+        }
+        compatible
+    }
+
     pub(super) fn declared_callable_type(&self, id: TypeId) -> Option<Option<Type>> {
         let symbol = self.checker.ty(id).symbol();
         if symbol.0 == 0 {

@@ -75,6 +75,7 @@ impl Lowerer<'_> {
             token: None,
             captures: Vec::new(),
         });
+        let loc = self.loc(site);
         self.classes.layouts.push(Some(ir::Class {
             name: class_name.into(),
             js_name: name.into(),
@@ -86,7 +87,7 @@ impl Lowerer<'_> {
             method_names: vec![],
             symbol_methods: vec![],
             symbol_brand: None,
-            loc: self.loc(site),
+            loc,
         }));
         index
     }
@@ -117,6 +118,7 @@ impl Lowerer<'_> {
             token: None,
             captures: Vec::new(),
         });
+        let loc = self.loc(site);
         self.classes.layouts.push(Some(ir::Class {
             name: DUPLEX.into(),
             js_name: "Duplex".into(),
@@ -128,7 +130,7 @@ impl Lowerer<'_> {
             method_names: vec![],
             symbol_methods: vec![],
             symbol_brand: None,
-            loc: self.loc(site),
+            loc,
         }));
         index
     }

@@ -243,8 +243,10 @@ impl ClassGraph {
             let Type::Object { class_name } = arm else {
                 continue;
             };
+            // We already have the child index. Looking up its name again for
+            // each candidate makes a single dispatch scan quadratic in classes.
             for index in 0..self.definitions.len() {
-                if self.subclass(&self.definitions[index].name, &class_name)
+                if self.subclass_at(index, &class_name)
                     && let Some((_, method)) = self.method_candidate(index, name)
                     // `protected abstract getEnvApiKey()` (Recker's AI
                     // providers) has no implementation; the subclasses'
@@ -464,7 +466,11 @@ impl ClassGraph {
         self.pending.pop_front()
     }
     pub fn subclass(&self, child: &str, parent: &str) -> bool {
-        let mut index = self.definitions.iter().position(|d| d.name == child);
+        self.definition_index_for_name(child)
+            .is_some_and(|index| self.subclass_at(index, parent))
+    }
+    fn subclass_at(&self, child: usize, parent: &str) -> bool {
+        let mut index = Some(child);
         for _ in 0..=self.definitions.len() {
             let Some(i) = index else { return false };
             if self.definitions[i].name == parent {
@@ -601,12 +607,13 @@ impl Lowerer<'_> {
                     && node.parent().kind() == SyntaxKind::SourceFile)
                     .then_some(token);
                 if let Some(token) = &token {
+                    let loc = self.loc(node);
                     self.globals.push(ir::Global {
                         id: token.id.clone(),
                         name: token.name.clone(),
                         r#type: Type::F64,
                         mutable: false,
-                        loc: self.loc(node),
+                        loc,
                     });
                 }
                 if let Some(symbol) = symbol.filter(|symbol| *symbol != 0) {
@@ -986,11 +993,12 @@ impl Lowerer<'_> {
                 token: None,
                 captures: Vec::new(),
             });
+            let base_name = base.map(|i| self.classes.definitions[i].name.clone());
             self.classes.layouts.push(Some(ir::Class {
                 name: ir_name,
                 js_name: builtin.into(),
                 runtime: true,
-                base: base.map(|i| self.classes.definitions[i].name.clone()),
+                base: base_name,
                 fields: ir::error_fields(),
                 captures: vec![],
                 methods: vec![],
@@ -1331,7 +1339,10 @@ impl Lowerer<'_> {
                     && declaration.parent().parent().kind() == SyntaxKind::VariableDeclaration
                 {
                     let initializer = declaration.parent().parent().initializer();
-                    if initializer.kind() == SyntaxKind::CallExpression
+                    // A for-of binding gets its value from the iterator and
+                    // has no initializer to inspect for a require() call.
+                    if !initializer.is_nil()
+                        && initializer.kind() == SyntaxKind::CallExpression
                         && initializer.expression().kind() == SyntaxKind::Identifier
                         && initializer.expression().text() == "require"
                     {
@@ -1938,6 +1949,7 @@ impl Lowerer<'_> {
         }
         body.extend(self.class_computed_symbol_keys(node, None)?);
         body.extend(self.initialize_private_storage(index, node)?);
+        body.extend(self.exported_static_methods(index, node)?);
         body.extend(self.initialize_static_fields(index, node, None)?);
         let token = self.classes.definitions[index].token.as_ref().unwrap();
         body.push(Stmt::Assign {
@@ -3145,6 +3157,11 @@ impl Lowerer<'_> {
             .iter()
             .flat_map(|record| record.fields.iter().map(|field| field.r#type.clone()))
             .chain(
+                self.records
+                    .iter()
+                    .filter_map(|record| record.index_value.clone()),
+            )
+            .chain(
                 self.unions
                     .iter()
                     .flat_map(|union| union.arms.iter().cloned()),
@@ -3178,6 +3195,15 @@ impl Lowerer<'_> {
                 continue;
             }
             match name.as_str() {
+                // A declaration-only field may be the sole reference to a
+                // weak collection. The execution graph still needs its layout.
+                weak_sets::CLASS => {
+                    self.weak_set_class(site);
+                }
+                weak_maps::CLASS => {
+                    self.private_table_constructor(site)
+                        .expect("internal weak storage constructor");
+                }
                 dom_events::CLASS => {
                     self.dom_event_class(site);
                 }
@@ -3261,3 +3287,40 @@ mod static_methods;
 mod symbol_methods;
 mod values;
 pub(super) mod weak_sets;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_subclass_checks_follow_only_the_receivers_base_chain() {
+        let mut graph = ClassGraph::default();
+        for (name, base) in [
+            ("Root", None),
+            ("Child", Some(0)),
+            ("Grandchild", Some(1)),
+            ("Sibling", Some(0)),
+        ] {
+            graph.definitions.push(Definition {
+                node: Node::NIL,
+                name: name.into(),
+                file: String::new(),
+                base,
+                resolved: true,
+                resolving: false,
+                signature: None,
+                token: None,
+                captures: Vec::new(),
+            });
+        }
+        assert!(graph.subclass_at(2, "Grandchild"));
+        assert!(graph.subclass_at(2, "Root"));
+        assert!(!graph.subclass_at(3, "Child"));
+        assert!(!graph.subclass_at(0, "Grandchild"));
+        assert!(graph.subclass("Grandchild", "Child"));
+        assert!(!graph.subclass("Missing", "Root"));
+        // A cycle encountered during layout must still terminate.
+        graph.definitions[0].base = Some(2);
+        assert!(!graph.subclass_at(1, "Sibling"));
+    }
+}

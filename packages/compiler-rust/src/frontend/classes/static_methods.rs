@@ -137,6 +137,26 @@ impl Lowerer<'_> {
         let Some((owner, method)) = found else {
             return Ok(None);
         };
+        let result = self.static_closure(index, owner, method, name, site)?;
+        Ok(Some(Expr::Sequence {
+            stmts: vec![Stmt::Expression {
+                expr: self.read_class_token(definition.token.as_ref().unwrap(), receiver),
+                loc: self.loc(receiver),
+            }],
+            r#type: result.ty(),
+            result: Box::new(result),
+            loc: self.loc(site),
+        }))
+    }
+
+    fn static_closure(
+        &mut self,
+        index: usize,
+        owner: usize,
+        method: Node,
+        name: String,
+        site: Node,
+    ) -> Result<Expr, String> {
         if receivers::reads_this(method) {
             return Err(self.refuse(site, "extracted static method this is not ported"));
         }
@@ -193,20 +213,90 @@ impl Lowerer<'_> {
                 .collect(),
             ret: Box::new(signature.return_type),
         };
-        Ok(Some(Expr::Sequence {
-            stmts: vec![Stmt::Expression {
-                expr: self.read_class_token(definition.token.as_ref().unwrap(), receiver),
-                loc: self.loc(receiver),
-            }],
-            result: Box::new(Expr::Closure {
-                fn_name: signature.name,
-                captures: vec![],
-                r#type: ty.clone(),
-                loc: self.loc(site),
-            }),
+        Ok(Expr::Closure {
+            fn_name: signature.name,
+            captures: vec![],
             r#type: ty,
             loc: self.loc(site),
-        }))
+        })
+    }
+
+    // Install methods before static field initializers, while the outer
+    // binding is still in TDZ. Repeated reads see the same callable and
+    // later writes to either the class or the export remain observable.
+    pub(super) fn exported_static_methods(
+        &mut self,
+        index: usize,
+        node: Node,
+    ) -> Result<Vec<Stmt>, String> {
+        let Some(names) = self
+            .commonjs
+            .static_reads
+            .get(&declarations::Key::of(node))
+            .cloned()
+        else {
+            return Ok(Vec::new());
+        };
+        let mut body = Vec::new();
+        for method in node.members() {
+            if method.kind() != SyntaxKind::MethodDeclaration
+                || !method.modifier_flags().intersects(ModifierFlags::STATIC)
+                || !matches!(
+                    method.name().kind(),
+                    SyntaxKind::Identifier | SyntaxKind::StringLiteral
+                )
+                || !names.contains(method.name().text())
+                || method.body().is_nil()
+            {
+                continue;
+            }
+            let name = method.name().text().to_string();
+            let loc = self.loc(method);
+            let class = self.class_ref(index, method, None)?;
+            let callable = self.static_closure(index, index, method, name.clone(), method)?;
+            let text = |value: String| Expr::StrLit {
+                value,
+                r#type: Type::String,
+                loc: loc.clone(),
+            };
+            let mut fields = vec![ir::DynamicField {
+                key: text("value".into()),
+                value: self.coerce(callable, Type::Dyn, method)?,
+            }];
+            for flag in ["writable", "configurable"] {
+                let yes = Expr::BoolLit {
+                    value: true,
+                    r#type: Type::Bool,
+                    loc: loc.clone(),
+                };
+                fields.push(ir::DynamicField {
+                    key: text(flag.into()),
+                    value: self.coerce(yes, Type::Dyn, method)?,
+                });
+            }
+            body.push(Stmt::Expression {
+                expr: Expr::LibCall {
+                    r#fn: "dyn.defineOrdinaryData".into(),
+                    args: vec![
+                        Expr::DynFrom {
+                            value: Box::new(class),
+                            r#type: Type::Dyn,
+                            loc: loc.clone(),
+                        },
+                        self.coerce(text(name), Type::Dyn, method)?,
+                        Expr::DynObjLit {
+                            fields,
+                            r#type: Type::Dyn,
+                            loc: loc.clone(),
+                        },
+                    ],
+                    r#type: Type::Dyn,
+                    loc: loc.clone(),
+                },
+                loc,
+            });
+        }
+        Ok(body)
     }
 
     pub(in crate::frontend) fn class_static_get(

@@ -710,6 +710,44 @@ impl Lowerer<'_> {
         if node.kind() == SyntaxKind::ParenthesizedExpression {
             return self.condition_value(node.expression());
         }
+        // A type guard can probe one asserted member before it has checked
+        // the others. Inspect the owning value, including a union of schema
+        // records, without projecting it onto the entire asserted record.
+        if node.kind() == SyntaxKind::PropertyAccessExpression
+            && node.question_dot_token().is_nil()
+            && node.name().kind() == SyntaxKind::Identifier
+        {
+            let mut owner = node.expression();
+            while owner.kind() == SyntaxKind::ParenthesizedExpression {
+                owner = owner.expression();
+            }
+            if matches!(
+                owner.kind(),
+                SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+            ) && owner.expression().kind() == SyntaxKind::Identifier
+                && let Ok(local) = self.binding(owner.expression())
+                && (local.r#type == Type::Dyn
+                    || matches!(local.r#type, Type::Union { union_id }
+                        if self.unions[union_id].arms.iter().all(|arm| matches!(
+                            arm, Type::Record { .. } | Type::Null | Type::Undefined
+                        ))))
+                && let Ok(Type::Record { .. }) = self.ty(owner)
+            {
+                let value = self.condition_value(owner.expression())?;
+                if matches!(value.ty(), Type::Dyn | Type::Union { .. } | Type::Record { .. }) {
+                    let value = self.coerce(value, Type::Dyn, owner.expression())?;
+                    return Ok(self.dynamic_get(
+                        node,
+                        value,
+                        Expr::StrLit {
+                            value: node.name().text().to_string(),
+                            r#type: Type::String,
+                            loc: self.loc(node.name()),
+                        },
+                    ));
+                }
+            }
+        }
         if node.kind() == SyntaxKind::Identifier
             && let Ok(local) = self.binding(node)
         {

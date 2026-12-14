@@ -71,33 +71,50 @@ fn native_abort_signal_static(method: u8, args: Vec<NativeValue>) -> NativeValue
     }
 }
 
-fn native_fetch_headers(value: NativeValue) -> runtime::JsArray<runtime::JsString> {
-    let mut flattened = Vec::new();
-    match value {
-        NativeValue::Undefined | NativeValue::Null => {}
-        NativeValue::Object(object) | NativeValue::Record(_, object) => {
-            object.with(|data| {
-                for (name, value) in &data.entries {
-                    flattened.push(name.clone());
-                    flattened.push(match value.clone() {
-                        NativeValue::String(value) => value,
-                        value => native_value_string(value),
-                    });
-                }
-            });
-        }
-        _ => runtime::throw_type_error(
-            "js-rust: fetch headers require a plain string record".into(),
-        ),
+fn native_header_bytes(value: &runtime::JsString) {
+    use runtime::JsStringSource;
+    if let Some((index, unit)) = value.utf16_units().enumerate().find(|(_, unit)| *unit > 255) {
+        runtime::throw_type_error(format!(
+            "Cannot convert argument to a ByteString because the character at index {index} has a value of {unit} which is greater than 255."
+        ));
     }
-    runtime::array_new(flattened)
+}
+
+fn native_header_name(method: &str, name: &runtime::JsString) {
+    native_header_bytes(name);
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)) {
+        runtime::throw_type_error(format!("Headers.{method}: \"{name}\" is an invalid header name."));
+    }
+}
+
+fn native_header_pair(method: &str, name: &runtime::JsString, value: &runtime::JsString) -> runtime::JsString {
+    native_header_bytes(value);
+    native_header_name(method, name);
+    // Fetch trims HTTP whitespace, preserving other ByteString characters.
+    let trimmed = value.trim_matches([' ', '\t', '\r', '\n']);
+    if trimmed.contains(['\0', '\r', '\n']) {
+        runtime::throw_type_error(format!("Headers.{method}: \"{trimmed}\" is an invalid header value."));
+    }
+    runtime::string(trimmed)
+}
+
+fn native_fetch_headers(value: NativeValue) -> runtime::JsArray<runtime::JsString> {
+    let headers = match value {
+        NativeValue::Headers(headers) => headers,
+        value => {
+            let NativeValue::Headers(headers) = native_headers_new(value) else { unreachable!() };
+            headers
+        }
+    };
+    runtime::array_new(runtime::http_request_headers(&headers).into_iter()
+        .flat_map(|(name, value)| [name, value]).collect())
 }
 
 fn native_headers_new(init: NativeValue) -> NativeValue {
     let response = runtime::fetch_response_new_empty();
     let append = |name: NativeValue, value: NativeValue| {
         let name = native_value_string(name);
-        let value = native_value_string(value);
+        let value = native_header_pair("append", &name, &native_value_string(value));
         runtime::http_request_header_append(&response, &name, &value);
     };
     match init {
@@ -132,7 +149,92 @@ fn native_headers_new(init: NativeValue) -> NativeValue {
     NativeValue::Headers(response)
 }
 
+fn native_request_new(input: NativeValue, init: NativeValue) -> NativeValue {
+    let source = match &input {
+        NativeValue::FetchRequest(request) => Some(request),
+        _ => None,
+    };
+    let url = if let Some(request) = source {
+        runtime::http_request_url(request)
+    } else {
+        let text = native_value_string(input.clone());
+        let url = runtime::url_parse(&text)
+            .unwrap_or_else(|| runtime::throw_type_error(format!("Failed to parse URL from {text}")));
+        if !runtime::url_username(&url).is_empty() || !runtime::url_password(&url).is_empty() {
+            runtime::throw_type_error("Request cannot be constructed from a URL that includes credentials".into());
+        }
+        runtime::url_href(&url)
+    };
+    let read = |name: &str| match &init {
+        NativeValue::Undefined | NativeValue::Null => NativeValue::Undefined,
+        NativeValue::Object(_) | NativeValue::Record(..) => native_value_get(init.clone(), runtime::string(name)),
+        _ => runtime::throw_type_error("Request init must be an object".into()),
+    };
+    let method = match read("method") {
+        NativeValue::Undefined => source.map(runtime::http_request_method).unwrap_or_else(|| runtime::string("GET")),
+        value => {
+            let method = native_value_string(value);
+            if method.is_empty() || !method.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)) {
+                runtime::throw_type_error(format!("'{method}' is not a valid HTTP method."));
+            }
+            let upper = method.to_ascii_uppercase();
+            match upper.as_str() {
+                "CONNECT" | "TRACE" | "TRACK" => runtime::throw_type_error(format!("'{method}' HTTP method is unsupported.")),
+                "DELETE" | "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT" => runtime::string(&upper),
+                _ => method,
+            }
+        }
+    };
+    let headers = match read("headers") {
+        NativeValue::Undefined if source.is_some() => source.unwrap().clone(),
+        value => {
+            let NativeValue::Headers(headers) = native_headers_new(value) else { unreachable!() };
+            headers
+        }
+    };
+    let body = read("body");
+    let inherits = matches!(body, NativeValue::Undefined | NativeValue::Null);
+    if (method == "GET" || method == "HEAD")
+        && (!inherits || source.is_some_and(|s| !runtime::fetch_body_is_null(s)))
+    {
+        runtime::throw_type_error("Request with GET/HEAD method cannot have body.".into());
+    }
+    let mut content_type = None;
+    let bytes = match body {
+        NativeValue::Undefined | NativeValue::Null => source.and_then(runtime::fetch_take_buffered_body),
+        NativeValue::String(text) => {
+            content_type = Some("text/plain;charset=UTF-8");
+            Some(runtime::buffer_from_string(&text, &runtime::string("utf8")))
+        }
+        NativeValue::SearchParams(params) => {
+            content_type = Some("application/x-www-form-urlencoded;charset=UTF-8");
+            Some(runtime::buffer_from_string(&runtime::search_params_to_string(&params), &runtime::string("utf8")))
+        }
+        value => Some(native_fetch_body_bytes(value).unwrap_or_else(|| {
+            runtime::throw_type_error("JSR1031: unsupported native Request body".into())
+        })),
+    };
+    let request = runtime::fetch_request_new(&url, &method, &headers, bytes.as_ref());
+    if let Some(content_type) = content_type {
+        native_default_content_type(&request, content_type);
+    }
+    NativeValue::FetchRequest(request)
+}
+
+fn native_default_content_type(value: &runtime::JsHttpRequest, content_type: &str) {
+    let name = runtime::string("content-type");
+    if !runtime::http_request_header_has(value, &name) {
+        runtime::http_request_header_append(value, &name, &runtime::string(content_type));
+    }
+}
+
 fn native_response_new(body: NativeValue, init: NativeValue) -> NativeValue {
+    native_response_with_type(body, init, "text/plain;charset=UTF-8")
+}
+
+fn native_response_with_type(body: NativeValue, init: NativeValue, content_type: &str) -> NativeValue {
+    let has_body = !matches!(&body, NativeValue::Undefined | NativeValue::Null);
+    let is_text = matches!(&body, NativeValue::String(_));
     let response = match body {
         NativeValue::Undefined | NativeValue::Null => runtime::fetch_response_new_empty(),
         NativeValue::String(body) => runtime::fetch_response_new_text(&body),
@@ -165,7 +267,39 @@ fn native_response_new(body: NativeValue, init: NativeValue) -> NativeValue {
         value => native_value_string(value),
     };
     let headers = native_fetch_headers(read("headers"));
+    if has_body && matches!(status, 204.0 | 205.0 | 304.0) {
+        runtime::throw_type_error(format!("Response constructor: Invalid response status code {status}"));
+    }
     runtime::fetch_response_apply_init(&response, status, &status_text, &headers);
+    if is_text {
+        native_default_content_type(&response, content_type);
+    }
+    NativeValue::HttpResponse(response)
+}
+
+fn native_response_static(method: &str, args: Vec<NativeValue>) -> NativeValue {
+    let first = args.first().cloned().unwrap_or(NativeValue::Undefined);
+    let init = args.get(1).cloned().unwrap_or(NativeValue::Undefined);
+    if method == "json" {
+        let json = runtime::native_json_stringify(vec![first]);
+        if matches!(json, NativeValue::Undefined) {
+            runtime::throw_type_error("Value is not JSON serializable".into());
+        }
+        return native_response_with_type(json, init, "application/json");
+    }
+    let url = native_value_string(first);
+    let url = runtime::url_parse(&url)
+        .unwrap_or_else(|| runtime::throw_type_error(format!("Failed to parse URL from {url}")));
+    let status = match init {
+        NativeValue::Undefined => 302.0,
+        value => native_compare_number(&value),
+    };
+    if !matches!(status, 301.0 | 302.0 | 303.0 | 307.0 | 308.0) {
+        runtime::throw_range_error(format!("Invalid status code {status}"));
+    }
+    let response = runtime::fetch_response_new_empty();
+    let headers = runtime::array_new(vec![runtime::string("location"), runtime::url_href(&url)]);
+    runtime::fetch_response_apply_init(&response, status, &runtime::empty_string(), &headers);
     NativeValue::HttpResponse(response)
 }
 
@@ -173,59 +307,30 @@ fn native_fetch_call(args: Vec<NativeValue>) -> NativeValue {
     if args.is_empty() || args.len() > 2 {
         runtime::throw_type_error("fetch requires one input and an optional init".into());
     }
-    let input = args[0].clone();
-    let url = match input {
-        NativeValue::String(url) => url,
-        NativeValue::Url(url) => runtime::url_href(&url),
-        NativeValue::Object(_) | NativeValue::Record(..) => {
-            match native_value_get(input, runtime::string("url")) {
-                NativeValue::String(url) => url,
-                _ => runtime::throw_type_error("fetch Request.url must be a string".into()),
-            }
-        }
-        _ => runtime::throw_type_error("fetch input must be a URL string, URL, or Request".into()),
-    };
-    let init = args.get(1).cloned().unwrap_or(NativeValue::Undefined);
-    let read = |name: &str| match &init {
-        NativeValue::Undefined | NativeValue::Null => NativeValue::Undefined,
-        NativeValue::Object(_) | NativeValue::Record(..) => {
-            native_value_get(init.clone(), runtime::string(name))
-        }
-        _ => runtime::throw_type_error("fetch init must be an object".into()),
-    };
-    let method = match read("method") {
-        NativeValue::Undefined => runtime::string("GET"),
-        NativeValue::String(method) => method,
-        value => native_value_string(value),
-    };
-    let headers = native_fetch_headers(read("headers"));
-    let body = match read("body") {
-        NativeValue::Undefined | NativeValue::Null => None,
-        NativeValue::String(body) => Some(runtime::buffer_from_string(
-            &body,
-            &runtime::string("utf8"),
-        )),
-        body => native_fetch_body_bytes(body).or_else(|| {
-            runtime::throw_type_error(
-                "js-rust: fetch body currently requires string, ArrayBuffer or Uint8Array".into(),
-            )
-        }),
-    };
-    let source = runtime::fetch_start(&url, &method, &headers, body.as_ref());
     let target = runtime::promise_new();
     let result = target.clone();
-    runtime::promise_then(
-        &source,
-        Box::new(move |outcome| match outcome {
-            Ok(response) => {
-                let _ = runtime::promise_fulfill(&target, NativeValue::HttpResponse(response));
-            }
-            Err(reason) => {
-                let _ = runtime::promise_reject(&target, reason);
-            }
-        }),
-    );
+    runtime::promise_run_segment(&result, || {
+        let init = args.get(1).cloned().unwrap_or(NativeValue::Undefined);
+        let NativeValue::FetchRequest(request) = native_request_new(args[0].clone(), init) else { unreachable!() };
+        let url = runtime::http_request_url(&request);
+        let method = runtime::http_request_method(&request);
+        let headers = native_fetch_headers(NativeValue::Headers(request.clone()));
+        let body = runtime::fetch_take_buffered_body(&request);
+        let source = runtime::fetch_start(&url, &method, &headers, body.as_ref());
+        runtime::promise_then(&source, Box::new(move |outcome| match outcome {
+            Ok(response) => { let _ = runtime::promise_fulfill(&target, NativeValue::HttpResponse(response)); }
+            Err(reason) => { let _ = runtime::promise_reject(&target, reason); }
+        }));
+    });
     NativeValue::Promise(result)
+}
+
+fn native_fetch_request_get(request: runtime::JsHttpRequest, key: &runtime::JsString) -> NativeValue {
+    match key.well_formed_utf8().unwrap_or("") {
+        "method" => NativeValue::String(runtime::http_request_method(&request)),
+        "url" | "bodyUsed" | "headers" | "body" => native_fetch_response_get(request, key),
+        _ => native_value_missing_kind(key, "Request"),
+    }
 }
 
 fn native_fetch_response_get(
@@ -251,21 +356,28 @@ fn native_fetch_response_get(
     }
 }
 
-fn native_fetch_response_invoke(
+fn native_fetch_body_invoke(
     response: runtime::JsHttpRequest,
+    request: bool,
     method: &str,
-    args: Vec<NativeValue>,
+    _args: Vec<NativeValue>,
 ) -> NativeValue {
-    if !args.is_empty() {
-        runtime::throw_type_error(format!("Response.{method} does not accept arguments"));
+    if method == "clone" {
+        let copy = runtime::fetch_clone_buffered(&response);
+        return if request { NativeValue::FetchRequest(copy) } else { NativeValue::HttpResponse(copy) };
     }
     let target = runtime::promise_new();
     let result = target.clone();
     match method {
-        "text" => {
+        "text" | "json" => {
+            let json = method == "json";
             let source = runtime::fetch_response_text(&response);
             runtime::promise_then(&source, Box::new(move |outcome| match outcome {
-                Ok(value) => { let _ = runtime::promise_fulfill(&target, NativeValue::String(value)); }
+                Ok(value) => runtime::promise_run_segment(&target, || {
+                    let text = NativeValue::String(value);
+                    let value = if json { runtime::native_json_parse(vec![text]) } else { text };
+                    let _ = runtime::promise_fulfill(&target, value);
+                }),
                 Err(reason) => { let _ = runtime::promise_reject(&target, reason); }
             }));
         }
@@ -311,23 +423,28 @@ fn native_headers_invoke(
             .unwrap_or_else(|| runtime::string("undefined"))
     };
     match (method, args.len()) {
-        ("get", 1) => runtime::fetch_response_header(&response, &string(0))
-            .map(NativeValue::String)
-            .unwrap_or(NativeValue::Null),
-        ("has", 1) => NativeValue::Boolean(runtime::http_request_header_has(
-            &response,
-            &string(0),
-        )),
-        ("append", 2) => {
-            runtime::http_request_header_append(&response, &string(0), &string(1));
-            NativeValue::Undefined
+        ("get" | "has" | "delete", 1) => {
+            let name = string(0);
+            native_header_name(method, &name);
+            match method {
+                "get" => runtime::fetch_response_header(&response, &name)
+                    .map(NativeValue::String)
+                    .unwrap_or(NativeValue::Null),
+                "has" => NativeValue::Boolean(runtime::http_request_header_has(&response, &name)),
+                _ => {
+                    runtime::http_request_header_delete(&response, &name);
+                    NativeValue::Undefined
+                }
+            }
         }
-        ("set", 2) => {
-            runtime::http_request_header_set(&response, &string(0), &string(1));
-            NativeValue::Undefined
-        }
-        ("delete", 1) => {
-            runtime::http_request_header_delete(&response, &string(0));
+        ("append" | "set", 2) => {
+            let name = string(0);
+            let value = native_header_pair(method, &name, &string(1));
+            if method == "append" {
+                runtime::http_request_header_append(&response, &name, &value);
+            } else {
+                runtime::http_request_header_set(&response, &name, &value);
+            }
             NativeValue::Undefined
         }
         ("forEach", 1 | 2) => {

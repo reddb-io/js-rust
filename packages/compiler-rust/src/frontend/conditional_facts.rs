@@ -3,6 +3,64 @@ use super::*;
 use source_frontend::prelude::SymbolId;
 
 impl Lowerer<'_> {
+    /// A JavaScript parameter may be specialized to one subclass by its callers
+    /// while `x instanceof Sibling ? x : ...` still requires the sibling's ABI.
+    /// Keep the guard and the original object, with a checked projection from
+    /// the shared base confined to the successful branch.
+    pub(super) fn guarded_sibling_base(
+        &mut self,
+        node: Node,
+        value: &Expr,
+        target: &Type,
+    ) -> Option<Type> {
+        let Type::Object {
+            class_name: expected,
+        } = target
+        else {
+            return None;
+        };
+        let Expr::VarRef {
+            r#type: Type::Object { class_name: source },
+            ..
+        } = value
+        else {
+            return None;
+        };
+        if node.kind() != SyntaxKind::Identifier || !parameter_abi::is_javascript(node) {
+            return None;
+        }
+        let conditional = node.parent();
+        if conditional.kind() != SyntaxKind::ConditionalExpression
+            || conditional.when_true() != node
+        {
+            return None;
+        }
+        let guard = primitives::primitive_source(conditional.condition());
+        if guard.kind() != SyntaxKind::BinaryExpression
+            || guard.operator_token().kind() != SyntaxKind::InstanceOfKeyword
+            || guard.left().kind() != SyntaxKind::Identifier
+        {
+            return None;
+        }
+        let symbol = self.symbol(node);
+        if symbol == 0 || self.symbol(guard.left()) != symbol {
+            return None;
+        }
+        let index = self.class_symbol(guard.right())?;
+        let class = self.classes.layouts.get(index)?.as_ref()?;
+        let base = class.base.as_ref()?;
+        if &class.name != expected
+            || source == base
+            || self.classes.subclass(source, expected)
+            || !self.classes.subclass(source, base)
+        {
+            return None;
+        }
+        Some(Type::Object {
+            class_name: base.clone(),
+        })
+    }
+
     /// Prove a filtered discriminant implies an initialized data field when
     /// every element of the local array is a fresh, statically known literal.
     /// The source cannot escape or be mutated except through validated pushes.

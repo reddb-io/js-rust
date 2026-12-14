@@ -849,8 +849,19 @@ pub fn process_cwd() -> JsString {
 }
 
 pub fn process_chdir(path: &JsString) {
-    std::env::set_current_dir(path.to_utf8_lossy())
-        .unwrap_or_else(|error| throw_fs_error("chdir", path, error));
+    if let Err(error) = std::env::set_current_dir(path.to_utf8_lossy()) {
+        // Node includes both the unchanged working directory and the
+        // requested destination in a failed chdir diagnostic.
+        if let Ok(from) = std::env::current_dir() {
+            throw_fs_error2(
+                "chdir",
+                &JsString::from(from.to_string_lossy().as_ref()),
+                path,
+                error,
+            );
+        }
+        throw_fs_error("chdir", path, error);
+    }
 }
 
 #[cfg(all(not(windows), not(target_os = "wasi")))]

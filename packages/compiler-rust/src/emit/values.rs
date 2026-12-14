@@ -249,7 +249,16 @@ pub(super) fn collect_types(
             visit(&f.r#type, &mut out, &mut seen);
         }
     }
-    module.visit_expressions(&mut |e| visit(&e.ty(), &mut out, &mut seen));
+    let mut dynamic_u8 = false;
+    module.visit_expressions(&mut |e| {
+        dynamic_u8 |= matches!(e, Expr::Intrinsic { name, .. } if name == "global.uint8ArrayConstructor");
+        visit(&e.ty(), &mut out, &mut seen);
+    });
+    // An indirect constructor call returns Dyn. Its result still needs a
+    // typed array tag even when the program has no other byte expressions.
+    if dynamic_u8 {
+        visit(&Type::bytes(), &mut out, &mut seen);
+    }
     out
 }
 pub(super) fn types(module: &Emission<'_>) -> Vec<Type> {
@@ -287,6 +296,11 @@ pub(super) fn specialized(ty: &Type, module: &Emission<'_>) -> bool {
     )
 }
 pub(super) fn boxed(ty: &Type, value: &str, module: &Emission<'_>) -> String {
+    // A generator's void yield channel has unit storage. Preserve the
+    // expression's side effects and expose the JS iterator value undefined.
+    if *ty == Type::Void {
+        return format!("{{ let _ = {value}; NativeValue::Undefined }}");
+    }
     if let Type::Record { shape_id } = ty
         && record_storage::shared(&module.records[*shape_id], module)
     {
@@ -298,6 +312,9 @@ pub(super) fn boxed(ty: &Type, value: &str, module: &Emission<'_>) -> String {
     format!("native_box_{}({value})", id(ty, module))
 }
 fn checked(ty: &Type, value: &str, module: &Emission<'_>) -> String {
+    if *ty == Type::Void {
+        return format!("{{ let _ = {value}; () }}");
+    }
     if let Type::Record { shape_id } = ty
         && record_storage::shared(&module.records[*shape_id], module)
     {
@@ -443,6 +460,48 @@ fn instance_method_owner(module: &Emission<'_>, mut index: usize, name: &str) ->
     }
 }
 
+// Large class hierarchies can otherwise produce a single multi-megabyte
+// match. Group consecutive arms into ordinary functions, so MIR and LLVM
+// can release each function's scratch space independently.
+fn dispatch_groups(
+    out: &mut String,
+    helpers: &mut String,
+    arms: Vec<String>,
+    operation: &str,
+    signature: &str,
+    arguments: &str,
+) {
+    let invoke = operation == "invoke";
+    let mut start = 0;
+    let mut bytes = 0;
+    for (end, arm) in arms.iter().enumerate() {
+        bytes += arm.len();
+        if bytes < 96 * 1024 && end + 1 < arms.len() {
+            continue;
+        }
+        if start == 0 && end + 1 == arms.len() && !invoke {
+            for arm in &arms {
+                out.push_str(arm);
+            }
+            return;
+        }
+        let name = format!("native_dispatch_{operation}_{start}");
+        let pattern = if invoke {
+            format!("NativeValue::InstanceMethod(kind @ {start}..={end}, _)")
+        } else {
+            format!("{start}..={end}")
+        };
+        writeln!(out, "{pattern} => {name}(kind,{arguments}),").unwrap();
+        writeln!(helpers, "fn {name}(kind:usize,{signature} {{ match kind {{").unwrap();
+        for arm in &arms[start..=end] {
+            helpers.push_str(arm);
+        }
+        helpers.push_str("_ => unreachable!(\"validated dispatch group\"), } }\n");
+        start = end + 1;
+        bytes = 0;
+    }
+}
+
 const CALLABLE_DISPATCH_GROUP: usize = 64;
 
 fn function_call_body(ty: &Type, module: &Emission<'_>) -> String {
@@ -525,6 +584,33 @@ fn callable_dispatch_definitions(types: &[Type], module: &Emission<'_>, out: &mu
     out.push_str("} }\n");
 }
 
+// Large structural unions can match thousands of record tags per arm.
+// Keep sparse patterns small and encode dense sets as constant bitmaps so
+// rustc does not have to lower a separate pattern for every compatible tag.
+fn record_tag_bitmap(tags: &[usize]) -> Option<(usize, Vec<u64>)> {
+    let first = tags.iter().min()? / 64;
+    let last = tags.iter().max()? / 64;
+    let len = last - first + 1;
+    if tags.len() < 64 || len > tags.len() / 8 {
+        return None;
+    }
+    let mut words = vec![0; len];
+    for &tag in tags {
+        words[tag / 64 - first] |= 1u64 << (tag % 64);
+    }
+    Some((first, words))
+}
+
+fn record_tag_pattern(tags: &[usize]) -> String {
+    if let Some((first, words)) = record_tag_bitmap(tags) {
+        format!(
+            "_ if {{ const BITS: &[u64] = &{words:?}; BITS.get((*tag / 64).wrapping_sub({first})).is_some_and(|word| *word & (1u64 << (*tag % 64)) != 0) }}"
+        )
+    } else {
+        tags.iter().map(usize::to_string).collect::<Vec<_>>().join(" | ")
+    }
+}
+
 pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
     out.push_str("thread_local! {\n    static NATIVE_NAVIGATOR: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) };\n    static NATIVE_PROCESS: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) };\n    static NATIVE_GLOBAL_OBJECT: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) };\n}\nfn native_navigator_value() -> NativeValue { NativeValue::Object(NATIVE_NAVIGATOR.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let mut entries = Vec::new(); js_data_set(&mut entries, runtime::string(\"userAgent\"), NativeValue::String(runtime::navigator_user_agent())); runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone())) }\nfn native_process_value() -> NativeValue { NativeValue::Object(NATIVE_PROCESS.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let mut entries = Vec::new(); js_data_set(&mut entries, runtime::string(\"version\"), NativeValue::String(runtime::process_version())); js_data_set(&mut entries, runtime::string(\"platform\"), NativeValue::String(runtime::process_platform())); js_data_set(&mut entries, runtime::string(\"arch\"), NativeValue::String(runtime::process_arch())); js_data_set(&mut entries, runtime::string(\"execPath\"), NativeValue::String(runtime::process_exec_path())); js_data_set(&mut entries, runtime::string(\"pid\"), NativeValue::Number(runtime::process_pid())); runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone())) }\nfn native_global_object() -> NativeValue { NativeValue::Object(NATIVE_GLOBAL_OBJECT.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let mut entries = Vec::new(); js_data_set(&mut entries, runtime::string(\"navigator\"), native_navigator_value()); js_data_set(&mut entries, runtime::string(\"process\"), native_process_value()); js_data_set(&mut entries, runtime::string(\"WeakRef\"), NativeValue::WeakConstructor(0)); js_data_set(&mut entries, runtime::string(\"FinalizationRegistry\"), NativeValue::WeakConstructor(1)); js_data_set(&mut entries, runtime::string(\"fetch\"), NativeValue::Fetch); js_data_set(&mut entries, runtime::string(\"AbortSignal\"), NativeValue::AbortSignalConstructor); js_data_set(&mut entries, runtime::string(\"RegExp\"), NativeValue::RegexConstructor); js_data_set(&mut entries, runtime::string(\"unescape\"), NativeValue::LegacyUnescape); js_data_set(&mut entries, runtime::string(\"Uint8Array\"), NativeValue::WebConstructor(9)); runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone())) }\nfn clear_native_global_object() { NATIVE_GLOBAL_OBJECT.with(|slot| *slot.borrow_mut() = None); NATIVE_NAVIGATOR.with(|slot| *slot.borrow_mut() = None); NATIVE_PROCESS.with(|slot| *slot.borrow_mut() = None); }\n");
     out.push_str("fn native_intl_value() -> NativeValue { let NativeValue::Object(global) = native_global_object() else { unreachable!() }; if let Some(value) = global.with(|data| data.entries.iter().find(|(key, _)| key == \"Intl\").map(|(_, value)| value.clone())) { return value; } let intl = NativeValue::Object(runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: vec![(runtime::string(\"Segmenter\"), NativeValue::Undefined)], hash_index: NativeHashIndex::default() })); global.with_mut(|data| data.entries.push((runtime::string(\"Intl\"), intl.clone()))); intl }\n");
@@ -533,6 +619,7 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
     } else {
         out.push_str("fn native_instance_accessor_key(value: &NativeValue) -> Option<runtime::WeakKey> { match value { NativeValue::Instance(object) => Some(runtime::WeakKey::new(object)), _ => None } }\n");
     }
+    out.push_str(include_str!("block_list_support.rs"));
     out.push_str(include_str!("ordinary_getters_support.rs"));
     out.push_str(include_str!("callable_views_support.rs"));
     out.push_str(include_str!("fs_callbacks_support.rs"));
@@ -576,7 +663,7 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
     property_delete::definitions(module, out);
     record_construction::definitions(module, out);
     out.push_str(include_str!("../compare_values_support.rs"));
-    out.push_str("fn native_value_string(value: NativeValue) -> runtime::JsString { match value { NativeValue::Undefined => \"undefined\".into(), NativeValue::Null => \"null\".into(), NativeValue::Number(v) => runtime::JsString::from(js_string_number(v)), NativeValue::Boolean(v) => runtime::JsString::from(v.to_string()), NativeValue::String(v) => v, NativeValue::BigInt(v) => runtime::bigint_to_string(&v), NativeValue::Date(v) => runtime::date_value_to_string(&v), NativeValue::Url(v) => runtime::url_href(&v), NativeValue::FormData(_) => runtime::string(\"[object FormData]\"), NativeValue::FormDataIterator(..) => runtime::string(\"[object FormData Iterator]\"), NativeValue::SearchParams(v) => runtime::search_params_to_string(&v), NativeValue::Symbol(_) => runtime::throw_type_error(\"Cannot convert a Symbol value to a string\".into()), NativeValue::RawJson(_) => runtime::throw_type_error(\"Cannot convert object to primitive value\".into()), other if native_value_error_string(&other).is_some() => native_value_error_string(&other).unwrap(), other if native_value_own_to_string(&other).is_some() => native_value_own_to_string(&other).unwrap(), other if native_value_is_instance(&other) => native_instance_to_string(other), other @ (NativeValue::Object(_) | NativeValue::Record(..)) => native_ordinary_to_string(other), other => native_typed_array_string(&other).unwrap_or_else(|| runtime::throw_type_error(\"js-rust: object string conversion requires native ToPrimitive support\".into())) } }\n");
+    out.push_str("fn native_value_string(value: NativeValue) -> runtime::JsString { match value { NativeValue::Undefined => \"undefined\".into(), NativeValue::Null => \"null\".into(), NativeValue::Number(v) => runtime::JsString::from(js_string_number(v)), NativeValue::Boolean(v) => runtime::JsString::from(v.to_string()), NativeValue::String(v) => v, NativeValue::BigInt(v) => runtime::bigint_to_string(&v), NativeValue::Date(v) => runtime::date_value_to_string(&v), NativeValue::Url(v) => runtime::url_href(&v), NativeValue::FormData(_) => runtime::string(\"[object FormData]\"), NativeValue::FormDataIterator(..) => runtime::string(\"[object FormData Iterator]\"), NativeValue::BlockList(_) => runtime::string(\"[object Object]\"), NativeValue::SearchParams(v) => runtime::search_params_to_string(&v), NativeValue::Symbol(_) => runtime::throw_type_error(\"Cannot convert a Symbol value to a string\".into()), NativeValue::RawJson(_) => runtime::throw_type_error(\"Cannot convert object to primitive value\".into()), other if native_value_error_string(&other).is_some() => native_value_error_string(&other).unwrap(), other if native_value_own_to_string(&other).is_some() => native_value_own_to_string(&other).unwrap(), other if native_value_is_instance(&other) => native_instance_to_string(other), other @ (NativeValue::Object(_) | NativeValue::Record(..)) => native_ordinary_to_string(other), other => native_typed_array_string(&other).unwrap_or_else(|| runtime::throw_type_error(\"js-rust: object string conversion requires native ToPrimitive support\".into())) } }\n");
     out.push_str(include_str!("join_values_support.rs"));
     out.push_str("fn native_value_inspect(value: NativeValue) -> String { match value { NativeValue::Undefined => \"undefined\".into(), NativeValue::Null => \"null\".into(), NativeValue::Number(v) => js_string_number(v), NativeValue::Boolean(v) => v.to_string(), NativeValue::String(v) => v.to_utf8_lossy().to_owned(), NativeValue::BigInt(v) => format!(\"{}n\", runtime::bigint_to_string(&v).to_utf8_lossy()), NativeValue::Symbol(v) => runtime::symbol_to_string(&v).to_utf8_lossy().to_owned(), NativeValue::Array(v) | NativeValue::Bound(v) => format!(\"[Array({})]\", runtime::array_len(&v)), NativeValue::Map(v) => format!(\"Map({})\", v.with(|m| m.entries.len())), NativeValue::Regex(_) => \"/[native regex]/\".into(), NativeValue::Date(v) => runtime::date_value_to_string(&v).to_utf8_lossy().to_owned(), NativeValue::Url(v) => runtime::url_href(&v).to_utf8_lossy().to_owned(), NativeValue::Promise(_) => \"Promise { <pending> }\".into(), NativeValue::RawJson(_) | NativeValue::Record(_, _) | NativeValue::Object(_) => \"[object Object]\".into(), _ => \"[native object]\".into() } }\n");
     out.push_str("fn native_util_inspect(value: NativeValue) -> String { match value { NativeValue::String(value) => format!(\"'{}'\", value.to_utf8_lossy().replace('\\\\', \"\\\\\\\\\").replace('\\'', \"\\\\'\")), NativeValue::Array(value) => { let items = runtime::array_values(&value).into_iter().map(native_util_inspect).collect::<Vec<_>>().join(\", \" ); format!(\"[ {items} ]\") }, NativeValue::Object(value) => value.with(|object| { let items = object.entries.iter().map(|(key, value)| format!(\"{}: {}\", key, native_util_inspect(value.clone()))).collect::<Vec<_>>().join(\", \" ); let prefix = if object.null_prototype { \"[Object: null prototype] \" } else { \"\" }; format!(\"{prefix}{{ {items} }}\") }), other => native_value_inspect(other) } }\n");
@@ -825,11 +912,27 @@ fn native_crypto_hash_has_method(recv: &NativeValue, method: &str) -> bool { mat
     out.push_str("other => runtime::bytes_alloc::<u8>(native_compare_number(&other)), } }\n");
     out.push_str("thread_local! { static NATIVE_OBJECT_PROTOTYPE: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) }; static NATIVE_ITERATOR_PROTOTYPE: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) }; static NATIVE_ARRAY_ITERATOR_PROTOTYPE: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) }; }\n");
     out.push_str("fn clear_native_object_prototypes() { NATIVE_ARRAY_ITERATOR_PROTOTYPE.with(|slot| *slot.borrow_mut() = None); NATIVE_ITERATOR_PROTOTYPE.with(|slot| *slot.borrow_mut() = None); NATIVE_OBJECT_PROTOTYPE.with(|slot| *slot.borrow_mut() = None); }\n");
-    out.push_str("fn native_object_prototype_value() -> NativeValue { NativeValue::Object(NATIVE_OBJECT_PROTOTYPE.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let object = runtime::Gc::new(NativeMap { null_prototype: true, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() }); let value = NativeValue::Object(object.clone()); native_define_ordinary_data_descriptor(&value, &runtime::string(\"toString\"), runtime::DataDescriptor { value: Some(NativeValue::ObjectToString), writable: Some(true), enumerable: Some(false), configurable: Some(true) }); native_define_ordinary_data_descriptor(&value, &runtime::string(\"hasOwnProperty\"), runtime::DataDescriptor { value: Some(NativeValue::ObjectHasOwnProperty), writable: Some(true), enumerable: Some(false), configurable: Some(true) }); object }).clone())) }\n");
+    out.push_str("fn native_object_prototype_value() -> NativeValue { NativeValue::Object(NATIVE_OBJECT_PROTOTYPE.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let object = runtime::Gc::new(NativeMap { null_prototype: true, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() }); let value = NativeValue::Object(object.clone()); native_define_ordinary_data_descriptor(&value, &runtime::string(\"constructor\"), runtime::DataDescriptor { value: Some(NativeValue::ObjectConstructor), writable: Some(true), enumerable: Some(false), configurable: Some(true) });native_define_ordinary_data_descriptor(&value, &runtime::string(\"isPrototypeOf\"), runtime::DataDescriptor { value: Some(NativeValue::ObjectIsPrototypeOf), writable: Some(true), enumerable: Some(false), configurable: Some(true) });native_define_ordinary_data_descriptor(&value, &runtime::string(\"toString\"), runtime::DataDescriptor { value: Some(NativeValue::ObjectToString), writable: Some(true), enumerable: Some(false), configurable: Some(true) }); native_define_ordinary_data_descriptor(&value, &runtime::string(\"hasOwnProperty\"), runtime::DataDescriptor { value: Some(NativeValue::ObjectHasOwnProperty), writable: Some(true), enumerable: Some(false), configurable: Some(true) }); object }).clone())) }\n");
     out.push_str("fn native_iterator_prototype_value() -> NativeValue { NativeValue::Object(NATIVE_ITERATOR_PROTOTYPE.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let object = runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() }); native_set_instance_prototype(&object, native_object_prototype_value()); object }).clone())) }\n");
     out.push_str("fn native_array_iterator_prototype_value() -> NativeValue { NativeValue::Object(NATIVE_ARRAY_ITERATOR_PROTOTYPE.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let object = runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() }); native_set_instance_prototype(&object, native_iterator_prototype_value()); object }).clone())) }\n");
     out.push_str("fn native_value_get_prototype(value: NativeValue) -> NativeValue { match value { NativeValue::Undefined | NativeValue::Null => runtime::throw_type_error(\"Cannot convert undefined or null to object\".into()), NativeValue::Object(object) | NativeValue::Record(_, object) => if let Some(prototype) = native_instance_prototype(&object) { prototype } else if object.with(|data| data.null_prototype) { NativeValue::Null } else { native_object_prototype_value() },\n");
     out.push_str("NativeValue::ArrayIterator(_) => native_array_iterator_prototype_value(),\n");
+    // The prototype of a derived constructor is its live parent constructor.
+    // Preserve the parent's identity, including dynamic class factory results.
+    if !module.classes.is_empty() {
+        out.push_str("other if native_value_class(&other).is_some() => { let Some(parent) = native_class_parent(native_value_class(&other).unwrap()) else { return NativeValue::Undefined; }; match native_class_layout(parent) {\n");
+        for (index, ty) in types.iter().enumerate() {
+            if let Type::Classval { class_name } = ty {
+                let layout = module
+                    .classes
+                    .iter()
+                    .position(|class| class.name == *class_name)
+                    .expect("validated class layout");
+                writeln!(out, "{layout} => NativeValue::V{index}(parent),").unwrap();
+            }
+        }
+        out.push_str("_ => NativeValue::Undefined, } },\n");
+    }
     // `Object.getPrototypeOf(Object.getPrototypeOf(new Int8Array()))`
     // (safe-stable-stringify): typed arrays inherit a per-kind prototype whose
     // own prototype is %TypedArray%.prototype.
@@ -969,8 +1072,8 @@ fn native_crypto_hash_has_method(recv: &NativeValue, method: &str) -> bool { mat
         }
     }
     out.push_str("_ => false } }\n");
-    out.push_str("fn native_builtin_instanceof(value: &NativeValue, constructor: &NativeValue) -> Option<bool> { Some(match constructor { NativeValue::DateConstructor => matches!(value, NativeValue::Date(_)), NativeValue::Wasm(NativeWasm::Static(index)) => native_wasm_instanceof(value, *index), NativeValue::BufferConstructor(_) => native_value_bytes(value).is_some_and(|bytes| runtime::bytes_is_buffer(&bytes)), NativeValue::AbortSignalConstructor => matches!(value, NativeValue::AbortSignal(_) | NativeValue::AbortControllerAbort(_)), NativeValue::WebConstructor(kind) => match kind { 0 => matches!(value, NativeValue::WebBytesStream(_)), 1 => matches!(value, NativeValue::Object(object) | NativeValue::Record(_, object) if object.with(|data| data.entries.iter().any(|(key, _)| key == \"__blobBytes\"))), 2 => matches!(value, NativeValue::SearchParams(_)), 3 => matches!(value, NativeValue::Object(object) | NativeValue::Record(_, object) if object.with(|data| data.entries.iter().any(|(key, _)| key == \"__fileBrand\"))), 4 => matches!(value, NativeValue::Url(_)), 5 => false, 6 => matches!(value, NativeValue::HttpResponse(_)), 7 => matches!(value, NativeValue::Headers(_)), 8 => matches!(value, NativeValue::FormData(_)), 9 => native_value_bytes(value).is_some(), 10 => native_value_is_array(value), _ => unreachable!(\"validated Web constructor brand\"), }, _ => return None, }) }\n");
-    out.push_str("fn native_value_is_function(value: &NativeValue) -> bool { match value { NativeValue::Wasm(wasm) => native_wasm_is_function(wasm), NativeValue::Zlib(zlib) => native_zlib_is_function(zlib), NativeValue::Callable(_) | NativeValue::SqliteMethod(..) | NativeValue::FormDataMethod(_) | NativeValue::Deprecated(_) | NativeValue::InstanceMethod(..) | NativeValue::InstanceSymbolMethod(_) | NativeValue::NullConstructor(_) | NativeValue::BufferConstructor(_) | NativeValue::BufferStatic(_) | NativeValue::ObjectToString | NativeValue::ObjectHasOwnProperty | NativeValue::TypedArrayToStringTag | NativeValue::ErrorPrototypeToString | NativeValue::FunctionCall | NativeValue::FunctionHasInstance | NativeValue::Fetch | NativeValue::AbortSignalConstructor | NativeValue::WebConstructor(_) | NativeValue::BlobMethod(_, _) | NativeValue::WritableMethod(_, _) | NativeValue::AbortSignalStatic(_) | NativeValue::AbortControllerAbort(_) | NativeValue::WeakRefMethod(_) | NativeValue::FinalizationRegistryMethod(_, _) | NativeValue::Bound(_) | NativeValue::BindIntrinsic | NativeValue::SyncGeneratorMethod(_) | NativeValue::MapValuesNext | NativeValue::ArrayIteratorNext | NativeValue::IteratorIdentity | NativeValue::ArrayIteratorFactory | NativeValue::ArraySpliceMethod | NativeValue::ArrayMapMethod | NativeValue::ArrayJoinMethod | NativeValue::ArrayMutationMethod(_) | NativeValue::ArrayPredicateMethod(_) | NativeValue::ArrayDynMethod(_) | NativeValue::ArrayIndexOfMethod | NativeValue::StringMethod(_) | NativeValue::TimerMethod(_) | NativeValue::SearchParamsMethod(_) | NativeValue::ChildMethod(_) | NativeValue::ChildStreamMethod(_, _) | NativeValue::FileWriteStreamMethod(_, _) | NativeValue::ProcessWrite(_) | NativeValue::ProcessStdinMethod(_) | NativeValue::ReadlineMethod(_, _) | NativeValue::DiagnosticsChannelMethod(_, _) | NativeValue::TracingChannelMethod(_, _) | NativeValue::DebugLog(_, _) | NativeValue::HttpIncomingMessageConstructor | NativeValue::NetSocketMethod(_, _) | NativeValue::NetServerMethod(_, _) | NativeValue::DgramSocketMethod(_, _) | NativeValue::HttpClientRequestMethod(_, _, _) | NativeValue::HttpIncomingMethod(_, _) | NativeValue::HttpServerResponseMethod(_, _) | NativeValue::EmitterMethod(_, _) | NativeValue::StatsMethod(_, _) | NativeValue::FileHandleMethod(_, _) | NativeValue::RegexConstructor | NativeValue::DateConstructor | NativeValue::LegacyUnescape | NativeValue::PromiseConstructor | NativeValue::WeakConstructor(_) | NativeValue::PromiseStaticMethod(_) | NativeValue::PromiseResolve(_) | NativeValue::PromiseReject(_) | NativeValue::Promisified(_) | NativeValue::PromisifyCallback(_) => true,\n");
+    out.push_str("fn native_builtin_instanceof(value: &NativeValue, constructor: &NativeValue) -> Option<bool> { Some(match constructor { NativeValue::DateConstructor => matches!(value, NativeValue::Date(_)), NativeValue::Wasm(NativeWasm::Static(index)) => native_wasm_instanceof(value, *index), NativeValue::BufferConstructor(_) => native_value_bytes(value).is_some_and(|bytes| runtime::bytes_is_buffer(&bytes)), NativeValue::AbortSignalConstructor => matches!(value, NativeValue::AbortSignal(_) | NativeValue::AbortControllerAbort(_)), NativeValue::WebConstructor(kind) => match kind { 0 => matches!(value, NativeValue::WebBytesStream(_)), 1 => matches!(value, NativeValue::Object(object) | NativeValue::Record(_, object) if object.with(|data| data.entries.iter().any(|(key, _)| key == \"__blobBytes\"))), 2 => matches!(value, NativeValue::SearchParams(_)), 3 => matches!(value, NativeValue::Object(object) | NativeValue::Record(_, object) if object.with(|data| data.entries.iter().any(|(key, _)| key == \"__fileBrand\"))), 4 => matches!(value, NativeValue::Url(_)), 5 => false, 6 => matches!(value, NativeValue::HttpResponse(_)), 7 => matches!(value, NativeValue::Headers(_)), 8 => matches!(value, NativeValue::FormData(_)), 9 => native_value_bytes(value).is_some(), 10 => native_value_is_array(value), 11 => matches!(value, NativeValue::FetchRequest(_)), _ => unreachable!(\"validated Web constructor brand\"), }, _ => return None, }) }\n");
+    out.push_str("fn native_value_is_function(value: &NativeValue) -> bool { match value { NativeValue::Wasm(wasm) => native_wasm_is_function(wasm), NativeValue::Zlib(zlib) => native_zlib_is_function(zlib), NativeValue::Callable(_) | NativeValue::SqliteMethod(..) | NativeValue::FormDataMethod(_) | NativeValue::Deprecated(_) | NativeValue::InstanceMethod(..) | NativeValue::InstanceSymbolMethod(_) | NativeValue::NullConstructor(_) | NativeValue::BufferConstructor(_) | NativeValue::BufferStatic(_) | NativeValue::ObjectConstructor | NativeValue::ObjectIsPrototypeOf | NativeValue::ObjectToString | NativeValue::ObjectHasOwnProperty | NativeValue::TypedArrayToStringTag | NativeValue::ErrorPrototypeToString | NativeValue::FunctionCall | NativeValue::FunctionHasInstance | NativeValue::Fetch | NativeValue::AbortSignalConstructor | NativeValue::WebConstructor(_) | NativeValue::BlobMethod(_, _) | NativeValue::WritableMethod(_, _) | NativeValue::AbortSignalStatic(_) | NativeValue::AbortControllerAbort(_) | NativeValue::WeakRefMethod(_) | NativeValue::FinalizationRegistryMethod(_, _) | NativeValue::Bound(_) | NativeValue::BindIntrinsic | NativeValue::SyncGeneratorMethod(_) | NativeValue::AsyncGeneratorMethod(_) | NativeValue::MapValuesNext | NativeValue::ArrayIteratorNext | NativeValue::IteratorIdentity | NativeValue::ArrayIteratorFactory | NativeValue::ArraySpliceMethod | NativeValue::ArrayMapMethod | NativeValue::ArrayJoinMethod | NativeValue::ArrayMutationMethod(_) | NativeValue::ArrayPredicateMethod(_) | NativeValue::ArrayDynMethod(_) | NativeValue::ArrayIndexOfMethod | NativeValue::StringMethod(_) | NativeValue::TimerMethod(_) | NativeValue::SearchParamsMethod(_) | NativeValue::BlockListMethod(_) | NativeValue::ChildMethod(_) | NativeValue::ChildStreamMethod(_, _) | NativeValue::FileWriteStreamMethod(_, _) | NativeValue::ProcessWrite(_) | NativeValue::ProcessStdinMethod(_) | NativeValue::ReadlineMethod(_, _) | NativeValue::DiagnosticsChannelMethod(_, _) | NativeValue::TracingChannelMethod(_, _) | NativeValue::DebugLog(_, _) | NativeValue::HttpIncomingMessageConstructor | NativeValue::NetSocketMethod(_, _) | NativeValue::NetServerMethod(_, _) | NativeValue::DgramSocketMethod(_, _) | NativeValue::HttpClientRequestMethod(_, _, _) | NativeValue::HttpIncomingMethod(_, _) | NativeValue::HttpServerResponseMethod(_, _) | NativeValue::EmitterMethod(_, _) | NativeValue::StatsMethod(_, _) | NativeValue::FileHandleMethod(_, _) | NativeValue::RegexConstructor | NativeValue::DateConstructor | NativeValue::LegacyUnescape | NativeValue::PromiseConstructor | NativeValue::WeakConstructor(_) | NativeValue::PromiseStaticMethod(_) | NativeValue::PromiseResolve(_) | NativeValue::PromiseReject(_) | NativeValue::Promisified(_) | NativeValue::PromisifyCallback(_) => true,\n");
     for (index, ty) in types.iter().enumerate() {
         if matches!(ty, Type::Classval { .. }) {
             writeln!(out, "NativeValue::V{index}(..) => true,").unwrap();
@@ -1184,8 +1287,8 @@ fn native_array_index_of(receiver: NativeValue, args: Vec<NativeValue>) -> Nativ
 "#,
     );
     out.push_str(include_str!("string_split_support.rs"));
-    out.push_str("#[derive(Clone)]\nenum NativeValue { Wasm(NativeWasm), Zlib(NativeZlib), SyncGeneratorMethod(u8), MapValuesIterator(runtime::Gc<NativeMapValuesIterator>), MapValuesNext, ArrayIteratorNext, IteratorIdentity, ObjectToString, ObjectHasOwnProperty, TypedArrayToStringTag, ErrorPrototypeToString, FunctionCall, FunctionHasInstance, InstanceMethod(usize, usize), InstanceSymbolMethod(usize), InstanceSymbolGetter(usize), Callable(runtime::Gc<NativeCallable>), NullConstructor(runtime::Gc<NativeRecordData>), BufferConstructor(runtime::Gc<NativeRecordData>), BufferStatic(u8), Record(usize, runtime::Gc<NativeRecordData>), Proxy(runtime::Gc<NativeProxy>), WeakRef(runtime::Gc<NativeMap<runtime::JsString, NativeValue>>), WeakRefMethod(runtime::Gc<NativeMap<runtime::JsString, NativeValue>>), FinalizationRegistry(runtime::Gc<NativeMap<runtime::JsString, NativeValue>>), FinalizationRegistryMethod(runtime::Gc<NativeMap<runtime::JsString, NativeValue>>, u8), Undefined, Null, Number(f64), BigInt(runtime::JsBigInt), Boolean(bool), String(runtime::JsString), RawJson(runtime::JsRawJson), Regex(runtime::JsRegex), RegexConstructor, DateConstructor, LegacyUnescape, Date(runtime::JsDate), Url(runtime::JsUrl), Symbol(runtime::JsSymbol), ArrayBuffer(runtime::JsBytes<u8>), WebBytesStream(runtime::JsWebStream<runtime::JsBytes<u8>>), WebBytesReader(runtime::JsWebReader<runtime::JsBytes<u8>>), WebBytesController(runtime::JsWebStream<runtime::JsBytes<u8>>), TextDecoderStream(f64), WebTextStream(runtime::JsWebStream<runtime::JsString>), WebTextReader(runtime::JsWebReader<runtime::JsString>), HttpResponse(runtime::JsHttpRequest), Headers(runtime::JsHttpRequest), AbortSignal(runtime::JsAbortSignal<NativeValue>), AbortControllerAbort(runtime::JsAbortSignal<NativeValue>), AbortSignalConstructor, WebConstructor(u8), AbortSignalStatic(u8), Fetch, Promise(runtime::JsPromise<NativeValue>), PromiseResolve(runtime::JsPromise<NativeValue>), PromiseReject(runtime::JsPromise<NativeValue>), Promisified(Box<NativeValue>), PromisifyCallback(runtime::JsPromise<NativeValue>), PromiseConstructor, WeakConstructor(u8), SetConstructor, PromiseStaticMethod(u8), DiagnosticsChannel(f64), DiagnosticsChannelMethod(f64, u8), TracingChannel(f64), TracingChannelMethod(f64, u8), DebugLog(runtime::JsString, bool), Object(runtime::Gc<NativeMap<runtime::JsString, NativeValue>>), Map(runtime::Gc<NativeMap<NativeValue, NativeValue>>), Array(runtime::JsArray<NativeValue>), ArrayIterator(runtime::JsArrayIterator<NativeValue>), ArrayIteratorFactory, Bound(runtime::JsArray<NativeValue>), BindIntrinsic, ArraySpliceMethod, ArrayMapMethod, ArrayJoinMethod, ArrayMutationMethod(bool), ArrayPredicateMethod(bool), ArrayDynMethod(u8), ArrayIndexOfMethod, StringMethod(u8), TimerMethod(u8), MapConstructor, ProcessWrite(u8), ProcessStdinMethod(u8), Readline(f64), ReadlineMethod(f64, u8), NetSocketMethod(runtime::JsNetSocket, u8), NetServerMethod(runtime::JsNetServer, u8), DgramSocketMethod(runtime::JsDgramSocket, u8), HttpClientRequestMethod(runtime::JsHttpClientRequest, runtime::Gc<NativeMap<runtime::JsString, NativeValue>>, u8), HttpIncomingMethod(runtime::JsHttpRequest, u8), HttpServerResponseMethod(runtime::JsHttpResponse, u8), EmitterMethod(Box<NativeValue>, u8), StatsMethod(Box<NativeValue>, u8), FileHandleMethod(runtime::JsFileHandle, u8),\n");
-    out.push_str("HttpIncomingMessageConstructor, SearchParams(runtime::JsSearchParams), SearchParamsMethod(u8), ChildMethod(runtime::JsChild), ChildStreamMethod(runtime::JsChildStream, u8), FileWriteStreamMethod(runtime::JsChildWriter, u8),\n");
+    out.push_str("#[derive(Clone)]\nenum NativeValue { Wasm(NativeWasm), Zlib(NativeZlib), SyncGeneratorMethod(u8), AsyncGeneratorMethod(u8), MapValuesIterator(runtime::Gc<NativeMapValuesIterator>), MapValuesNext, ArrayIteratorNext, IteratorIdentity, ObjectConstructor, ObjectIsPrototypeOf, ObjectToString, ObjectHasOwnProperty, TypedArrayToStringTag, ErrorPrototypeToString, FunctionCall, FunctionHasInstance, InstanceMethod(usize, usize), InstanceSymbolMethod(usize), InstanceSymbolGetter(usize), Callable(runtime::Gc<NativeCallable>), NullConstructor(runtime::Gc<NativeRecordData>), BufferConstructor(runtime::Gc<NativeRecordData>), BufferStatic(u8), Record(usize, runtime::Gc<NativeRecordData>), Proxy(runtime::Gc<NativeProxy>), WeakRef(runtime::Gc<NativeMap<runtime::JsString, NativeValue>>), WeakRefMethod(runtime::Gc<NativeMap<runtime::JsString, NativeValue>>), FinalizationRegistry(runtime::Gc<NativeMap<runtime::JsString, NativeValue>>), FinalizationRegistryMethod(runtime::Gc<NativeMap<runtime::JsString, NativeValue>>, u8), Undefined, Null, Number(f64), BigInt(runtime::JsBigInt), Boolean(bool), String(runtime::JsString), RawJson(runtime::JsRawJson), Regex(runtime::JsRegex), RegexConstructor, DateConstructor, LegacyUnescape, Date(runtime::JsDate), Url(runtime::JsUrl), Symbol(runtime::JsSymbol), ArrayBuffer(runtime::JsBytes<u8>), WebBytesStream(runtime::JsWebStream<runtime::JsBytes<u8>>), WebBytesReader(runtime::JsWebReader<runtime::JsBytes<u8>>), WebBytesController(runtime::JsWebStream<runtime::JsBytes<u8>>), TextDecoderStream(f64), WebTextStream(runtime::JsWebStream<runtime::JsString>), WebTextReader(runtime::JsWebReader<runtime::JsString>), HttpResponse(runtime::JsHttpRequest), FetchRequest(runtime::JsHttpRequest), Headers(runtime::JsHttpRequest), AbortSignal(runtime::JsAbortSignal<NativeValue>), AbortControllerAbort(runtime::JsAbortSignal<NativeValue>), AbortSignalConstructor, WebConstructor(u8), AbortSignalStatic(u8), Fetch, Promise(runtime::JsPromise<NativeValue>), PromiseResolve(runtime::JsPromise<NativeValue>), PromiseReject(runtime::JsPromise<NativeValue>), Promisified(Box<NativeValue>), PromisifyCallback(runtime::JsPromise<NativeValue>), PromiseConstructor, WeakConstructor(u8), SetConstructor, PromiseStaticMethod(u8), DiagnosticsChannel(f64), DiagnosticsChannelMethod(f64, u8), TracingChannel(f64), TracingChannelMethod(f64, u8), DebugLog(runtime::JsString, bool), Object(runtime::Gc<NativeMap<runtime::JsString, NativeValue>>), Map(runtime::Gc<NativeMap<NativeValue, NativeValue>>), Array(runtime::JsArray<NativeValue>), ArrayIterator(runtime::JsArrayIterator<NativeValue>), ArrayIteratorFactory, Bound(runtime::JsArray<NativeValue>), BindIntrinsic, ArraySpliceMethod, ArrayMapMethod, ArrayJoinMethod, ArrayMutationMethod(bool), ArrayPredicateMethod(bool), ArrayDynMethod(u8), ArrayIndexOfMethod, StringMethod(u8), TimerMethod(u8), MapConstructor, ProcessWrite(u8), ProcessStdinMethod(u8), Readline(f64), ReadlineMethod(f64, u8), NetSocketMethod(runtime::JsNetSocket, u8), NetServerMethod(runtime::JsNetServer, u8), DgramSocketMethod(runtime::JsDgramSocket, u8), HttpClientRequestMethod(runtime::JsHttpClientRequest, runtime::Gc<NativeMap<runtime::JsString, NativeValue>>, u8), HttpIncomingMethod(runtime::JsHttpRequest, u8), HttpServerResponseMethod(runtime::JsHttpResponse, u8), EmitterMethod(Box<NativeValue>, u8), StatsMethod(Box<NativeValue>, u8), FileHandleMethod(runtime::JsFileHandle, u8),\n");
+    out.push_str("HttpIncomingMessageConstructor, SearchParams(runtime::JsSearchParams), SearchParamsIterator(runtime::JsSearchParams, std::rc::Rc<std::cell::Cell<usize>>, u8), SearchParamsMethod(u8), BlockList(NativeBlockList), BlockListMethod(u8), ChildMethod(runtime::JsChild), ChildStreamMethod(runtime::JsChildStream, u8), FileWriteStreamMethod(runtime::JsChildWriter, u8),\n");
     out.push_str("BlobMethod(runtime::JsBytes<u8>, u8),\n");
     out.push_str("WritableMethod(Box<NativeValue>, u8),\n");
     out.push_str("SqliteMethod(Box<NativeValue>, u8),\n");
@@ -1436,7 +1539,7 @@ fn native_object_to_string(value: NativeValue) -> NativeValue {
     );
     out.push_str("struct NativeProxy { target: Option<NativeValue>, handler: Option<NativeValue> }\nimpl runtime::Trace for NativeProxy { fn trace(&self, tracer: &mut runtime::Tracer<'_>) { if let Some(value) = &self.target { value.trace_native(tracer); } if let Some(value) = &self.handler { value.trace_native(tracer); } } }\nimpl runtime::ClearEdges for NativeProxy { fn clear_edges(&mut self) { self.target = None; self.handler = None; } }\n");
     async_generator_definitions(&types, module, out);
-    out.push_str("impl NativeTrace for NativeValue { fn trace_native(&self, tracer: &mut runtime::Tracer<'_>) { match self { Self::Wasm(v) => v.trace_native(tracer), Self::Zlib(v) => v.trace_native(tracer), Self::Callable(v) => v.trace_native(tracer), Self::Promisified(v) => v.trace_native(tracer), Self::Record(_,v) => v.trace_native(tracer), Self::Proxy(v) => v.trace_native(tracer), Self::ArrayBuffer(v) => v.trace_native(tracer), Self::WebBytesStream(v) | Self::WebBytesController(v) => v.trace_native(tracer), Self::WebBytesReader(v) => v.trace_native(tracer), Self::WebTextStream(v) => v.trace_native(tracer), Self::WebTextReader(v) => v.trace_native(tracer), Self::HttpResponse(v) | Self::Headers(v) => v.trace_native(tracer), Self::AbortSignal(v) | Self::AbortControllerAbort(v) => v.trace_native(tracer), Self::Promise(v) | Self::PromiseResolve(v) | Self::PromiseReject(v) | Self::PromisifyCallback(v) => v.trace_native(tracer), Self::ChildMethod(v) => v.trace_native(tracer), Self::ChildStreamMethod(v, _) => v.trace_native(tracer), Self::FileWriteStreamMethod(v, _) => v.trace_native(tracer), Self::NetSocketMethod(v, _) => v.trace_native(tracer), Self::NetServerMethod(v, _) => v.trace_native(tracer), Self::DgramSocketMethod(v, _) => v.trace_native(tracer), Self::HttpClientRequestMethod(v, s, _) => { v.trace_native(tracer); s.trace_native(tracer) }, Self::HttpIncomingMethod(v, _) => v.trace_native(tracer), Self::HttpServerResponseMethod(v, _) => v.trace_native(tracer), Self::EmitterMethod(v, _) => v.trace_native(tracer), Self::StatsMethod(v, _) => v.trace_native(tracer), Self::FileHandleMethod(v, _) => v.trace_native(tracer), Self::Object(v) | Self::NullConstructor(v) | Self::BufferConstructor(v) | Self::WeakRef(v) | Self::WeakRefMethod(v) | Self::FinalizationRegistry(v) | Self::FinalizationRegistryMethod(v, _) => v.trace_native(tracer), Self::Map(v) => v.trace_native(tracer), Self::Array(v) | Self::Bound(v) => v.trace_native(tracer), Self::ArrayIterator(v) => v.trace_native(tracer), Self::MapValuesIterator(v) => v.trace_native(tracer),\n");
+    out.push_str("impl NativeTrace for NativeValue { fn trace_native(&self, tracer: &mut runtime::Tracer<'_>) { match self { Self::Wasm(v) => v.trace_native(tracer), Self::Zlib(v) => v.trace_native(tracer), Self::Callable(v) => v.trace_native(tracer), Self::Promisified(v) => v.trace_native(tracer), Self::Record(_,v) => v.trace_native(tracer), Self::Proxy(v) => v.trace_native(tracer), Self::ArrayBuffer(v) => v.trace_native(tracer), Self::WebBytesStream(v) | Self::WebBytesController(v) => v.trace_native(tracer), Self::WebBytesReader(v) => v.trace_native(tracer), Self::WebTextStream(v) => v.trace_native(tracer), Self::WebTextReader(v) => v.trace_native(tracer), Self::HttpResponse(v) | Self::FetchRequest(v) | Self::Headers(v) => v.trace_native(tracer), Self::AbortSignal(v) | Self::AbortControllerAbort(v) => v.trace_native(tracer), Self::Promise(v) | Self::PromiseResolve(v) | Self::PromiseReject(v) | Self::PromisifyCallback(v) => v.trace_native(tracer), Self::ChildMethod(v) => v.trace_native(tracer), Self::ChildStreamMethod(v, _) => v.trace_native(tracer), Self::FileWriteStreamMethod(v, _) => v.trace_native(tracer), Self::NetSocketMethod(v, _) => v.trace_native(tracer), Self::NetServerMethod(v, _) => v.trace_native(tracer), Self::DgramSocketMethod(v, _) => v.trace_native(tracer), Self::HttpClientRequestMethod(v, s, _) => { v.trace_native(tracer); s.trace_native(tracer) }, Self::HttpIncomingMethod(v, _) => v.trace_native(tracer), Self::HttpServerResponseMethod(v, _) => v.trace_native(tracer), Self::EmitterMethod(v, _) => v.trace_native(tracer), Self::StatsMethod(v, _) => v.trace_native(tracer), Self::FileHandleMethod(v, _) => v.trace_native(tracer), Self::Object(v) | Self::NullConstructor(v) | Self::BufferConstructor(v) | Self::WeakRef(v) | Self::WeakRefMethod(v) | Self::FinalizationRegistry(v) | Self::FinalizationRegistryMethod(v, _) => v.trace_native(tracer), Self::Map(v) => v.trace_native(tracer), Self::Array(v) | Self::Bound(v) => v.trace_native(tracer), Self::ArrayIterator(v) => v.trace_native(tracer), Self::MapValuesIterator(v) => v.trace_native(tracer),\n");
     if !module.classes.is_empty() {
         out.push_str("Self::Instance(v) => v.trace_native(tracer),\n");
     }
@@ -1530,22 +1633,6 @@ fn native_value_own_to_string(value: &NativeValue) -> Option<runtime::JsString> 
         primitive @ (NativeValue::Undefined | NativeValue::Null | NativeValue::Boolean(_) | NativeValue::Number(_) | NativeValue::String(_) | NativeValue::BigInt(_)) => Some(native_value_string(primitive)),
         _ => runtime::throw_type_error("Cannot convert object to primitive value".into()),
     }
-}
-
-// OrdinaryToPrimitive(O, string) for ordinary objects: `toString`, then
-// `valueOf`, each read through the prototype chain (an inherited
-// `toString` from an ES5 constructor's prototype, js-yaml's YAMLException).
-fn native_ordinary_to_string(value: NativeValue) -> runtime::JsString {
-    for name in ["toString", "valueOf"] {
-        let method = native_value_get(value.clone(), runtime::string(name));
-        if native_value_is_function(&method) {
-            match native_value_call_with_this(method, value.clone(), Vec::new(), name) {
-                primitive @ (NativeValue::Undefined | NativeValue::Null | NativeValue::Boolean(_) | NativeValue::Number(_) | NativeValue::String(_) | NativeValue::BigInt(_) | NativeValue::Symbol(_)) => return native_value_string(primitive),
-                _ => {}
-            }
-        }
-    }
-    runtime::throw_type_error("Cannot convert object to primitive value".into())
 }
 
 // WHATWG FormData (Node's undici implementation): an ordered, live entry
@@ -1691,6 +1778,26 @@ fn native_form_data_call(receiver: NativeValue, method: u8, args: Vec<NativeValu
 }
 "#);
     out.push_str(r#"
+fn native_search_params_next(receiver: NativeValue) -> NativeValue {
+    let NativeValue::SearchParamsIterator(params, cursor, kind) = receiver else {
+        runtime::throw_type_error("Invalid URLSearchParams iterator".into())
+    };
+    // Read the live pair list at each step, so append and delete during a
+    // for-of loop take effect without allocating a snapshot of all entries.
+    let index = cursor.get() as f64;
+    if index >= runtime::search_params_size(&params) {
+        return native_iterator_result(NativeValue::Undefined, true);
+    }
+    cursor.set(cursor.get() + 1);
+    let key = || NativeValue::String(runtime::search_params_key_at(&params, index));
+    let value = || NativeValue::String(runtime::search_params_value_at(&params, index));
+    let item = match kind {
+        9 => key(),
+        10 => value(),
+        _ => NativeValue::Array(runtime::array_new(vec![key(), value()])),
+    };
+    native_iterator_result(item, false)
+}
 fn native_blob_new(parts: NativeValue, options: NativeValue) -> NativeValue {
     let values = match parts {
         NativeValue::Undefined => Vec::new(),
@@ -1700,26 +1807,44 @@ fn native_blob_new(parts: NativeValue, options: NativeValue) -> NativeValue {
     let mut raw = Vec::new();
     for value in values {
         match value {
-            NativeValue::ArrayBuffer(bytes) => runtime::bytes_with_read_slice(&bytes, |slice| raw.extend_from_slice(slice.unwrap_or(&[]))),
+            NativeValue::ArrayBuffer(bytes) => raw.extend(runtime::bytes_u8_values(&bytes)),
             NativeValue::String(text) => raw.extend_from_slice(text.to_utf8_lossy().as_bytes()),
             NativeValue::Object(object) if object.with(|data| data.entries.iter().any(|(key, _)| key == "__blobBytes")) => {
                 let value = object.with(|data| data.entries.iter().find(|(key, _)| key == "__blobBytes").map(|(_, value)| value.clone()).unwrap());
                 if let NativeValue::ArrayBuffer(bytes) = value {
-                    runtime::bytes_with_read_slice(&bytes, |slice| raw.extend_from_slice(slice.unwrap_or(&[])));
+                    raw.extend(runtime::bytes_u8_values(&bytes));
                 }
             }
-            other => raw.extend_from_slice(native_value_string(other).to_utf8_lossy().as_bytes()),
+            other => {
+                if let Some(bytes) = native_value_bytes(&other) {
+                    raw.extend(runtime::bytes_u8_values(&bytes));
+                } else {
+                    raw.extend_from_slice(native_value_string(other).to_utf8_lossy().as_bytes());
+                }
+            }
         }
     }
-    let bytes = runtime::ffi_bytes_copy_in(&raw);
     let type_ = if matches!(options, NativeValue::Undefined | NativeValue::Null) {
         runtime::JsString::default()
     } else {
         match native_value_get(options, runtime::string("type")) {
             NativeValue::Undefined => runtime::JsString::default(),
-            value => runtime::string(&native_value_string(value).to_utf8_lossy().to_ascii_lowercase()),
+            value => native_blob_type(value),
         }
     };
+    native_blob_from_bytes(&raw, type_)
+}
+fn native_blob_type(value: NativeValue) -> runtime::JsString {
+    if matches!(value, NativeValue::Undefined) { return runtime::empty_string(); }
+    let value = native_value_string(value);
+    if value.bytes().all(|byte| (32..=126).contains(&byte)) {
+        runtime::string(&value.to_ascii_lowercase())
+    } else {
+        runtime::empty_string()
+    }
+}
+fn native_blob_from_bytes(raw: &[u8], type_: runtime::JsString) -> NativeValue {
+    let bytes = runtime::ffi_bytes_copy_in(raw);
     NativeValue::Object(runtime::Gc::new(NativeMap {
         null_prototype: false,
         symbol_properties: None,
@@ -1728,6 +1853,7 @@ fn native_blob_new(parts: NativeValue, options: NativeValue) -> NativeValue {
             (runtime::string("size"), NativeValue::Number(raw.len() as f64)),
             (runtime::string("type"), NativeValue::String(type_)),
             (runtime::string("arrayBuffer"), NativeValue::BlobMethod(bytes.clone(), 0)),
+            (runtime::string("slice"), NativeValue::BlobMethod(bytes.clone(), 2)),
             (runtime::string("text"), NativeValue::BlobMethod(bytes, 1)),
         ],
         hash_index: NativeHashIndex::default(),
@@ -1750,13 +1876,29 @@ fn native_file_new(parts: NativeValue, name: NativeValue, options: NativeValue) 
     });
     value
 }
-fn native_blob_method(bytes: runtime::JsBytes<u8>, method: u8) -> NativeValue {
+fn native_blob_method(bytes: runtime::JsBytes<u8>, method: u8, args: Vec<NativeValue>) -> NativeValue {
+    if method == 2 {
+        let raw = runtime::bytes_u8_values(&bytes);
+        let size = raw.len() as f64;
+        let offset = |arg: usize, default: usize| match args.get(arg) {
+            None | Some(NativeValue::Undefined) => default,
+            Some(value) => {
+                let n = native_compare_number(value).trunc();
+                if n < 0.0 { (size + n).max(0.0) as usize } else { n.clamp(0.0, size) as usize }
+            }
+        };
+        let start = offset(0, 0);
+        let end = offset(1, raw.len()).max(start);
+        let type_ = native_blob_type(args.get(2).cloned().unwrap_or(NativeValue::Undefined));
+        return native_blob_from_bytes(&raw[start..end], type_);
+    }
     let promise = runtime::promise_new();
     let value = if method == 0 {
         NativeValue::ArrayBuffer(runtime::bytes_copy(&bytes))
     } else {
-        let text = runtime::bytes_with_read_slice(&bytes, |slice| String::from_utf8_lossy(slice.unwrap_or(&[])).into_owned());
-        NativeValue::String(runtime::string(&text))
+        let raw = runtime::bytes_u8_values(&bytes);
+        let bytes = raw.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&raw);
+        NativeValue::String(runtime::string(&String::from_utf8_lossy(bytes)))
     };
     let _ = runtime::promise_fulfill(&promise, value);
     NativeValue::Promise(promise)
@@ -1891,6 +2033,49 @@ fn native_proxy_set(proxy: &runtime::Gc<NativeProxy>, key: NativeValue, field: N
         "Proxy set trap",
     );
     native_value_test(&result, "truthy")
+}
+fn native_reflect_has(target: NativeValue, key: NativeValue) -> bool {
+    if !native_value_test(&target, "objectInstance") {
+        runtime::throw_type_error("Reflect.has called on non-object".into());
+    }
+    let key = match key {
+        key @ (NativeValue::String(_) | NativeValue::Symbol(_)) => key,
+        key if native_value_test(&key, "objectInstance") =>
+            runtime::throw_error_code("js-rust: Reflect.has object keys are not ported".into(), "JSR1031"),
+        key => NativeValue::String(native_value_string(key)),
+    };
+    if let NativeValue::Proxy(proxy) = &target {
+        let (inner, handler) = proxy.with(|proxy| (
+            proxy.target.as_ref().expect("js-rust: cleared Proxy target").clone(),
+            proxy.handler.as_ref().expect("js-rust: cleared Proxy handler").clone(),
+        ));
+        let trap = native_value_get(handler.clone(), runtime::string("has"));
+        if matches!(trap, NativeValue::Undefined | NativeValue::Null) {
+            return native_reflect_has(inner, key);
+        }
+        if !native_value_is_function(&trap) {
+            runtime::throw_type_error("'has' property of a Proxy handler is not callable".into());
+        }
+        let result = native_value_call_with_this(trap, handler, vec![inner.clone(), key.clone()], "Proxy has trap");
+        if native_value_test(&result, "truthy") {
+            return true;
+        }
+        if matches!(inner, NativeValue::Proxy(_)) {
+            runtime::throw_error_code("js-rust: nested Proxy descriptor traps are not ported".into(), "JSR1031");
+        }
+        let descriptor = native_own_property_descriptor(inner, key);
+        if !matches!(descriptor, NativeValue::Undefined)
+            && matches!(native_value_get(descriptor, runtime::string("configurable")), NativeValue::Boolean(false))
+        {
+            runtime::throw_type_error("Proxy has trap cannot hide a non-configurable property".into());
+        }
+        return false;
+    }
+    match key {
+        NativeValue::Symbol(_) => native_value_has_symbol_key(target, key),
+        NativeValue::String(key) => native_value_has_key(target, key),
+        _ => unreachable!(),
+    }
 }
 fn native_reflect_get(target: NativeValue, key: NativeValue, receiver: NativeValue) -> NativeValue {
     if let NativeValue::Proxy(proxy) = &target {
@@ -2035,6 +2220,9 @@ fn native_reflect_set(
         .enumerate()
         .filter_map(|(id, record)| record_storage::shared(record, module).then_some(id))
         .collect::<Vec<_>>();
+    let mut view_checks = crate::ir::record_views::ViewChecks::new(&module.records, &module.unions);
+    let trace_progress = std::env::var("JS_RUST_TRACE_PHASES").is_ok_and(|v| v == "1");
+    let mut last_progress = std::time::Instant::now();
     let mut checked_unions = std::collections::HashSet::new();
     module.visit_expressions(&mut |expr| {
         if let Expr::DynCheck {
@@ -2248,31 +2436,28 @@ fn native_reflect_set(
                     Type::Record { shape_id } if record_storage::shared(&module.records[*shape_id], module) => format!("if let NativeValue::Record(actual, object) = value {{ if *actual == {} {{ return Some(U{union_id}::V{tag}(object.clone())); }} }}", record_tags[*shape_id]),
                     _ => format!("if let Some(v) = native_try_{}(value) {{ return Some(U{union_id}::V{tag}(v)); }}", id(t,module)),
                 }).collect::<String>();
-                if checked_unions.contains(union_id)
-                    || types
-                        .iter()
-                        .any(|array| matches!(array, Type::Array { elem } if elem.as_ref() == ty))
+                // A concrete record cannot map to a union with no record
+                // arms. Skip the entire records x unions scan in that case.
+                if arms.iter().any(|arm| matches!(arm, Type::Record { .. }))
+                    && (checked_unions.contains(union_id)
+                        || types.iter().any(|array| {
+                            matches!(array, Type::Array { elem } if elem.as_ref() == ty)
+                        }))
                 {
                     let mut mappings = std::collections::BTreeMap::new();
                     for shape_id in &array_record_sources {
+                        if trace_progress && last_progress.elapsed().as_secs() >= 15 {
+                            eprintln!(
+                                "js-rust: checking value type {i}/{}, union {union_id}, source record {shape_id}/{}",
+                                types.len(), module.records.len()
+                            );
+                            last_progress = std::time::Instant::now();
+                        }
                         let source = Type::Record {
                             shape_id: *shape_id,
                         };
-                        if let Some(pairs) = if checked_unions.contains(union_id) {
-                            crate::ir::record_views::dynamic_view_pairs(
-                                &source,
-                                ty,
-                                &module.records,
-                                &module.unions,
-                            )
-                        } else {
-                            crate::ir::record_views::view_pairs(
-                                &source,
-                                ty,
-                                &module.records,
-                                &module.unions,
-                            )
-                        } && let Some((_, target)) = pairs.first()
+                        if let Some(pairs) = view_checks.pairs(&source, ty, checked_unions.contains(union_id))
+                            && let Some((_, target)) = pairs.first()
                         {
                             mappings.entry(record_tags[*shape_id]).or_insert(*target);
                         }
@@ -2281,16 +2466,16 @@ fn native_reflect_set(
                         // Group source tags with the same destination arm. The
                         // checked identity-preserving conversion is unchanged,
                         // but its Rust expression is emitted only once per arm.
-                        let mut targets = std::collections::BTreeMap::<usize, Vec<String>>::new();
+                        let mut targets = std::collections::BTreeMap::<usize, Vec<usize>>::new();
                         for (source, target) in mappings {
-                            targets.entry(target).or_default().push(source.to_string());
+                            targets.entry(target).or_default().push(source);
                         }
                         let cases = targets
                             .into_iter()
                             .map(|(target, sources)| {
                                 format!(
                                     "{} => return Some(U{union_id}::V{target}(object.clone())),",
-                                    sources.join(" | ")
+                                    record_tag_pattern(&sources)
                                 )
                             })
                             .collect::<String>();
@@ -2339,11 +2524,49 @@ fn native_reflect_set(
                 .enumerate()
                 .find(|(_, arm)| matches!(arm, Type::Record { shape_id } if record_storage::shared(&module.records[*shape_id], module)))
         {
-            // A checked conversion is allowed to give an untagged ordinary
-            // object an owning record view. Keep native_try strict so tag
-            // tests and ordinary union narrowing never guess a structural arm.
+            // A JS implementation can return a plain object for a declared
+            // record union. Prefer a uniquely present field over the default
+            // view without evaluating getters or changing the object's owner.
+            // Keep native_try strict for tagged narrowing.
+            let mut probes = String::new();
+            let arms = &module.unions[*union_id].arms;
+            let records: Vec<_> = arms
+                .iter()
+                .enumerate()
+                .filter_map(|(index, arm)| match arm {
+                    Type::Record { shape_id } => Some((index, &module.records[*shape_id])),
+                    _ => None,
+                })
+                .collect();
+            if let [(_, left), (second, right)] = records.as_slice()
+                && records.iter().all(|(_, shape)| {
+                    shape.index_value.is_none()
+                        && !shape.tuple
+                        && record_storage::shared(shape, module)
+                })
+            {
+                let unique = |a: &crate::ir::Record, b: &crate::ir::Record| {
+                    a.fields
+                        .iter()
+                        .filter(|f| {
+                            !f.name.starts_with('\0') && !b.fields.iter().any(|g| g.name == f.name)
+                        })
+                        .map(|f| format!("{:?}", f.name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let left_keys = unique(left, right);
+                let right_keys = unique(right, left);
+                if !left_keys.is_empty() && !right_keys.is_empty() {
+                    probes = format!(
+                        "if [{right_keys}].iter().any(|key| native_value_has_own(value.clone(), runtime::string(key))) \
+                         && ![{left_keys}].iter().any(|key| native_value_has_own(value.clone(), runtime::string(key))) \
+                         {{ return U{union_id}::V{second}(object.clone()); }}"
+                    );
+                }
+            }
             format!(
-                "if let NativeValue::Object(object) = value {{ return U{union_id}::V{tag}(object.clone()); }}"
+                "if let NativeValue::Object(object) = value {{ {probes} return U{union_id}::V{tag}(object.clone()); }}"
             )
         } else if matches!(ty, Type::Record { shape_id } if module.records[*shape_id].fields.is_empty() && module.records[*shape_id].index_value == Some(Type::Dyn))
         {
@@ -2413,8 +2636,11 @@ fn native_reflect_set(
         };
         // A nullable callable may arrive through Dyn with a different native
         // signature from the checked arm. As with a direct callable check,
-        // retain its identity and install a checked forwarding ABI. Do not
-        // guess between multiple callable arms or other present union arms.
+        // use the callable brand and install a checked forwarding ABI.
+        // Object.prototype.toString and other intrinsics are callable even
+        // without an allocated property store. The function check supplies
+        // one for the wrapper when necessary. Only forward when there is
+        // exactly one possible non-nullish arm.
         let union_function_view = if let Type::Union { union_id } = ty {
             let arms = &module.unions[*union_id].arms;
             let functions = arms
@@ -2429,7 +2655,7 @@ fn native_reflect_set(
             {
                 let function_id = id(function, module);
                 format!(
-                    "if native_value_is_function(value) && native_function_properties(value).is_some() {{ return U{union_id}::V{tag}(native_check_{function_id}(value)); }}"
+                    "if native_value_is_function(value) {{ return U{union_id}::V{tag}(native_check_{function_id}(value)); }}"
                 )
             } else {
                 String::new()
@@ -2529,7 +2755,7 @@ fn native_value_missing_kind<K: runtime::JsStringSource + ?Sized>(key: &K, kind:
 
 
 "#);
-    out.push_str("fn native_value_eq(left: &NativeValue, right: &NativeValue) -> bool { if let (Some(a), Some(b)) = (native_array_identity(left), native_array_identity(right)) { return a == b; } if let (Some(a), Some(b)) = (native_set_storage(left), native_set_storage(right)) { return a.ptr_eq(&b); } if let (Some(a), Some(b)) = (native_function_properties(left), native_function_properties(right)) { return a.ptr_eq(&b); } match (left, right) { (NativeValue::MapValuesIterator(a), NativeValue::MapValuesIterator(b)) => a.ptr_eq(b), (NativeValue::ArrayIterator(a), NativeValue::ArrayIterator(b)) => a.ptr_eq(b), (NativeValue::SyncGeneratorMethod(a), NativeValue::SyncGeneratorMethod(b)) => a == b, (NativeValue::MapValuesNext, NativeValue::MapValuesNext) | (NativeValue::ArrayIteratorNext, NativeValue::ArrayIteratorNext) | (NativeValue::IteratorIdentity, NativeValue::IteratorIdentity) => true, (NativeValue::ArrayIndexOfMethod, NativeValue::ArrayIndexOfMethod) => true, (NativeValue::ArrayMutationMethod(a), NativeValue::ArrayMutationMethod(b)) => a == b, (NativeValue::ArrayPredicateMethod(a), NativeValue::ArrayPredicateMethod(b)) => a == b, (NativeValue::ArrayDynMethod(a), NativeValue::ArrayDynMethod(b)) => a == b, (NativeValue::RawJson(a), NativeValue::RawJson(b)) => a.ptr_eq(b), (NativeValue::Proxy(a), NativeValue::Proxy(b)) => a.ptr_eq(b), (NativeValue::Record(_,a), NativeValue::Record(_,b)) => a.ptr_eq(b), (NativeValue::Record(_,a), NativeValue::Object(b)) | (NativeValue::Object(a), NativeValue::Record(_,b)) => a.ptr_eq(b), (NativeValue::Undefined, NativeValue::Undefined) | (NativeValue::Null, NativeValue::Null) => true, (NativeValue::Number(a), NativeValue::Number(b)) => a == b, (NativeValue::BigInt(a), NativeValue::BigInt(b)) => a == b, (NativeValue::Boolean(a), NativeValue::Boolean(b)) => a == b, (NativeValue::String(a), NativeValue::String(b)) => a == b, (NativeValue::Date(a), NativeValue::Date(b)) => a == b, (NativeValue::Url(a), NativeValue::Url(b)) => std::rc::Rc::ptr_eq(a,b), (NativeValue::Symbol(a), NativeValue::Symbol(b)) => runtime::symbol_ptr_eq(a,b), (NativeValue::Regex(a), NativeValue::Regex(b)) => std::rc::Rc::ptr_eq(a,b), (NativeValue::ArrayBuffer(a), NativeValue::ArrayBuffer(b)) => a.ptr_eq(b), (NativeValue::WebBytesStream(a), NativeValue::WebBytesStream(b)) => a.ptr_eq(b), (NativeValue::WebBytesReader(a), NativeValue::WebBytesReader(b)) => a.ptr_eq(b), (NativeValue::HttpResponse(a), NativeValue::HttpResponse(b)) | (NativeValue::Headers(a), NativeValue::Headers(b)) => a.ptr_eq(b), (NativeValue::AbortSignal(a), NativeValue::AbortSignal(b)) | (NativeValue::AbortControllerAbort(a), NativeValue::AbortControllerAbort(b)) => a.ptr_eq(b), (NativeValue::Object(a), NativeValue::Object(b)) => a.ptr_eq(b), (NativeValue::Map(a), NativeValue::Map(b)) => a.ptr_eq(b), (NativeValue::Promise(a), NativeValue::Promise(b)) => runtime::promise_view_identity(a) == runtime::promise_view_identity(b), (NativeValue::Array(a), NativeValue::Array(b)) | (NativeValue::Bound(a), NativeValue::Bound(b)) => a.ptr_eq(b), (NativeValue::StringMethod(a), NativeValue::StringMethod(b)) | (NativeValue::ProcessWrite(a), NativeValue::ProcessWrite(b)) | (NativeValue::ProcessStdinMethod(a), NativeValue::ProcessStdinMethod(b)) | (NativeValue::PromiseStaticMethod(a), NativeValue::PromiseStaticMethod(b)) | (NativeValue::AbortSignalStatic(a), NativeValue::AbortSignalStatic(b)) => a == b, (NativeValue::ObjectToString, NativeValue::ObjectToString) | (NativeValue::ObjectHasOwnProperty, NativeValue::ObjectHasOwnProperty) | (NativeValue::TypedArrayToStringTag, NativeValue::TypedArrayToStringTag) | (NativeValue::ErrorPrototypeToString, NativeValue::ErrorPrototypeToString) | (NativeValue::FunctionCall, NativeValue::FunctionCall) | (NativeValue::FunctionHasInstance, NativeValue::FunctionHasInstance) | (NativeValue::Fetch, NativeValue::Fetch) | (NativeValue::AbortSignalConstructor, NativeValue::AbortSignalConstructor) | (NativeValue::BindIntrinsic, NativeValue::BindIntrinsic) | (NativeValue::ArraySpliceMethod, NativeValue::ArraySpliceMethod) | (NativeValue::ArrayMapMethod, NativeValue::ArrayMapMethod) | (NativeValue::ArrayJoinMethod, NativeValue::ArrayJoinMethod) | (NativeValue::MapConstructor, NativeValue::MapConstructor) | (NativeValue::SetConstructor, NativeValue::SetConstructor) | (NativeValue::DateConstructor, NativeValue::DateConstructor) | (NativeValue::RegexConstructor, NativeValue::RegexConstructor) | (NativeValue::LegacyUnescape, NativeValue::LegacyUnescape) | (NativeValue::PromiseConstructor, NativeValue::PromiseConstructor) => true, (NativeValue::WeakConstructor(left), NativeValue::WeakConstructor(right)) => left == right,\n");
+    out.push_str("fn native_value_eq(left: &NativeValue, right: &NativeValue) -> bool { if let (Some(a), Some(b)) = (native_array_identity(left), native_array_identity(right)) { return a == b; } if let (Some(a), Some(b)) = (native_set_storage(left), native_set_storage(right)) { return a.ptr_eq(&b); } if let (Some(a), Some(b)) = (native_function_properties(left), native_function_properties(right)) { return a.ptr_eq(&b); } match (left, right) { (NativeValue::MapValuesIterator(a), NativeValue::MapValuesIterator(b)) => a.ptr_eq(b), (NativeValue::ArrayIterator(a), NativeValue::ArrayIterator(b)) => a.ptr_eq(b), (NativeValue::SyncGeneratorMethod(a), NativeValue::SyncGeneratorMethod(b)) | (NativeValue::AsyncGeneratorMethod(a), NativeValue::AsyncGeneratorMethod(b)) => a == b, (NativeValue::MapValuesNext, NativeValue::MapValuesNext) | (NativeValue::ArrayIteratorNext, NativeValue::ArrayIteratorNext) | (NativeValue::IteratorIdentity, NativeValue::IteratorIdentity) => true, (NativeValue::ArrayIndexOfMethod, NativeValue::ArrayIndexOfMethod) => true, (NativeValue::ArrayMutationMethod(a), NativeValue::ArrayMutationMethod(b)) => a == b, (NativeValue::ArrayPredicateMethod(a), NativeValue::ArrayPredicateMethod(b)) => a == b, (NativeValue::ArrayDynMethod(a), NativeValue::ArrayDynMethod(b)) => a == b, (NativeValue::RawJson(a), NativeValue::RawJson(b)) => a.ptr_eq(b), (NativeValue::Proxy(a), NativeValue::Proxy(b)) => a.ptr_eq(b), (NativeValue::Record(_,a), NativeValue::Record(_,b)) => a.ptr_eq(b), (NativeValue::Record(_,a), NativeValue::Object(b)) | (NativeValue::Object(a), NativeValue::Record(_,b)) => a.ptr_eq(b), (NativeValue::Undefined, NativeValue::Undefined) | (NativeValue::Null, NativeValue::Null) => true, (NativeValue::Number(a), NativeValue::Number(b)) => a == b, (NativeValue::BigInt(a), NativeValue::BigInt(b)) => a == b, (NativeValue::Boolean(a), NativeValue::Boolean(b)) => a == b, (NativeValue::String(a), NativeValue::String(b)) => a == b, (NativeValue::Date(a), NativeValue::Date(b)) => a == b, (NativeValue::Url(a), NativeValue::Url(b)) => std::rc::Rc::ptr_eq(a,b), (NativeValue::Symbol(a), NativeValue::Symbol(b)) => runtime::symbol_ptr_eq(a,b), (NativeValue::Regex(a), NativeValue::Regex(b)) => std::rc::Rc::ptr_eq(a,b), (NativeValue::ArrayBuffer(a), NativeValue::ArrayBuffer(b)) => a.ptr_eq(b), (NativeValue::WebBytesStream(a), NativeValue::WebBytesStream(b)) => a.ptr_eq(b), (NativeValue::WebBytesReader(a), NativeValue::WebBytesReader(b)) => a.ptr_eq(b), (NativeValue::HttpResponse(a), NativeValue::HttpResponse(b)) | (NativeValue::FetchRequest(a), NativeValue::FetchRequest(b)) | (NativeValue::Headers(a), NativeValue::Headers(b)) => a.ptr_eq(b), (NativeValue::AbortSignal(a), NativeValue::AbortSignal(b)) | (NativeValue::AbortControllerAbort(a), NativeValue::AbortControllerAbort(b)) => a.ptr_eq(b), (NativeValue::Object(a), NativeValue::Object(b)) => a.ptr_eq(b), (NativeValue::Map(a), NativeValue::Map(b)) => a.ptr_eq(b), (NativeValue::Promise(a), NativeValue::Promise(b)) => runtime::promise_view_identity(a) == runtime::promise_view_identity(b), (NativeValue::Array(a), NativeValue::Array(b)) | (NativeValue::Bound(a), NativeValue::Bound(b)) => a.ptr_eq(b), (NativeValue::StringMethod(a), NativeValue::StringMethod(b)) | (NativeValue::ProcessWrite(a), NativeValue::ProcessWrite(b)) | (NativeValue::ProcessStdinMethod(a), NativeValue::ProcessStdinMethod(b)) | (NativeValue::PromiseStaticMethod(a), NativeValue::PromiseStaticMethod(b)) | (NativeValue::AbortSignalStatic(a), NativeValue::AbortSignalStatic(b)) => a == b, (NativeValue::ObjectConstructor, NativeValue::ObjectConstructor) | (NativeValue::ObjectIsPrototypeOf, NativeValue::ObjectIsPrototypeOf) | (NativeValue::ObjectToString, NativeValue::ObjectToString) | (NativeValue::ObjectHasOwnProperty, NativeValue::ObjectHasOwnProperty) | (NativeValue::TypedArrayToStringTag, NativeValue::TypedArrayToStringTag) | (NativeValue::ErrorPrototypeToString, NativeValue::ErrorPrototypeToString) | (NativeValue::FunctionCall, NativeValue::FunctionCall) | (NativeValue::FunctionHasInstance, NativeValue::FunctionHasInstance) | (NativeValue::Fetch, NativeValue::Fetch) | (NativeValue::AbortSignalConstructor, NativeValue::AbortSignalConstructor) | (NativeValue::BindIntrinsic, NativeValue::BindIntrinsic) | (NativeValue::ArraySpliceMethod, NativeValue::ArraySpliceMethod) | (NativeValue::ArrayMapMethod, NativeValue::ArrayMapMethod) | (NativeValue::ArrayJoinMethod, NativeValue::ArrayJoinMethod) | (NativeValue::MapConstructor, NativeValue::MapConstructor) | (NativeValue::SetConstructor, NativeValue::SetConstructor) | (NativeValue::DateConstructor, NativeValue::DateConstructor) | (NativeValue::RegexConstructor, NativeValue::RegexConstructor) | (NativeValue::LegacyUnescape, NativeValue::LegacyUnescape) | (NativeValue::PromiseConstructor, NativeValue::PromiseConstructor) => true, (NativeValue::WeakConstructor(left), NativeValue::WeakConstructor(right)) => left == right,\n");
     out.push_str(
         "(NativeValue::InstanceSymbolMethod(a), NativeValue::InstanceSymbolMethod(b)) => a == b,\n",
     );
@@ -2542,7 +2768,7 @@ fn native_value_missing_kind<K: runtime::JsStringSource + ?Sized>(key: &K, kind:
     );
     out.push_str("(NativeValue::TimerMethod(a), NativeValue::TimerMethod(b)) => a == b,\n");
     out.push_str("(NativeValue::InstanceMethod(a, ac), NativeValue::InstanceMethod(b, bc)) => a == b && ac == bc,\n");
-    out.push_str("(NativeValue::WebConstructor(a), NativeValue::WebConstructor(b)) => a == b,\n(NativeValue::Wasm(a), NativeValue::Wasm(b)) => native_wasm_same(a, b),\n(NativeValue::Zlib(a), NativeValue::Zlib(b)) => native_zlib_same(a, b),\n(NativeValue::BufferStatic(a), NativeValue::BufferStatic(b)) => a == b,\n(NativeValue::BufferConstructor(a), NativeValue::BufferConstructor(b)) => runtime::Gc::ptr_eq(a, b),\n");
+    out.push_str("(NativeValue::BlockList(a), NativeValue::BlockList(b)) => std::rc::Rc::ptr_eq(a, b), (NativeValue::BlockListMethod(a), NativeValue::BlockListMethod(b)) => a == b, (NativeValue::SearchParams(a), NativeValue::SearchParams(b)) => std::rc::Rc::ptr_eq(a, b), (NativeValue::SearchParamsIterator(_, a, _), NativeValue::SearchParamsIterator(_, b, _)) => std::rc::Rc::ptr_eq(a, b), (NativeValue::SearchParamsMethod(a), NativeValue::SearchParamsMethod(b)) | (NativeValue::WebConstructor(a), NativeValue::WebConstructor(b)) => a == b,\n(NativeValue::Wasm(a), NativeValue::Wasm(b)) => native_wasm_same(a, b),\n(NativeValue::Zlib(a), NativeValue::Zlib(b)) => native_zlib_same(a, b),\n(NativeValue::BufferStatic(a), NativeValue::BufferStatic(b)) => a == b,\n(NativeValue::BufferConstructor(a), NativeValue::BufferConstructor(b)) => runtime::Gc::ptr_eq(a, b),\n");
     out.push_str("(NativeValue::HttpIncomingMessageConstructor, NativeValue::HttpIncomingMessageConstructor) => true,\n");
     out.push_str("(NativeValue::DebugLog(a, _), NativeValue::DebugLog(b, _)) => a == b,\n");
     if !module.classes.is_empty() {
@@ -2567,7 +2793,7 @@ fn native_value_missing_kind<K: runtime::JsStringSource + ?Sized>(key: &K, kind:
     out.push_str("_ => false } }\nfn native_value_test(value: &NativeValue, test: &str) -> bool { match test { \"bigint\" => matches!(value, NativeValue::BigInt(_)), \"number\" => matches!(value, NativeValue::Number(_)), \"boolean\" => matches!(value, NativeValue::Boolean(_)), \"string\" => matches!(value, NativeValue::String(_)), \"symbol\" => matches!(value, NativeValue::Symbol(_)), \"date\" => matches!(value, NativeValue::Date(_)), \"regex\" => matches!(value, NativeValue::Regex(_)), \"url\" => matches!(value, NativeValue::Url(_)), \"promise\" => matches!(value, NativeValue::Promise(_)), \"arrayBuffer\" => matches!(value, NativeValue::ArrayBuffer(_)), \"dataView\" => native_value_is_data_view(value), \"undefined\" => matches!(value, NativeValue::Undefined), \"null\" => matches!(value, NativeValue::Null), \"nullish\" => matches!(value, NativeValue::Undefined | NativeValue::Null), \"array\" => native_value_is_array(value), \"bytes\" | \"bytes.u8\" | \"bytes.f32\" | \"bytes.f64\" | \"map\" | \"set\" => native_value_collection_brand(value, test), \"truthy\" => match value { NativeValue::Undefined | NativeValue::Null => false, NativeValue::BigInt(v) => runtime::bigint_truthy(v), NativeValue::Number(v) => *v != 0.0 && !v.is_nan(), NativeValue::Boolean(v) => *v, NativeValue::String(v) => !v.is_empty(), _ => true }, \"function\" => native_value_is_function(value),\n");
     // Native web iterables (FormData and its live iterators) run through the
     // iterator protocol in erased for-of.
-    out.push_str("\"nativeIterable\" => matches!(value, NativeValue::FormData(_) | NativeValue::FormDataIterator(..)),\n");
+    out.push_str("\"nativeIterable\" => matches!(value, NativeValue::FormData(_) | NativeValue::FormDataIterator(..) | NativeValue::SearchParams(_) | NativeValue::SearchParamsIterator(..)),\n");
     if module.classes.is_empty() {
         out.push_str("\"classIterable\" => false,\n");
     } else {
@@ -2591,7 +2817,7 @@ fn native_value_missing_kind<K: runtime::JsStringSource + ?Sized>(key: &K, kind:
     out.push_str("fn native_record_plan_set(plan: NativeValue, key: runtime::JsString, value: NativeValue) { if native_getter_define_data(&plan, &key, value.clone()) { return; } match plan { NativeValue::Object(object) => object.with_mut(|data| native_record_define(&mut data.entries, key, value)), NativeValue::Record(_,object) => native_record_set(&object, key, value), _ => runtime::throw_type_error(\"js-rust: own-value plan must be a native object\".into()) } }\n");
     // Own symbol slots preserve identity; exotic receivers and inherited
     // symbol descriptors still require their own lookup contracts.
-    out.push_str("fn native_value_symbol_get(value: NativeValue, key: runtime::JsSymbol) -> NativeValue { if matches!(&value, NativeValue::BufferConstructor(_)) && runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Species)) { return native_buffer_species(); } if native_value_is_sync_generator(&value) { if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) { return NativeValue::IteratorIdentity; } if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::ToStringTag)) { return NativeValue::String(runtime::string(\"Generator\")); } return NativeValue::Undefined; } if matches!(&value, NativeValue::MapValuesIterator(_)) { if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) { return NativeValue::IteratorIdentity; } if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::ToStringTag)) { return NativeValue::String(runtime::string(\"Map Iterator\")); } return NativeValue::Undefined; } if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) && native_value_is_array(&value) { return NativeValue::ArrayIteratorFactory; } if let NativeValue::Proxy(proxy) = &value { return native_proxy_get(proxy, NativeValue::Symbol(key), value.clone()); } if let Some(tag) = native_typed_array_tag(&value) && runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::ToStringTag)) { return NativeValue::String(runtime::string(tag)); } if let NativeValue::Record(_, object) | NativeValue::Object(object) = &value { return native_object_symbol_get(object, &key, value.clone()); } match value { NativeValue::Callable(function) => function.with(|function| function.properties.as_ref().expect(\"js-rust: cleared callable properties\").with(|data| data.symbol_properties.as_ref().and_then(|table| table.get(&runtime::PropertyKey::Symbol(key))).map(|property| property.value.clone()).unwrap_or(NativeValue::Undefined))), NativeValue::Record(_, object) | NativeValue::Object(object) => object.with(|data| data.symbol_properties.as_ref().and_then(|table| table.get(&runtime::PropertyKey::Symbol(key))).map(|property| property.value.clone()).unwrap_or(NativeValue::Undefined)), NativeValue::FormData(_) if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) => NativeValue::FormDataMethod(6), NativeValue::FormDataIterator(..) if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) => NativeValue::IteratorIdentity, NativeValue::ArrayIterator(_) => if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) { NativeValue::IteratorIdentity } else if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::ToStringTag)) { NativeValue::String(runtime::string(\"Array Iterator\")) } else { NativeValue::Undefined }, ");
+    out.push_str("fn native_value_symbol_get(value: NativeValue, key: runtime::JsSymbol) -> NativeValue { if matches!(&value, NativeValue::BufferConstructor(_)) && runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Species)) { return native_buffer_species(); } if native_value_is_async_generator(&value) { if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::AsyncIterator)) { return NativeValue::IteratorIdentity; } if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::ToStringTag)) { return NativeValue::String(runtime::string(\"AsyncGenerator\")); } return NativeValue::Undefined; } if native_value_is_sync_generator(&value) { if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) { return NativeValue::IteratorIdentity; } if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::ToStringTag)) { return NativeValue::String(runtime::string(\"Generator\")); } return NativeValue::Undefined; } if matches!(&value, NativeValue::MapValuesIterator(_)) { if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) { return NativeValue::IteratorIdentity; } if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::ToStringTag)) { return NativeValue::String(runtime::string(\"Map Iterator\")); } return NativeValue::Undefined; } if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) && native_value_is_array(&value) { return NativeValue::ArrayIteratorFactory; } if let NativeValue::Proxy(proxy) = &value { return native_proxy_get(proxy, NativeValue::Symbol(key), value.clone()); } if let Some(tag) = native_typed_array_tag(&value) && runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::ToStringTag)) { return NativeValue::String(runtime::string(tag)); } if let NativeValue::Record(_, object) | NativeValue::Object(object) = &value { return native_object_symbol_get(object, &key, value.clone()); } match value { NativeValue::Callable(function) => function.with(|function| function.properties.as_ref().expect(\"js-rust: cleared callable properties\").with(|data| data.symbol_properties.as_ref().and_then(|table| table.get(&runtime::PropertyKey::Symbol(key))).map(|property| property.value.clone()).unwrap_or(NativeValue::Undefined))), NativeValue::Record(_, object) | NativeValue::Object(object) => object.with(|data| data.symbol_properties.as_ref().and_then(|table| table.get(&runtime::PropertyKey::Symbol(key))).map(|property| property.value.clone()).unwrap_or(NativeValue::Undefined)), NativeValue::SearchParams(_) if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) => NativeValue::SearchParamsMethod(8), NativeValue::FormData(_) if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) => NativeValue::FormDataMethod(6), NativeValue::FormDataIterator(..) | NativeValue::SearchParamsIterator(..) if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) => NativeValue::IteratorIdentity, NativeValue::ArrayIterator(_) => if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) { NativeValue::IteratorIdentity } else if runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::ToStringTag)) { NativeValue::String(runtime::string(\"Array Iterator\")) } else { NativeValue::Undefined }, ");
     if !module.classes.is_empty() {
         out.push_str("NativeValue::Instance(object) => native_instance_symbol_get(object, key), ");
     }
@@ -2608,7 +2834,7 @@ fn native_value_missing_kind<K: runtime::JsStringSource + ?Sized>(key: &K, kind:
     // nullish throws, an iterable drains through the iterator protocol, and
     // any other object is read as an array-like through `length`.
     out.push_str("fn native_array_from_dynamic(value: NativeValue) -> runtime::JsArray<NativeValue> { if matches!(value, NativeValue::Undefined | NativeValue::Null) { runtime::throw_type_error(format!(\"{} is not iterable (cannot read property Symbol(Symbol.iterator))\", if matches!(value, NativeValue::Null) { \"object null\" } else { \"undefined\" })); } if native_value_test(&value, \"array\") { let length = match native_value_get(value.clone(), runtime::string(\"length\")) { NativeValue::Number(length) => length as usize, _ => 0 }; return runtime::array_new((0..length).map(|index| native_value_get(value.clone(), runtime::JsString::from(index.to_string()))).collect()); } if native_value_test(&value, \"string\") || native_map_entries_immediate(&value).is_some() || native_map_subclass_backing(&value).is_some() || native_set_storage(&value).is_some() || native_value_has_symbol_key(value.clone(), NativeValue::Symbol(runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator))) { return native_value_iterable_drained(value); } let length = native_compare_number(&native_value_get(value.clone(), runtime::string(\"length\"))); let length = if length.is_nan() || length <= 0.0 { 0 } else { length.min(9007199254740991.0).floor() as usize }; runtime::array_new((0..length).map(|index| native_value_get(value.clone(), runtime::JsString::from(index.to_string()))).collect()) }\n");
-    out.push_str("fn native_value_has_symbol_key(value: NativeValue, key: NativeValue) -> bool { let NativeValue::Symbol(key) = key else { runtime::throw_type_error(\"js-rust: expected a symbol key\".into()) }; if native_value_is_sync_generator(&value) || matches!(&value, NativeValue::MapValuesIterator(_) | NativeValue::ArrayIterator(_) | NativeValue::FormData(_) | NativeValue::FormDataIterator(..)) { return runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) || runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::ToStringTag)); } match value { NativeValue::Callable(function) => function.with(|function| function.properties.as_ref().expect(\"js-rust: cleared callable properties\").with(|data| data.symbol_properties.as_ref().is_some_and(|table| table.get(&runtime::PropertyKey::Symbol(key)).is_some()))), NativeValue::Record(_, object) | NativeValue::Object(object) => object.with(|data| data.symbol_properties.as_ref().is_some_and(|table| table.get(&runtime::PropertyKey::Symbol(key)).is_some())), ");
+    out.push_str("fn native_value_has_symbol_key(value: NativeValue, key: NativeValue) -> bool { let NativeValue::Symbol(key) = key else { runtime::throw_type_error(\"js-rust: expected a symbol key\".into()) }; if native_value_is_async_generator(&value) { return runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::AsyncIterator)) || runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::ToStringTag)); } if native_value_is_sync_generator(&value) || matches!(&value, NativeValue::MapValuesIterator(_) | NativeValue::ArrayIterator(_) | NativeValue::FormData(_) | NativeValue::FormDataIterator(..) | NativeValue::SearchParams(_) | NativeValue::SearchParamsIterator(..)) { return runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator)) || runtime::symbol_ptr_eq(&key, &runtime::symbol_well_known(runtime::WellKnownSymbol::ToStringTag)); } match value { NativeValue::Callable(function) => function.with(|function| function.properties.as_ref().expect(\"js-rust: cleared callable properties\").with(|data| data.symbol_properties.as_ref().is_some_and(|table| table.get(&runtime::PropertyKey::Symbol(key)).is_some()))), NativeValue::Record(_, object) | NativeValue::Object(object) => object.with(|data| data.symbol_properties.as_ref().is_some_and(|table| table.get(&runtime::PropertyKey::Symbol(key)).is_some())), ");
     if !module.classes.is_empty() {
         out.push_str("NativeValue::Instance(object) => object.with(|data| data.symbol_properties.as_ref().is_some_and(|table| table.get(&runtime::PropertyKey::Symbol(key.clone())).is_some()) || native_class_brand_get(data.class, &key) || native_class_symbol_get(data.class, &key).is_some()), ");
     }
@@ -2808,6 +3034,15 @@ fn native_file_handle_value(handle: runtime::JsFileHandle) -> NativeValue {{
     }}))
 }}
 
+fn native_child_pipe(child: &runtime::JsChild, fd: usize) -> NativeValue {{
+    runtime::child_pipe_value(child, fd, || match fd {{
+        0 => runtime::child_stdin(child).map(native_writer_value),
+        1 => runtime::child_stdout(child).map(native_child_stream_value),
+        2 => runtime::child_stderr(child).map(native_child_stream_value),
+        _ => unreachable!("validated stdio descriptor"),
+    }}.unwrap_or(NativeValue::Null))
+}}
+
 fn native_child_stream_value(stream: runtime::JsChildStream) -> NativeValue {{
     NativeValue::Object(runtime::Gc::new(NativeMap {{
         null_prototype: false,
@@ -2865,6 +3100,15 @@ fn native_child_stream_call(
                 &stream,
                 std::rc::Rc::new(move || {{
                     let _ = native_value_call(callback.clone(), Vec::new(), "child stream end listener");
+                }}),
+                trace,
+            );
+        }}
+        "error" => {{
+            runtime::child_stream_on_error(
+                &stream,
+                std::rc::Rc::new(move |error| {{
+                    let _ = native_value_call(callback.clone(), vec![native_caught(runtime::caught_value(error))], "child stream error listener");
                 }}),
                 trace,
             );
@@ -3391,10 +3635,11 @@ fn native_net_socket_call(socket: runtime::JsNetSocket, method: u8, receiver: Na
 }}
 "#));
     out.push_str(include_str!("file_write_stream_support.rs"));
-    out.push_str("fn native_value_get(value: NativeValue, key: runtime::JsString) -> NativeValue { if key == \"size\" && let Some(map) = native_map_subclass_storage(&value, \"size\") { return NativeValue::Number(map.with(|map| map.entries.len() as f64)); } if let NativeValue::Wasm(wasm) = &value { return native_wasm_get(wasm, &key); } if let NativeValue::Zlib(zlib) = &value { return native_zlib_get(zlib, &key); } if let Some(method) = native_emitter_property(&value, &key) { return method; } if matches!(&value, NativeValue::WebConstructor(9)) && key == \"prototype\" { return native_uint8_array_prototype(); } if native_value_is_sync_generator(&value) { return match key.well_formed_utf8().unwrap_or(\"\") { \"next\" => NativeValue::SyncGeneratorMethod(0), \"return\" => NativeValue::SyncGeneratorMethod(1), \"throw\" => NativeValue::SyncGeneratorMethod(2), _ => native_value_missing_kind(&key, \"Generator\") }; } if matches!(&value, NativeValue::ArrayIterator(_)) { return if key == \"next\" { NativeValue::ArrayIteratorNext } else { native_value_missing_kind(&key, \"Array Iterator\") }; } if matches!(&value, NativeValue::MapValuesIterator(_)) { return if key == \"next\" { NativeValue::MapValuesNext } else { native_value_missing_kind(&key, \"Map Iterator\") }; } if let Some(property) = native_net_socket_property(&value, &key) { return property; } if key == \"raw\" && let Some(Some(raw)) = native_array_own_property(&value, &key) { return raw; } if let NativeValue::NullConstructor(store) = &value { return native_value_get(NativeValue::Object(store.clone()), key); } if let NativeValue::BufferConstructor(store) = &value { return native_value_get(NativeValue::Object(store.clone()), key); } if let NativeValue::BufferStatic(index) = &value { return match key.well_formed_utf8().unwrap_or(\"\") { \"name\" => NativeValue::String(runtime::string(native_buffer_static_name(*index))), _ => NativeValue::Undefined }; } if let NativeValue::Proxy(proxy) = &value { return native_proxy_get(proxy, NativeValue::String(key.clone()), value.clone()); } if let NativeValue::WeakRef(store) = &value { return if key == \"deref\" { NativeValue::WeakRefMethod(store.clone()) } else if let Some(own) = store.with(|data| data.entries.iter().find(|(name, _)| *name == key).map(|(_, value)| value.clone())) { own } else { native_value_missing_kind(&key, \"WeakRef\") }; } if let NativeValue::FinalizationRegistry(store) = &value { return match key.well_formed_utf8().unwrap_or(\"\") { \"register\" => NativeValue::FinalizationRegistryMethod(store.clone(), 0), \"unregister\" => NativeValue::FinalizationRegistryMethod(store.clone(), 1), _ => native_value_missing_kind(&key, \"FinalizationRegistry\") }; } if let NativeValue::Readline(id) = &value { return match key.well_formed_utf8().unwrap_or(\"\") { \"question\" => NativeValue::ReadlineMethod(*id, 0), \"close\" => NativeValue::ReadlineMethod(*id, 1), _ => native_value_missing_kind(&key, \"readline.Interface\") }; } if matches!(&value, NativeValue::String(_)) { let method = match key.well_formed_utf8().unwrap_or(\"\") { \"split\" => Some(0), \"startsWith\" => Some(1), \"slice\" => Some(2), \"includes\" => Some(3), \"endsWith\" => Some(4), \"trim\" => Some(5), \"trimStart\" => Some(6), \"trimEnd\" => Some(7), \"toLowerCase\" => Some(8), \"toUpperCase\" => Some(9), \"substring\" => Some(10), \"substr\" => Some(11), \"repeat\" => Some(12), \"charAt\" => Some(13), \"charCodeAt\" => Some(14), \"codePointAt\" => Some(15), \"indexOf\" => Some(16), \"lastIndexOf\" => Some(17), \"localeCompare\" => Some(18), \"isWellFormed\" => Some(19), \"toWellFormed\" => Some(20), \"padStart\" => Some(21), \"padEnd\" => Some(22), \"match\" => Some(23), \"replace\" => Some(25), \"toString\" | \"valueOf\" => Some(30), _ => None }; if let Some(method) = method { return NativeValue::StringMethod(method); } } if native_value_is_array(&value) && !matches!(&value, NativeValue::Array(array) if runtime::array_property_get(array, &key).is_some()) { if let Some(method) = native_array_dyn_method_index(&key) { return NativeValue::ArrayDynMethod(method); } } if (key == \"every\" || key == \"some\") && native_value_is_array(&value) && !matches!(&value, NativeValue::Array(array) if runtime::array_property_get(array, &key).is_some()) { return NativeValue::ArrayPredicateMethod(key == \"every\"); } if key == \"indexOf\" { if let NativeValue::Array(array) = &value { return runtime::array_property_get(array, &key).unwrap_or(NativeValue::ArrayIndexOfMethod); } if native_value_is_array(&value) { return NativeValue::ArrayIndexOfMethod; } } if key == \"push\" || key == \"unshift\" { if let Some(method) = native_array_mutation_property(&value, &key) { return method; } } if key == \"map\" { if let Some(method) = native_array_map_property(&value) { return method; } } if key == \"call\" && matches!(&value, NativeValue::ObjectToString | NativeValue::ObjectHasOwnProperty | NativeValue::TypedArrayToStringTag | NativeValue::ErrorPrototypeToString | NativeValue::SyncGeneratorMethod(_) | NativeValue::MapValuesNext | NativeValue::ArrayIteratorNext | NativeValue::IteratorIdentity | NativeValue::Bound(_) | NativeValue::ArrayMapMethod | NativeValue::ArrayMutationMethod(_) | NativeValue::ArrayPredicateMethod(_) | NativeValue::ArrayDynMethod(_) | NativeValue::ArrayIndexOfMethod | NativeValue::StringMethod(_)) { return NativeValue::FunctionCall; } if key == \"bind\" && native_value_is_function(&value) { return NativeValue::BindIntrinsic; } if let Some(value) = native_regex_property(&value, &key) { return value; } if let Some(found) = native_getter_read(&value, &key) { return found; } match value { NativeValue::Bound(bound) => { native_function_data_key(&key); native_bound_properties(&bound).with(|data| data.entries.iter().find(|(k,_)| *k == key).map(|(_,v)| v.clone()).unwrap_or(NativeValue::Undefined)) }, NativeValue::Callable(function) => { if key == \"name\" { let own = function.with(|data| data.properties.as_ref().and_then(|properties| properties.with(|data| data.entries.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())))); if let Some(own) = own { return own; } if let Some(name) = function.with(|data| native_callable_target_index(data)).and_then(native_function_js_name) { return NativeValue::String(runtime::string(name)); } if let Some(original) = function.with(|data| native_callable_original(data)) { return native_value_get(original, key); } return NativeValue::String(runtime::string(\"\")); } native_function_data_key(&key); function.with(|function| function.properties.as_ref().expect(\"js-rust: cleared callable properties\").with(|data| data.entries.iter().find(|(k,_)| *k == key).map(|(_,v)| v.clone()).unwrap_or(NativeValue::Undefined))) }, NativeValue::RawJson(raw) => if key == \"rawJSON\" { NativeValue::String(raw.text()) } else { NativeValue::Undefined }, NativeValue::Record(_,object) => native_record_property(&object, &key), NativeValue::Undefined => runtime::throw_type_error(format!(\"Cannot read properties of undefined (reading '{}')\", key)), NativeValue::Null => runtime::throw_type_error(format!(\"Cannot read properties of null (reading '{}')\", key)), NativeValue::ArrayBuffer(bytes) => if key == \"byteLength\" { NativeValue::Number(runtime::bytes_byte_len(&bytes)) } else { native_value_missing_kind(&key, \"ArrayBuffer\") }, NativeValue::WebBytesStream(_) => native_value_missing_kind(&key, \"ReadableStream\"), NativeValue::WebBytesReader(_) => native_value_missing_kind(&key, \"ReadableStreamDefaultReader\"), NativeValue::HttpResponse(response) => native_fetch_response_get(response, &key), NativeValue::Headers(response) => native_headers_get(response, &key), NativeValue::Promise(promise) => native_promise_property(&promise, &key), NativeValue::PromiseConstructor => match key.well_formed_utf8().unwrap_or(\"\") { \"resolve\" => NativeValue::PromiseStaticMethod(0), \"reject\" => NativeValue::PromiseStaticMethod(1), _ => native_value_missing_kind(&key, \"Promise constructor\") }, NativeValue::TracingChannel(handle) => native_tracing_channel_get(handle, &key), NativeValue::DiagnosticsChannel(handle) => match key.well_formed_utf8().unwrap_or(\"\") { \"subscribe\" => NativeValue::DiagnosticsChannelMethod(handle, 0), \"unsubscribe\" => NativeValue::DiagnosticsChannelMethod(handle, 1), \"publish\" => NativeValue::DiagnosticsChannelMethod(handle, 2), \"name\" => NativeValue::String(runtime::diagnostics_chan_name::<NativeValue>(handle)), \"hasSubscribers\" => NativeValue::Boolean(runtime::diagnostics_chan_has_subscribers::<NativeValue>(handle)), _ => native_value_missing_kind(&key, \"diagnostics_channel.Channel\") }, NativeValue::Map(map) => { if key == \"size\" { NativeValue::Number(map.with(|m| m.entries.len() as f64)) } else { native_value_missing_kind(&key, \"map\") } }, NativeValue::Object(object) => object.with(|o| o.entries.iter().find(|(k,_)| *k == key).map(|(_,v)| v.clone())).unwrap_or_else(|| native_instance_prototype(&object).map(|prototype| native_prototype_get(prototype, &key, NativeValue::Object(object.clone()))).unwrap_or_else(|| native_value_missing(&key))), NativeValue::Array(array) => { if key == \"length\" { NativeValue::Number(runtime::array_len(&array)) } else if let Some(value) = runtime::array_property_get(&array, &key) { value } else if let Ok(i) = key.parse::<usize>() { if key == i.to_string() && runtime::array_state(&array, i as f64) == 1.0 { runtime::array_get(&array, i as f64) } else { NativeValue::Undefined } } else { native_value_missing_kind(&key, \"array\") } }, NativeValue::String(s) => { if key == \"length\" { NativeValue::Number(s.encode_utf16().count() as f64) } else if let Ok(index) = key.parse::<usize>() { if key == index.to_string() { s.encode_utf16().nth(index).map(|unit| NativeValue::String(runtime::JsString::from_utf16(&[unit]))).unwrap_or(NativeValue::Undefined) } else { NativeValue::Undefined } } else { native_value_missing_kind(&key, \"string\") } },\n");
+    let mut helpers = String::new();
+    out.push_str("fn native_value_get(value: NativeValue, key: runtime::JsString) -> NativeValue { if key == \"size\" && let Some(map) = native_map_subclass_storage(&value, \"size\") { return NativeValue::Number(map.with(|map| map.entries.len() as f64)); } if matches!(&value, NativeValue::ObjectConstructor) { match key.well_formed_utf8() { Some(\"prototype\") => return native_object_prototype_value(), Some(\"name\") => return NativeValue::String(runtime::string(\"Object\")), Some(\"length\") => return NativeValue::Number(1.0), _ => {} } } if let NativeValue::Wasm(wasm) = &value { return native_wasm_get(wasm, &key); } if let NativeValue::Zlib(zlib) = &value { return native_zlib_get(zlib, &key); } if let Some(method) = native_emitter_property(&value, &key) { return method; } if matches!(&value, NativeValue::WebConstructor(9)) && key == \"prototype\" { return native_uint8_array_prototype(); } if native_value_is_async_generator(&value) { return match key.well_formed_utf8().unwrap_or(\"\") { \"next\" => NativeValue::AsyncGeneratorMethod(0), \"return\" => NativeValue::AsyncGeneratorMethod(1), \"throw\" => NativeValue::AsyncGeneratorMethod(2), _ => native_value_missing_kind(&key, \"AsyncGenerator\") }; } if native_value_is_sync_generator(&value) { return match key.well_formed_utf8().unwrap_or(\"\") { \"next\" => NativeValue::SyncGeneratorMethod(0), \"return\" => NativeValue::SyncGeneratorMethod(1), \"throw\" => NativeValue::SyncGeneratorMethod(2), _ => native_value_missing_kind(&key, \"Generator\") }; } if matches!(&value, NativeValue::ArrayIterator(_)) { return if key == \"next\" { NativeValue::ArrayIteratorNext } else { native_value_missing_kind(&key, \"Array Iterator\") }; } if matches!(&value, NativeValue::MapValuesIterator(_)) { return if key == \"next\" { NativeValue::MapValuesNext } else { native_value_missing_kind(&key, \"Map Iterator\") }; } if let Some(property) = native_net_socket_property(&value, &key) { return property; } if key == \"raw\" && let Some(Some(raw)) = native_array_own_property(&value, &key) { return raw; } if let NativeValue::NullConstructor(store) = &value { return native_value_get(NativeValue::Object(store.clone()), key); } if let NativeValue::BufferConstructor(store) = &value { return native_value_get(NativeValue::Object(store.clone()), key); } if let NativeValue::BufferStatic(index) = &value { return match key.well_formed_utf8().unwrap_or(\"\") { \"name\" => NativeValue::String(runtime::string(native_buffer_static_name(*index))), _ => NativeValue::Undefined }; } if let NativeValue::Proxy(proxy) = &value { return native_proxy_get(proxy, NativeValue::String(key.clone()), value.clone()); } if let NativeValue::WeakRef(store) = &value { return if key == \"deref\" { NativeValue::WeakRefMethod(store.clone()) } else if let Some(own) = store.with(|data| data.entries.iter().find(|(name, _)| *name == key).map(|(_, value)| value.clone())) { own } else { native_value_missing_kind(&key, \"WeakRef\") }; } if let NativeValue::FinalizationRegistry(store) = &value { return match key.well_formed_utf8().unwrap_or(\"\") { \"register\" => NativeValue::FinalizationRegistryMethod(store.clone(), 0), \"unregister\" => NativeValue::FinalizationRegistryMethod(store.clone(), 1), _ => native_value_missing_kind(&key, \"FinalizationRegistry\") }; } if let NativeValue::Readline(id) = &value { return match key.well_formed_utf8().unwrap_or(\"\") { \"question\" => NativeValue::ReadlineMethod(*id, 0), \"close\" => NativeValue::ReadlineMethod(*id, 1), _ => native_value_missing_kind(&key, \"readline.Interface\") }; } if matches!(&value, NativeValue::String(_)) { let method = match key.well_formed_utf8().unwrap_or(\"\") { \"split\" => Some(0), \"startsWith\" => Some(1), \"slice\" => Some(2), \"includes\" => Some(3), \"endsWith\" => Some(4), \"trim\" => Some(5), \"trimStart\" => Some(6), \"trimEnd\" => Some(7), \"toLowerCase\" => Some(8), \"toUpperCase\" => Some(9), \"substring\" => Some(10), \"substr\" => Some(11), \"repeat\" => Some(12), \"charAt\" => Some(13), \"charCodeAt\" => Some(14), \"codePointAt\" => Some(15), \"indexOf\" => Some(16), \"lastIndexOf\" => Some(17), \"localeCompare\" => Some(18), \"isWellFormed\" => Some(19), \"toWellFormed\" => Some(20), \"padStart\" => Some(21), \"padEnd\" => Some(22), \"match\" => Some(23), \"replace\" => Some(25), \"toString\" | \"valueOf\" => Some(30), _ => None }; if let Some(method) = method { return NativeValue::StringMethod(method); } } if native_value_is_array(&value) && !matches!(&value, NativeValue::Array(array) if runtime::array_property_get(array, &key).is_some()) { if let Some(method) = native_array_dyn_method_index(&key) { return NativeValue::ArrayDynMethod(method); } } if (key == \"every\" || key == \"some\") && native_value_is_array(&value) && !matches!(&value, NativeValue::Array(array) if runtime::array_property_get(array, &key).is_some()) { return NativeValue::ArrayPredicateMethod(key == \"every\"); } if key == \"indexOf\" { if let NativeValue::Array(array) = &value { return runtime::array_property_get(array, &key).unwrap_or(NativeValue::ArrayIndexOfMethod); } if native_value_is_array(&value) { return NativeValue::ArrayIndexOfMethod; } } if key == \"push\" || key == \"unshift\" { if let Some(method) = native_array_mutation_property(&value, &key) { return method; } } if key == \"map\" { if let Some(method) = native_array_map_property(&value) { return method; } } if key == \"call\" && matches!(&value, NativeValue::ObjectConstructor | NativeValue::ObjectIsPrototypeOf | NativeValue::ObjectToString | NativeValue::ObjectHasOwnProperty | NativeValue::TypedArrayToStringTag | NativeValue::ErrorPrototypeToString | NativeValue::SyncGeneratorMethod(_) | NativeValue::AsyncGeneratorMethod(_) | NativeValue::MapValuesNext | NativeValue::ArrayIteratorNext | NativeValue::IteratorIdentity | NativeValue::Bound(_) | NativeValue::ArrayMapMethod | NativeValue::ArrayMutationMethod(_) | NativeValue::ArrayPredicateMethod(_) | NativeValue::ArrayDynMethod(_) | NativeValue::ArrayIndexOfMethod | NativeValue::StringMethod(_)) { return NativeValue::FunctionCall; } if key == \"bind\" && native_value_is_function(&value) { return NativeValue::BindIntrinsic; } if let Some(value) = native_regex_property(&value, &key) { return value; } if let Some(found) = native_getter_read(&value, &key) { return found; } match value { NativeValue::Bound(bound) => { native_function_data_key(&key); native_bound_properties(&bound).with(|data| data.entries.iter().find(|(k,_)| *k == key).map(|(_,v)| v.clone()).unwrap_or(NativeValue::Undefined)) }, NativeValue::Callable(function) => native_callable_get(function, key), NativeValue::RawJson(raw) => if key == \"rawJSON\" { NativeValue::String(raw.text()) } else { NativeValue::Undefined }, NativeValue::Record(_,object) => native_record_property(&object, &key), NativeValue::Undefined => runtime::throw_type_error(format!(\"Cannot read properties of undefined (reading '{}')\", key)), NativeValue::Null => runtime::throw_type_error(format!(\"Cannot read properties of null (reading '{}')\", key)), NativeValue::ArrayBuffer(bytes) => if key == \"byteLength\" { NativeValue::Number(runtime::bytes_byte_len(&bytes)) } else { native_value_missing_kind(&key, \"ArrayBuffer\") }, NativeValue::WebBytesStream(_) => native_value_missing_kind(&key, \"ReadableStream\"), NativeValue::WebBytesReader(_) => native_value_missing_kind(&key, \"ReadableStreamDefaultReader\"), NativeValue::HttpResponse(response) => native_fetch_response_get(response, &key), NativeValue::FetchRequest(request) => native_fetch_request_get(request, &key), NativeValue::Headers(response) => native_headers_get(response, &key), NativeValue::Promise(promise) => native_promise_property(&promise, &key), NativeValue::PromiseConstructor => match key.well_formed_utf8().unwrap_or(\"\") { \"resolve\" => NativeValue::PromiseStaticMethod(0), \"reject\" => NativeValue::PromiseStaticMethod(1), _ => native_value_missing_kind(&key, \"Promise constructor\") }, NativeValue::TracingChannel(handle) => native_tracing_channel_get(handle, &key), NativeValue::DiagnosticsChannel(handle) => match key.well_formed_utf8().unwrap_or(\"\") { \"subscribe\" => NativeValue::DiagnosticsChannelMethod(handle, 0), \"unsubscribe\" => NativeValue::DiagnosticsChannelMethod(handle, 1), \"publish\" => NativeValue::DiagnosticsChannelMethod(handle, 2), \"name\" => NativeValue::String(runtime::diagnostics_chan_name::<NativeValue>(handle)), \"hasSubscribers\" => NativeValue::Boolean(runtime::diagnostics_chan_has_subscribers::<NativeValue>(handle)), _ => native_value_missing_kind(&key, \"diagnostics_channel.Channel\") }, NativeValue::Map(map) => { if key == \"size\" { NativeValue::Number(map.with(|m| m.entries.len() as f64)) } else { native_value_missing_kind(&key, \"map\") } }, NativeValue::Object(object) => object.with(|o| o.entries.iter().find(|(k,_)| *k == key).map(|(_,v)| v.clone())).unwrap_or_else(|| native_instance_prototype(&object).map(|prototype| native_prototype_get(prototype, &key, NativeValue::Object(object.clone()))).unwrap_or_else(|| native_ordinary_object_missing(&object, &key))), NativeValue::Array(array) => { if key == \"length\" { NativeValue::Number(runtime::array_len(&array)) } else if let Some(value) = runtime::array_property_get(&array, &key) { value } else if let Ok(i) = key.parse::<usize>() { if key == i.to_string() && runtime::array_state(&array, i as f64) == 1.0 { runtime::array_get(&array, i as f64) } else { NativeValue::Undefined } } else { native_value_missing_kind(&key, \"array\") } }, NativeValue::String(s) => { if key == \"length\" { NativeValue::Number(s.encode_utf16().count() as f64) } else if let Ok(index) = key.parse::<usize>() { if key == index.to_string() { s.encode_utf16().nth(index).map(|unit| NativeValue::String(runtime::JsString::from_utf16(&[unit]))).unwrap_or(NativeValue::Undefined) } else { NativeValue::Undefined } } else { native_value_missing_kind(&key, \"string\") } },\n");
     out.push_str("NativeValue::Deprecated(state) => match key.well_formed_utf8().unwrap_or(\"\") { \"name\" => NativeValue::String(runtime::string(\"deprecated\")), \"length\" => native_value_get(runtime::array_values(&state)[0].clone(), key), _ => native_value_missing_kind(&key, \"function\") },\n");
     out.push_str("NativeValue::FormData(_) => match key.well_formed_utf8().unwrap_or(\"\") { \"append\" => NativeValue::FormDataMethod(0), \"set\" => NativeValue::FormDataMethod(1), \"get\" => NativeValue::FormDataMethod(2), \"getAll\" => NativeValue::FormDataMethod(3), \"has\" => NativeValue::FormDataMethod(4), \"delete\" => NativeValue::FormDataMethod(5), \"entries\" => NativeValue::FormDataMethod(6), \"keys\" => NativeValue::FormDataMethod(7), \"values\" => NativeValue::FormDataMethod(8), \"forEach\" => NativeValue::FormDataMethod(9), _ => native_value_missing_kind(&key, \"FormData\") }, NativeValue::FormDataIterator(..) => match key.well_formed_utf8().unwrap_or(\"\") { \"next\" => NativeValue::FormDataMethod(20), _ => native_value_missing_kind(&key, \"FormData Iterator\") },\n");
-    out.push_str("NativeValue::SearchParams(params) => match key.well_formed_utf8().unwrap_or(\"\") { \"set\" => NativeValue::SearchParamsMethod(0), \"toString\" => NativeValue::SearchParamsMethod(1), \"append\" => NativeValue::SearchParamsMethod(2), \"get\" => NativeValue::SearchParamsMethod(3), \"has\" => NativeValue::SearchParamsMethod(4), \"delete\" => NativeValue::SearchParamsMethod(5), \"sort\" => NativeValue::SearchParamsMethod(6), \"size\" => NativeValue::Number(runtime::search_params_size(&params)), _ => native_value_missing_kind(&key, \"URLSearchParams\") },\n");
+    out.push_str("NativeValue::SearchParamsIterator(..) if key == \"next\" => NativeValue::SearchParamsMethod(11), NativeValue::BlockList(list) => native_block_list_get(list, key), NativeValue::SearchParams(params) => match key.well_formed_utf8().unwrap_or(\"\") { \"set\" => NativeValue::SearchParamsMethod(0), \"toString\" => NativeValue::SearchParamsMethod(1), \"append\" => NativeValue::SearchParamsMethod(2), \"get\" => NativeValue::SearchParamsMethod(3), \"has\" => NativeValue::SearchParamsMethod(4), \"delete\" => NativeValue::SearchParamsMethod(5), \"sort\" => NativeValue::SearchParamsMethod(6), \"getAll\" => NativeValue::SearchParamsMethod(7), \"entries\" => NativeValue::SearchParamsMethod(8), \"keys\" => NativeValue::SearchParamsMethod(9), \"values\" => NativeValue::SearchParamsMethod(10), \"size\" => NativeValue::Number(runtime::search_params_size(&params)), _ => native_value_missing_kind(&key, \"URLSearchParams\") },\n");
     for (i, t) in types.iter().enumerate() {
         if let Type::Record { shape_id } = t {
             let r = &module.records[*shape_id];
@@ -3459,7 +3704,7 @@ fn native_net_socket_call(socket: runtime::JsNetSocket, method: u8, receiver: Na
         if matches!(t, Type::Classval { .. }) {
             writeln!(
                 out,
-                "NativeValue::V{i}(class) => {{ if key == \"name\" {{ return native_class_get(class, &key).unwrap_or_else(|| NativeValue::String(runtime::string(native_class_js_name(class)))); }} native_function_data_key(&key); native_class_get(class, &key).unwrap_or(NativeValue::Undefined) }},"
+                "NativeValue::V{i}(class) => {{ if key == \"prototype\" {{ return native_method_prototype(class, NativeValue::V{i}(class)); }} if key == \"name\" {{ return native_class_get(class, &key).unwrap_or_else(|| NativeValue::String(runtime::string(native_class_js_name(class)))); }} native_function_data_key(&key); native_class_get(class, &key).unwrap_or(NativeValue::Undefined) }},"
             )
             .unwrap();
         }
@@ -3476,7 +3721,7 @@ fn native_net_socket_call(socket: runtime::JsNetSocket, method: u8, receiver: Na
     }
     for (i, t) in types.iter().enumerate() {
         if *t == Type::Child {
-            writeln!(out, "NativeValue::V{i}(child) => match key.well_formed_utf8().unwrap_or(\"\") {{ \"pid\" => runtime::child_pid(&child).map(NativeValue::Number).unwrap_or(NativeValue::Undefined), \"exitCode\" => runtime::child_exit_code(&child).map(NativeValue::Number).unwrap_or(NativeValue::Null), \"signalCode\" => runtime::child_signal_code(&child).map(NativeValue::String).unwrap_or(NativeValue::Null), \"killed\" => NativeValue::Boolean(runtime::child_killed(&child)), \"kill\" => NativeValue::ChildMethod(child), \"then\" => NativeValue::Undefined, _ => runtime::throw_type_error(\"js-rust: ChildProcess member is not ported\".into()) }},").unwrap();
+            writeln!(out, "NativeValue::V{i}(child) => match key.well_formed_utf8().unwrap_or(\"\") {{ \"stdin\" => native_child_pipe(&child, 0), \"stdout\" => native_child_pipe(&child, 1), \"stderr\" => native_child_pipe(&child, 2), \"pid\" => runtime::child_pid(&child).map(NativeValue::Number).unwrap_or(NativeValue::Undefined), \"exitCode\" => runtime::child_exit_code(&child).map(NativeValue::Number).unwrap_or(NativeValue::Null), \"signalCode\" => runtime::child_signal_code(&child).map(NativeValue::String).unwrap_or(NativeValue::Null), \"killed\" => NativeValue::Boolean(runtime::child_killed(&child)), \"kill\" => NativeValue::ChildMethod(child), \"then\" => NativeValue::Undefined, _ => runtime::throw_type_error(\"js-rust: ChildProcess member is not ported\".into()) }},").unwrap();
         }
         if *t == Type::Stats {
             // `stat.isFile()` on a Stats handed to `fs.stat(path, cb)` (isexe).
@@ -3502,6 +3747,54 @@ fn native_net_socket_call(socket: runtime::JsNetSocket, method: u8, receiver: Na
                     .or_insert(slot);
             }
         }
+        // Compiled decorators read the descriptor from ctor.prototype and
+        // write it back with defineProperty. Materialize this object once
+        // per live constructor. Inherited methods are not own descriptors.
+        helpers.push_str(r#"
+fn native_method_prototype(class: NativeClass, constructor: NativeValue) -> NativeValue {
+    let store = native_class_properties(class);
+    if let Some(value) = store.with(|data| data.entries.iter().find(|(key,_)| key == "prototype").map(|(_,v)| v.clone())) {
+        return value;
+    }
+    let prototype = native_function_prototype(constructor);
+    let kind = native_class_layout(class);
+    let methods: &[(&str,usize)] = match kind {
+"#);
+        for (layout, class) in module.classes.iter().enumerate() {
+            let mut methods = String::new();
+            for name in &class.method_names {
+                if let Some(method) = module.method(&class.name, name)
+                    && let Some(slot) = canonical_methods.get(&method.name)
+                    && !method.name.contains(".get:")
+                    && !method.name.contains(".set:")
+                {
+                    write!(methods, "({name:?},{slot}),").unwrap();
+                }
+            }
+            if !methods.is_empty() {
+                writeln!(helpers, "{layout} => &[{methods}],").unwrap();
+            }
+        }
+        helpers.push_str(r#"
+        _ => &[],
+    };
+    for &(name, slot) in methods {
+        native_define_ordinary_data_descriptor(&prototype, &runtime::string(name), runtime::DataDescriptor {
+            value: Some(NativeValue::InstanceMethod(slot, class.0)),
+            writable: Some(true), enumerable: Some(false), configurable: Some(true),
+        });
+    }
+    prototype
+}
+fn native_method_read(class: NativeClass, owner: usize, slot: usize, key: &runtime::JsString) -> NativeValue {
+    let id = native_instance_method_class(class, owner);
+    let store = native_class_properties(NativeClass(id));
+    if let Some(prototype) = store.with(|data| data.entries.iter().find(|(name,_)| name == "prototype").map(|(_,v)| v.clone())) {
+        return native_value_get(prototype, key.clone());
+    }
+    NativeValue::InstanceMethod(slot, id)
+}
+"#);
         out.push_str("NativeValue::Instance(object) => { if let Some(value) = object.with(|o| o.error.as_ref().and_then(|e| e.own.iter().find(|(name,_)| name == &key).map(|(_,v)| v.clone()))) { return value; } if let Some(value) = native_dom_event_property(&object, &key) { return value; } if key == \"constructor\" { let class = object.with(|object| object.class); if let Some(value) = native_class_properties(class).with(|data| data.entries.iter().find(|(name, _)| name == &key).map(|(_, value)| value.clone())) { return value; } return match native_class_layout(class) {\n");
         for (index, class) in module.classes.iter().enumerate() {
             let class_type = Type::Classval {
@@ -3514,7 +3807,9 @@ fn native_net_socket_call(socket: runtime::JsNetSocket, method: u8, receiver: Na
             writeln!(out, "{index} => NativeValue::V{value_index}(class),").unwrap();
         }
         out.push_str("_ => unreachable!(\"validated class layout\"), }; } if !key.is_well_formed() { return NativeValue::Undefined; } let kind = object.with(|o| o.kind); match kind {\n");
+        let mut arms = Vec::new();
         for (i, c) in module.classes.iter().enumerate() {
+            let out = &mut String::new();
             writeln!(
                 out,
                 "{i} => match key.well_formed_utf8().unwrap_or_else(|| unreachable!(\"ill-formed keys were checked before fixed-field dispatch\")) {{"
@@ -3558,7 +3853,7 @@ fn native_net_socket_call(socket: runtime::JsNetSocket, method: u8, receiver: Na
                     .and_then(|function| canonical_methods.get(&function.name))
                 {
                     let owner = instance_method_owner(module, i, &f.name);
-                    writeln!(out, "{:?} => if object.with(|object| object.own_keys.contains(&key)) {{ {field} }} else {{ NativeValue::InstanceMethod({slot}, native_instance_method_class(object.with(|object| object.class), {owner})) }},", f.name).unwrap();
+                    writeln!(out, "{:?} => if object.with(|object| object.own_keys.contains(&key)) {{ {field} }} else {{ native_method_read(object.with(|object| object.class), {owner}, {slot}, &key) }},", f.name).unwrap();
                     continue;
                 }
                 writeln!(out, "{:?} => {},", f.name, field).unwrap();
@@ -3617,22 +3912,24 @@ fn native_net_socket_call(socket: runtime::JsNetSocket, method: u8, receiver: Na
                     continue;
                 };
                 let owner = instance_method_owner(module, i, method);
-                writeln!(out, "{:?} => NativeValue::InstanceMethod({slot}, native_instance_method_class(object.with(|object| object.class), {owner})),", method).unwrap();
+                writeln!(out, "{:?} => native_method_read(object.with(|object| object.class), {owner}, {slot}, &key),", method).unwrap();
             }
             if c.name.starts_with("native_boxed_") {
                 out.push_str("_ => runtime::throw_type_error(\"js-rust: boxed primitive properties require a native adapter\".into()), },\n");
             } else {
                 out.push_str("_ => { let class = object.with(|instance| instance.class); native_class_prototype_get(class, &key).or_else(|| native_class_get(class, &key)).unwrap_or_else(|| native_value_missing(&key)) }, },\n");
             }
+            arms.push(std::mem::take(out));
         }
+        dispatch_groups(out, &mut helpers, arms, "get", "object:runtime::Gc<NativeInstance>,key:runtime::JsString)->NativeValue", "object,key");
         out.push_str("_ => unreachable!(\"validated native instance kind\") } },\n");
     }
     out.push_str("_ => native_value_missing(&key) } }\n");
     callable_dispatch_definitions(&types, module, out);
     out.push_str("fn native_util_promisify(target: NativeValue) -> NativeValue { if !native_value_is_function(&target) { runtime::throw_type_error(\"The original argument must be of type function\".into()); } NativeValue::Promisified(Box::new(target)) }\n");
-    out.push_str("fn native_value_call(callee: NativeValue, args: Vec<NativeValue>, name: &str) -> NativeValue { native_value_call_with_this(callee, NativeValue::Undefined, args, name) }\nfn native_value_call_with_this(callee: NativeValue, receiver: NativeValue, args: Vec<NativeValue>, name: &str) -> NativeValue { if let NativeValue::Wasm(wasm) = callee.clone() { return native_wasm_call(wasm, args); } if let NativeValue::Zlib(zlib) = callee.clone() { return native_zlib_call(zlib, args); } if matches!(&callee, NativeValue::RegexConstructor) { return native_regex_construct(args, false); } if matches!(&callee, NativeValue::DateConstructor) { runtime::throw_error_code(\"js-rust: calling the Date constructor value is not ported\".into(), \"JSR1031\"); } if matches!(&callee, NativeValue::LegacyUnescape) { return native_legacy_unescape(args); } if let NativeValue::Promisified(target) = callee.clone() { let promise = runtime::promise_new(); let mut forwarded = args; forwarded.push(NativeValue::PromisifyCallback(promise.clone())); let _ = native_value_call(*target, forwarded, \"promisified function\"); return NativeValue::Promise(promise); } if let NativeValue::PromisifyCallback(promise) = callee.clone() { let error = args.first().cloned().unwrap_or(NativeValue::Undefined); if matches!(error, NativeValue::Undefined | NativeValue::Null) { let value = args.get(1).cloned().unwrap_or(NativeValue::Undefined); let _ = runtime::promise_fulfill(&promise, value); } else { let _ = runtime::promise_reject(&promise, runtime::caught_value(error)); } return NativeValue::Undefined; } if let NativeValue::NetSocketMethod(socket, method) = callee.clone() { return native_net_socket_call(socket, method, receiver, args); } if let NativeValue::NetServerMethod(server, method) = callee.clone() { return native_net_server_call(server, method, receiver, args); } if let NativeValue::DgramSocketMethod(socket, method) = callee.clone() { return native_dgram_socket_call(socket, method, receiver, args); } if let NativeValue::HttpClientRequestMethod(request, state, method) = callee.clone() { return native_http_client_call(request, state, method, receiver, args); } if let NativeValue::HttpIncomingMethod(request, method) = callee.clone() { return native_http_incoming_call(request, method, receiver, args); } if let NativeValue::HttpServerResponseMethod(response, method) = callee.clone() { return native_http_response_call(response, method, receiver, args); } if let NativeValue::EmitterMethod(owner, method) = callee.clone() { return native_emitter_invoke(&owner, native_emitter_method_name(method), &args).unwrap_or(NativeValue::Undefined); } if let NativeValue::StatsMethod(owner, method) = callee.clone() { return native_stats_method_call(&owner, method); } if let NativeValue::FileHandleMethod(handle, method) = callee.clone() { return native_file_handle_call(handle, method, args); } if let NativeValue::FileWriteStreamMethod(writer, method) = callee.clone() { return native_file_write_stream_call(writer, method, receiver, args); } if let NativeValue::ReadlineMethod(id, method) = callee.clone() { if method == 1 { runtime::readline_close(id); return NativeValue::Undefined; } let query = args.first().cloned().map(native_value_string).unwrap_or_else(|| runtime::string(\"undefined\")); let callback = args.get(1).cloned().unwrap_or(NativeValue::Undefined); if !native_value_is_function(&callback) { runtime::throw_type_error(\"readline.question callback must be a function\".into()); } runtime::readline_question(id, &query, Box::new(move |answer| { let _ = native_value_call(callback, vec![NativeValue::String(answer)], \"readline question callback\"); })); return NativeValue::Undefined; } match callee { NativeValue::SyncGeneratorMethod(method) => native_value_sync_generator_invoke(receiver, method, args), NativeValue::ArrayIteratorNext => match receiver { NativeValue::ArrayIterator(iterator) => match runtime::array_iterator_next_or(&iterator, NativeValue::Undefined) { Some(runtime::ArrayIteratorItem::Value(value)) => native_iterator_result(value, false), Some(runtime::ArrayIteratorItem::Key(key)) => native_iterator_result(NativeValue::Number(key), false), Some(runtime::ArrayIteratorItem::Entry(key, value)) => native_iterator_result(NativeValue::Array(runtime::array_new(vec![NativeValue::Number(key), value])), false), None => native_iterator_result(NativeValue::Undefined, true) }, _ => runtime::throw_type_error(\"Method Array Iterator.prototype.next called on incompatible receiver\".into()) }, NativeValue::MapValuesNext => match receiver { NativeValue::MapValuesIterator(iterator) => native_map_values_next(iterator), _ => runtime::throw_type_error(\"Method Map Iterator.prototype.next called on incompatible receiver\".into()) }, NativeValue::IteratorIdentity => receiver, NativeValue::NullConstructor(_) => NativeValue::Undefined, NativeValue::BufferConstructor(_) => runtime::throw_error_code(\"js-rust: calling Buffer through a value (deprecated Buffer()) is not ported\".into(), \"JSR1031\"), NativeValue::BufferStatic(index) => native_buffer_static_call(index, args), NativeValue::ArrayIteratorFactory => match receiver { value @ NativeValue::ArrayIterator(_) => value, other => native_array_to_dynamic(&other).map(|array| NativeValue::ArrayIterator(runtime::array_iterator_new(&array, runtime::ArrayIteratorKind::Values))).unwrap_or_else(|| runtime::throw_type_error(\"Symbol.iterator called on unsupported receiver\".into())) }, NativeValue::ArrayMutationMethod(unshift) => native_array_mutation_call(receiver, args, unshift), NativeValue::ArrayPredicateMethod(every) => native_array_predicate(receiver, args, every), NativeValue::ArrayDynMethod(method) => native_array_dyn_call(receiver, args, method), NativeValue::ArrayIndexOfMethod => native_array_index_of(receiver, args), NativeValue::ArrayMapMethod => native_array_map(receiver, args), NativeValue::ArrayJoinMethod => native_array_join(receiver, args), NativeValue::StringMethod(method) => match method { 0 => native_string_split(receiver, args), 1 => native_string_starts_with(receiver, args), 2 => native_string_slice(receiver, args), 3..=22 => native_string_simple(method, receiver, args), 23 => native_string_match(receiver, args), 24 => native_regex_test_call(receiver, args), 25 => native_string_replace_call(receiver, args), 26 | 27 => native_promise_method_call(method, receiver, args), 28 => NativeValue::Undefined, 30 => match receiver { NativeValue::String(_) => receiver, _ => runtime::throw_type_error(\"String.prototype.toString requires that \'this\' be a String\".into()) }, _ => unreachable!(\"validated string method\") }, NativeValue::ObjectToString => native_object_to_string(receiver), NativeValue::ObjectHasOwnProperty => native_object_has_own_property(receiver, args), NativeValue::ErrorPrototypeToString => native_error_prototype_to_string(receiver), NativeValue::TypedArrayToStringTag => native_typed_array_tag(&receiver).map(|tag| NativeValue::String(runtime::string(tag))).unwrap_or(NativeValue::Undefined), NativeValue::FunctionCall => { let this_arg = args.first().cloned().unwrap_or(NativeValue::Undefined); native_value_call_with_this(receiver, this_arg, args.into_iter().skip(1).collect(), name) }, NativeValue::Fetch => native_fetch_call(args), NativeValue::AbortSignalStatic(method) => native_abort_signal_static(method, args), NativeValue::AbortControllerAbort(signal) => { if args.len() > 1 { runtime::throw_type_error(\"AbortController.abort accepts at most one reason\".into()); } let reason = args.first().cloned().unwrap_or(NativeValue::String(runtime::string(\"AbortError\"))); runtime::abort_controller_abort(&signal, reason); NativeValue::Undefined }, NativeValue::BindIntrinsic => native_bind(receiver, args), NativeValue::ArraySpliceMethod => { let NativeValue::Array(array) = receiver else { runtime::throw_type_error(\"Array.prototype.splice called on unsupported receiver\".into()) }; let start = args.first().map(native_compare_number).unwrap_or(0.0); let delete_count = args.get(1).map(native_compare_number).unwrap_or(f64::INFINITY); NativeValue::Array(runtime::array_splice_with_items(&array, start, delete_count, args.into_iter().skip(2).collect())) }, NativeValue::PromiseStaticMethod(method) => { let promise = runtime::promise_new(); let value = args.get(0).cloned().unwrap_or(NativeValue::Undefined); if method == 1 { let _ = runtime::promise_reject(&promise, runtime::caught_value(value)); } else if let NativeValue::Promise(source) = value { let target = promise.clone(); runtime::promise_then(&source, Box::new(move |outcome| match outcome { Ok(value) => { let _ = runtime::promise_fulfill(&target, value); }, Err(reason) => { let _ = runtime::promise_reject(&target, reason); } })); } else { let _ = runtime::promise_fulfill(&promise, value); } NativeValue::Promise(promise) }, NativeValue::PromiseResolve(promise) => { let value = args.get(0).cloned().unwrap_or(NativeValue::Undefined); if let NativeValue::Promise(source) = value { let target = promise.clone(); runtime::promise_then(&source, Box::new(move |outcome| match outcome { Ok(value) => { let _ = runtime::promise_fulfill(&target, value); }, Err(reason) => { let _ = runtime::promise_reject(&target, reason); } })); } else { let _ = runtime::promise_fulfill(&promise, value); } NativeValue::Undefined }, NativeValue::PromiseReject(promise) => { let reason = args.get(0).cloned().unwrap_or(NativeValue::Undefined); let _ = runtime::promise_reject(&promise, runtime::caught_value(reason)); NativeValue::Undefined }, NativeValue::ProcessWrite(fd) => { let value = args.get(0).cloned().unwrap_or(NativeValue::Undefined); let text = match value { NativeValue::String(text) => text, other => native_value_string(other) }; let written = if fd == 1 { runtime::process_stdout_write(&text) } else { runtime::process_stderr_write(&text) }; NativeValue::Boolean(written) }, NativeValue::ProcessStdinMethod(method) => match method { 0 => { let event = args.get(0).cloned().map(native_value_string).unwrap_or_else(|| runtime::string(\"undefined\")); if event != \"data\" { runtime::throw_error_code(\"js-rust: process.stdin only supports the data event\".into(), \"JSR1031\"); } native_stdin_on_data(args.get(1).cloned().unwrap_or(NativeValue::Undefined)) }, 1 => { let event = args.get(0).cloned().map(native_value_string).unwrap_or_else(|| runtime::string(\"undefined\")); if event != \"data\" { return native_process_stdin_value(); } native_stdin_remove_data(args.get(1).cloned().unwrap_or(NativeValue::Undefined)) }, 2 => native_stdin_set_raw(matches!(args.first(), Some(NativeValue::Boolean(true)))), 3 => { runtime::stdin_resume(); native_process_stdin_value() }, 4 => { runtime::stdin_pause(); native_process_stdin_value() }, 5 => NativeValue::Boolean(runtime::stdin_is_paused()), _ => unreachable!(\"validated stdin method\") }, NativeValue::Bound(values) => { let target = runtime::array_get(&values, 0.0); let bound_this = runtime::array_get(&values, 1.0); let mut bound_args = (2..runtime::array_len(&values) as usize).map(|index| runtime::array_get(&values, index as f64)).collect::<Vec<_>>(); bound_args.extend(args); native_value_call_with_this(target, bound_this, bound_args, name) },\n");
+    out.push_str("fn native_value_call(callee: NativeValue, args: Vec<NativeValue>, name: &str) -> NativeValue { native_value_call_with_this(callee, NativeValue::Undefined, args, name) }\nfn native_value_call_with_this(callee: NativeValue, receiver: NativeValue, args: Vec<NativeValue>, name: &str) -> NativeValue { if let NativeValue::Wasm(wasm) = callee.clone() { return native_wasm_call(wasm, args); } if let NativeValue::Zlib(zlib) = callee.clone() { return native_zlib_call(zlib, args); } if matches!(&callee, NativeValue::RegexConstructor) { return native_regex_construct(args, false); } if matches!(&callee, NativeValue::DateConstructor) { runtime::throw_error_code(\"js-rust: calling the Date constructor value is not ported\".into(), \"JSR1031\"); } if matches!(&callee, NativeValue::LegacyUnescape) { return native_legacy_unescape(args); } if let NativeValue::Promisified(target) = callee.clone() { let promise = runtime::promise_new(); let mut forwarded = args; forwarded.push(NativeValue::PromisifyCallback(promise.clone())); let _ = native_value_call(*target, forwarded, \"promisified function\"); return NativeValue::Promise(promise); } if let NativeValue::PromisifyCallback(promise) = callee.clone() { let error = args.first().cloned().unwrap_or(NativeValue::Undefined); if matches!(error, NativeValue::Undefined | NativeValue::Null) { let value = args.get(1).cloned().unwrap_or(NativeValue::Undefined); let _ = runtime::promise_fulfill(&promise, value); } else { let _ = runtime::promise_reject(&promise, runtime::caught_value(error)); } return NativeValue::Undefined; } if let NativeValue::NetSocketMethod(socket, method) = callee.clone() { return native_net_socket_call(socket, method, receiver, args); } if let NativeValue::NetServerMethod(server, method) = callee.clone() { return native_net_server_call(server, method, receiver, args); } if let NativeValue::DgramSocketMethod(socket, method) = callee.clone() { return native_dgram_socket_call(socket, method, receiver, args); } if let NativeValue::HttpClientRequestMethod(request, state, method) = callee.clone() { return native_http_client_call(request, state, method, receiver, args); } if let NativeValue::HttpIncomingMethod(request, method) = callee.clone() { return native_http_incoming_call(request, method, receiver, args); } if let NativeValue::HttpServerResponseMethod(response, method) = callee.clone() { return native_http_response_call(response, method, receiver, args); } if let NativeValue::EmitterMethod(owner, method) = callee.clone() { return native_emitter_invoke(&owner, native_emitter_method_name(method), &args).unwrap_or(NativeValue::Undefined); } if let NativeValue::StatsMethod(owner, method) = callee.clone() { return native_stats_method_call(&owner, method); } if let NativeValue::FileHandleMethod(handle, method) = callee.clone() { return native_file_handle_call(handle, method, args); } if let NativeValue::FileWriteStreamMethod(writer, method) = callee.clone() { return native_file_write_stream_call(writer, method, receiver, args); } if let NativeValue::ReadlineMethod(id, method) = callee.clone() { if method == 1 { runtime::readline_close(id); return NativeValue::Undefined; } let query = args.first().cloned().map(native_value_string).unwrap_or_else(|| runtime::string(\"undefined\")); let callback = args.get(1).cloned().unwrap_or(NativeValue::Undefined); if !native_value_is_function(&callback) { runtime::throw_type_error(\"readline.question callback must be a function\".into()); } runtime::readline_question(id, &query, Box::new(move |answer| { let _ = native_value_call(callback, vec![NativeValue::String(answer)], \"readline question callback\"); })); return NativeValue::Undefined; } match callee { NativeValue::SyncGeneratorMethod(method) => native_value_sync_generator_invoke(receiver, method, args), NativeValue::AsyncGeneratorMethod(method) => native_value_async_generator_invoke(receiver, [\"next\", \"return\", \"throw\"][method as usize], args), NativeValue::ArrayIteratorNext => match receiver { NativeValue::ArrayIterator(iterator) => match runtime::array_iterator_next_or(&iterator, NativeValue::Undefined) { Some(runtime::ArrayIteratorItem::Value(value)) => native_iterator_result(value, false), Some(runtime::ArrayIteratorItem::Key(key)) => native_iterator_result(NativeValue::Number(key), false), Some(runtime::ArrayIteratorItem::Entry(key, value)) => native_iterator_result(NativeValue::Array(runtime::array_new(vec![NativeValue::Number(key), value])), false), None => native_iterator_result(NativeValue::Undefined, true) }, _ => runtime::throw_type_error(\"Method Array Iterator.prototype.next called on incompatible receiver\".into()) }, NativeValue::MapValuesNext => match receiver { NativeValue::MapValuesIterator(iterator) => native_map_values_next(iterator), _ => runtime::throw_type_error(\"Method Map Iterator.prototype.next called on incompatible receiver\".into()) }, NativeValue::IteratorIdentity => receiver, NativeValue::NullConstructor(_) => NativeValue::Undefined, NativeValue::BufferConstructor(_) => runtime::throw_error_code(\"js-rust: calling Buffer through a value (deprecated Buffer()) is not ported\".into(), \"JSR1031\"), NativeValue::BufferStatic(index) => native_buffer_static_call(index, args), NativeValue::ArrayIteratorFactory => match receiver { value @ NativeValue::ArrayIterator(_) => value, other => native_array_to_dynamic(&other).map(|array| NativeValue::ArrayIterator(runtime::array_iterator_new(&array, runtime::ArrayIteratorKind::Values))).unwrap_or_else(|| runtime::throw_type_error(\"Symbol.iterator called on unsupported receiver\".into())) }, NativeValue::ArrayMutationMethod(unshift) => native_array_mutation_call(receiver, args, unshift), NativeValue::ArrayPredicateMethod(every) => native_array_predicate(receiver, args, every), NativeValue::ArrayDynMethod(method) => native_array_dyn_call(receiver, args, method), NativeValue::ArrayIndexOfMethod => native_array_index_of(receiver, args), NativeValue::ArrayMapMethod => native_array_map(receiver, args), NativeValue::ArrayJoinMethod => native_array_join(receiver, args), NativeValue::StringMethod(method) => match method { 0 => native_string_split(receiver, args), 1 => native_string_starts_with(receiver, args), 2 => native_string_slice(receiver, args), 3..=22 => native_string_simple(method, receiver, args), 23 => native_string_match(receiver, args), 24 => native_regex_test_call(receiver, args), 25 => native_string_replace_call(receiver, args), 26 | 27 => native_promise_method_call(method, receiver, args), 28 => NativeValue::Undefined, 30 => match receiver { NativeValue::String(_) => receiver, _ => runtime::throw_type_error(\"String.prototype.toString requires that \'this\' be a String\".into()) }, _ => unreachable!(\"validated string method\") }, NativeValue::ObjectConstructor => native_ordinary_object_construct(args), NativeValue::ObjectIsPrototypeOf => native_object_is_prototype_of(receiver, args), NativeValue::ObjectToString => native_object_to_string(receiver), NativeValue::ObjectHasOwnProperty => native_object_has_own_property(receiver, args), NativeValue::ErrorPrototypeToString => native_error_prototype_to_string(receiver), NativeValue::TypedArrayToStringTag => native_typed_array_tag(&receiver).map(|tag| NativeValue::String(runtime::string(tag))).unwrap_or(NativeValue::Undefined), NativeValue::FunctionCall => { let this_arg = args.first().cloned().unwrap_or(NativeValue::Undefined); native_value_call_with_this(receiver, this_arg, args.into_iter().skip(1).collect(), name) }, NativeValue::Fetch => native_fetch_call(args), NativeValue::AbortSignalStatic(method) => native_abort_signal_static(method, args), NativeValue::AbortControllerAbort(signal) => { if args.len() > 1 { runtime::throw_type_error(\"AbortController.abort accepts at most one reason\".into()); } let reason = args.first().cloned().unwrap_or(NativeValue::String(runtime::string(\"AbortError\"))); runtime::abort_controller_abort(&signal, reason); NativeValue::Undefined }, NativeValue::BindIntrinsic => native_bind(receiver, args), NativeValue::ArraySpliceMethod => { let NativeValue::Array(array) = receiver else { runtime::throw_type_error(\"Array.prototype.splice called on unsupported receiver\".into()) }; let start = args.first().map(native_compare_number).unwrap_or(0.0); let delete_count = args.get(1).map(native_compare_number).unwrap_or(f64::INFINITY); NativeValue::Array(runtime::array_splice_with_items(&array, start, delete_count, args.into_iter().skip(2).collect())) }, NativeValue::PromiseStaticMethod(method) => { let promise = runtime::promise_new(); let value = args.get(0).cloned().unwrap_or(NativeValue::Undefined); if method == 1 { let _ = runtime::promise_reject(&promise, runtime::caught_value(value)); } else if let NativeValue::Promise(source) = value { let target = promise.clone(); runtime::promise_then(&source, Box::new(move |outcome| match outcome { Ok(value) => { let _ = runtime::promise_fulfill(&target, value); }, Err(reason) => { let _ = runtime::promise_reject(&target, reason); } })); } else { let _ = runtime::promise_fulfill(&promise, value); } NativeValue::Promise(promise) }, NativeValue::PromiseResolve(promise) => { let value = args.get(0).cloned().unwrap_or(NativeValue::Undefined); if let NativeValue::Promise(source) = value { let target = promise.clone(); runtime::promise_then(&source, Box::new(move |outcome| match outcome { Ok(value) => { let _ = runtime::promise_fulfill(&target, value); }, Err(reason) => { let _ = runtime::promise_reject(&target, reason); } })); } else { let _ = runtime::promise_fulfill(&promise, value); } NativeValue::Undefined }, NativeValue::PromiseReject(promise) => { let reason = args.get(0).cloned().unwrap_or(NativeValue::Undefined); let _ = runtime::promise_reject(&promise, runtime::caught_value(reason)); NativeValue::Undefined }, NativeValue::ProcessWrite(fd) => { let value = args.get(0).cloned().unwrap_or(NativeValue::Undefined); let text = match value { NativeValue::String(text) => text, other => native_value_string(other) }; let written = if fd == 1 { runtime::process_stdout_write(&text) } else { runtime::process_stderr_write(&text) }; NativeValue::Boolean(written) }, NativeValue::ProcessStdinMethod(method) => match method { 0 => { let event = args.get(0).cloned().map(native_value_string).unwrap_or_else(|| runtime::string(\"undefined\")); if event == \"keypress\" { return native_stdin_keypress(args.get(1).cloned().unwrap_or(NativeValue::Undefined), false); } if event != \"data\" { runtime::throw_error_code(\"js-rust: process.stdin only supports data and keypress events\".into(), \"JSR1031\"); } native_stdin_on_data(args.get(1).cloned().unwrap_or(NativeValue::Undefined)) }, 1 => { let event = args.get(0).cloned().map(native_value_string).unwrap_or_else(|| runtime::string(\"undefined\")); if event == \"keypress\" { return native_stdin_keypress(args.get(1).cloned().unwrap_or(NativeValue::Undefined), true); } if event != \"data\" { return native_process_stdin_value(); } native_stdin_remove_data(args.get(1).cloned().unwrap_or(NativeValue::Undefined)) }, 2 => native_stdin_set_raw(matches!(args.first(), Some(NativeValue::Boolean(true)))), 3 => { runtime::stdin_resume(); native_process_stdin_value() }, 4 => { runtime::stdin_pause(); native_process_stdin_value() }, 5 => NativeValue::Boolean(runtime::stdin_is_paused()), _ => unreachable!(\"validated stdin method\") }, NativeValue::Bound(values) => { let target = runtime::array_get(&values, 0.0); let bound_this = runtime::array_get(&values, 1.0); let mut bound_args = (2..runtime::array_len(&values) as usize).map(|index| runtime::array_get(&values, index as f64)).collect::<Vec<_>>(); bound_args.extend(args); native_value_call_with_this(target, bound_this, bound_args, name) },\n");
     out.push_str("NativeValue::TimerMethod(method) => { if matches!(receiver, NativeValue::Undefined | NativeValue::Null) { runtime::throw_type_error(\"Invalid timer method receiver\".into()); } /* native timer handles are numeric ids; refresh/unref/ref return the handle */ match (receiver.clone(), method) { (NativeValue::Number(id), 0) => { runtime::timer_refresh(id); receiver } (NativeValue::Number(id), 1) => { runtime::timer_set_ref(id, false); receiver } (NativeValue::Number(id), 2) => { runtime::timer_set_ref(id, true); receiver } (NativeValue::Number(id), _) => NativeValue::Boolean(runtime::timer_has_ref(id)), _ => runtime::throw_error_code(\"js-rust: erased timer method receivers are not supported yet\".into(), \"JSR1031\") } },\n");
-    out.push_str("NativeValue::BlobMethod(bytes, method) => { if !args.is_empty() { runtime::throw_type_error(\"Blob method accepts no arguments\".into()); } native_blob_method(bytes, method) },\n");
+    out.push_str("NativeValue::BlobMethod(bytes, method) => native_blob_method(bytes, method, args),\n");
     out.push_str("NativeValue::WritableMethod(source, method) => native_writable_method(*source, method, args),\n");
     out.push_str(
         "NativeValue::FormDataMethod(method) => native_form_data_call(receiver, method, args),\n",
@@ -3655,20 +3952,18 @@ fn native_net_socket_call(socket: runtime::JsNetSocket, method: u8, receiver: Na
     out.push_str("NativeValue::DebugLog(section, enabled) => { if enabled { let message = args.into_iter().map(native_value_inspect).collect::<Vec<_>>().join(\" \"); eprintln!(\"{} {}: {}\", section.to_utf8_lossy().to_ascii_uppercase(), std::process::id(), message); } NativeValue::Undefined },\n");
     out.push_str("NativeValue::TracingChannelMethod(handle, method) => native_tracing_channel_call(handle, method, args),\n");
     out.push_str("NativeValue::DiagnosticsChannelMethod(handle, method) => { let callback = args.first().cloned().unwrap_or(NativeValue::Undefined); match method { 0 => { let identity = native_function_properties(&callback).unwrap_or_else(|| runtime::throw_type_error(\"diagnostics_channel subscriber must be a function\".into())).identity(); runtime::diagnostics_chan_subscribe(handle, identity, callback); NativeValue::Undefined }, 1 => { let identity = native_function_properties(&callback).unwrap_or_else(|| runtime::throw_type_error(\"diagnostics_channel subscriber must be a function\".into())).identity(); NativeValue::Boolean(runtime::diagnostics_chan_unsubscribe::<NativeValue>(handle, identity)) }, 2 => { let message = callback; let (channel_name, subscribers) = runtime::diagnostics_snapshot::<NativeValue>(handle); for subscriber in subscribers { let _ = native_value_call(subscriber, vec![message.clone(), NativeValue::String(channel_name.clone())], \"diagnostics_channel subscriber\"); } NativeValue::Undefined }, _ => unreachable!(\"validated diagnostics_channel method\") } },\n");
-    out.push_str("NativeValue::SearchParamsMethod(method) => { let NativeValue::SearchParams(params) = receiver else { runtime::throw_type_error(\"Value of this must be of type URLSearchParams\".into()) }; let arg = |index| args.get(index).cloned().map(native_value_string).unwrap_or_else(|| runtime::string(\"undefined\")); match method { 0 => { runtime::search_params_set(&params, &arg(0), &arg(1)); NativeValue::Undefined }, 1 => NativeValue::String(runtime::search_params_to_string(&params)), 2 => { runtime::search_params_append(&params, &arg(0), &arg(1)); NativeValue::Undefined }, 3 => runtime::search_params_get(&params, &arg(0)).map(NativeValue::String).unwrap_or(NativeValue::Null), 4 => NativeValue::Boolean(runtime::search_params_has(&params, &arg(0))), 5 => { runtime::search_params_delete(&params, &arg(0)); NativeValue::Undefined }, 6 => { runtime::search_params_sort(&params); NativeValue::Undefined }, _ => unreachable!(\"validated URLSearchParams method\") } },\n");
+    out.push_str("NativeValue::SearchParamsMethod(11) => native_search_params_next(receiver), NativeValue::BlockListMethod(method) => native_block_list_call(receiver, method, args), NativeValue::SearchParamsMethod(method) => { let NativeValue::SearchParams(params) = receiver else { runtime::throw_type_error(\"Value of this must be of type URLSearchParams\".into()) }; let arg = |index| args.get(index).cloned().map(native_value_string).unwrap_or_else(|| runtime::string(\"undefined\")); match method { 0 => { runtime::search_params_set(&params, &arg(0), &arg(1)); NativeValue::Undefined }, 1 => NativeValue::String(runtime::search_params_to_string(&params)), 2 => { runtime::search_params_append(&params, &arg(0), &arg(1)); NativeValue::Undefined }, 3 => runtime::search_params_get(&params, &arg(0)).map(NativeValue::String).unwrap_or(NativeValue::Null), 4 => NativeValue::Boolean(runtime::search_params_has(&params, &arg(0))), 5 => { runtime::search_params_delete(&params, &arg(0)); NativeValue::Undefined }, 6 => { runtime::search_params_sort(&params); NativeValue::Undefined }, 7 => NativeValue::Array(runtime::array_new(runtime::array_values(&runtime::search_params_get_all(&params, &arg(0))).into_iter().map(NativeValue::String).collect())), 8..=10 => NativeValue::SearchParamsIterator(params, std::rc::Rc::new(std::cell::Cell::new(0)), method), _ => unreachable!(\"validated URLSearchParams method\") } },\n");
     out.push_str("NativeValue::ChildMethod(child) => { let signal = args.first().cloned().map(native_value_string).unwrap_or_else(|| runtime::string(\"SIGTERM\")); NativeValue::Boolean(runtime::child_kill(&child, &signal)) },\n");
     out.push_str("NativeValue::ChildStreamMethod(stream, method) => native_child_stream_call(stream, method, receiver, args),\n");
     out.push_str("NativeValue::Callable(function) => native_value_call_compiled(function, receiver, args, name),\n");
+    let mut arms = Vec::new();
     for (slot, (kind, method)) in instance_method_slots(module).iter().enumerate() {
+        let out = &mut String::new();
         let normal = module
             .method(&module.classes[*kind].name, method)
             .expect("validated instance method target");
         let dynamic_name = format!("{}$dynamic", normal.name);
-        let target = module
-            .functions
-            .iter()
-            .find(|function| function.name == dynamic_name)
-            .unwrap_or(normal);
+        let target = module.named_function(&dynamic_name).unwrap_or(normal);
         let arguments = target
             .params
             .iter()
@@ -3703,8 +3998,10 @@ fn native_net_socket_call(socket: runtime::JsNetSocket, method: u8, receiver: Na
         } else {
             boxed(&return_type, &call, module)
         };
-        writeln!(out, "NativeValue::InstanceMethod({slot}, _) => {result},").unwrap();
+        writeln!(out, "{slot} => {result},").unwrap();
+        arms.push(std::mem::take(out));
     }
+    dispatch_groups(out, &mut helpers, arms, "invoke", "receiver:NativeValue,args:Vec<NativeValue>)->NativeValue", "receiver,args");
     for (descriptor_index, descriptor) in module
         .classes
         .iter()
@@ -3789,6 +4086,7 @@ fn native_net_socket_call(socket: runtime::JsNetSocket, method: u8, receiver: Na
         }
     }
     out.push_str("_ => runtime::throw_type_error(format!(\"{} is not a function\", name)) } }\n");
+    out.push_str(&helpers);
 }
 
 fn async_generator_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) {
@@ -3897,7 +4195,7 @@ fn async_generator_definitions(types: &[Type], module: &Emission<'_>, out: &mut 
         };
         writeln!(
             out,
-            "NativeValue::V{index}(generator) => {{ let source = match method {{ \"next\" => runtime::async_generator_next(&generator, {next}), \"return\" => runtime::async_generator_return(&generator, if args.is_empty() {{ None }} else {{ Some({returned_arg}) }}), _ => runtime::throw_type_error(format!(\"AsyncGenerator.{{}} is not a function\", method)), }}; let result = runtime::promise_new(); let continuation = result.clone(); runtime::promise_then(&source, Box::new(move |outcome| {{ match outcome {{ Ok(step) => {{ let value = match step {{ runtime::AsyncGeneratorStep::Yielded(value) => native_iterator_result({yielded}, false), runtime::AsyncGeneratorStep::Returned(value) => native_iterator_result({returned}, true), }}; let _ = runtime::promise_fulfill(&continuation, value); }}, Err(reason) => {{ let _ = runtime::promise_reject(&continuation, reason); }} }} }})); NativeValue::Promise(result) }},"
+            "NativeValue::V{index}(generator) => {{ let source = match method {{ \"next\" => runtime::async_generator_next(&generator, {next}), \"return\" => runtime::async_generator_return(&generator, if args.is_empty() {{ None }} else {{ Some({returned_arg}) }}), \"throw\" => runtime::async_generator_throw(&generator, runtime::caught_value(args.first().cloned().unwrap_or(NativeValue::Undefined))), _ => runtime::throw_type_error(format!(\"AsyncGenerator.{{}} is not a function\", method)), }}; let result = runtime::promise_new(); let continuation = result.clone(); runtime::promise_then(&source, Box::new(move |outcome| {{ match outcome {{ Ok(step) => {{ let value = match step {{ runtime::AsyncGeneratorStep::Yielded(value) => native_iterator_result({yielded}, false), runtime::AsyncGeneratorStep::Returned(value) => native_iterator_result({returned}, true), }}; let _ = runtime::promise_fulfill(&continuation, value); }}, Err(reason) => {{ let _ = runtime::promise_reject(&continuation, reason); }} }} }})); NativeValue::Promise(result) }},"
         )
         .unwrap();
     }
@@ -3906,12 +4204,15 @@ fn async_generator_definitions(types: &[Type], module: &Emission<'_>, out: &mut 
 }
 
 fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) {
+    let mut helpers = String::new();
     out.push_str("fn native_instance_property_delete(value: &NativeValue, key: &runtime::JsString) -> Option<bool> {\n");
     if module.classes.is_empty() {
         out.push_str("let _ = (value, key); None\n");
     } else {
         out.push_str("let NativeValue::Instance(object) = value else { return None }; if !native_getter_delete(value, key) { return Some(false); } let kind = object.with(|instance| instance.kind); match kind {\n");
+        let mut arms = Vec::new();
         for (index, class) in module.classes.iter().enumerate() {
+            let out = &mut String::new();
             writeln!(out, "{index} => match key.well_formed_utf8() {{").unwrap();
             for field in class
                 .fields
@@ -3923,14 +4224,18 @@ fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) 
                 writeln!(out, "Some({:?}) => {{ object.with_mut(|instance| {{ instance.own_keys.retain(|existing| existing != key); match &mut instance.fields {{ NativeInstanceFields::C{index} {{ {rust_name}, .. }} => *{rust_name} = None, _ => unreachable!(\"validated instance kind\"), }} }}); Some(true) }},", field.name).unwrap();
             }
             out.push_str("_ => Some(true), },\n");
+            arms.push(std::mem::take(out));
         }
+        dispatch_groups(out, &mut helpers, arms, "delete", "object:&runtime::Gc<NativeInstance>,key:&runtime::JsString)->Option<bool>", "object,key");
         out.push_str("_ => unreachable!(\"validated native instance kind\"), }\n");
     }
     out.push_str("}\n");
     out.push_str("fn native_instance_property_set(value: &NativeValue, key: &runtime::JsString, field: &NativeValue) -> bool {\n");
     if !module.classes.is_empty() {
         out.push_str("let NativeValue::Instance(object) = value else { return false }; if key == \"constructor\" { return native_define_ordinary_data_descriptor(value, key, runtime::DataDescriptor { value: Some(field.clone()), writable: Some(true), enumerable: Some(true), configurable: Some(true) }); } if !key.is_well_formed() { runtime::throw_type_error(\"js-rust: unrepresented instance property write\".into()); } let kind = object.with(|instance| instance.kind); match kind {\n");
+        let mut arms = Vec::new();
         for (index, class) in module.classes.iter().enumerate() {
+            let out = &mut String::new();
             writeln!(out, "{index} => match key.well_formed_utf8().unwrap_or_else(|| unreachable!(\"checked property key\")) {{").unwrap();
             for field in class
                 .fields
@@ -3947,12 +4252,15 @@ fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) 
                 .unwrap();
             }
             out.push_str("_ => { if object.with(|instance| instance.error.is_some()) { object.with_mut(|instance| js_data_set(&mut instance.error.as_mut().expect(\"validated Error receiver\").own, key.clone(), field.clone())); true } else { runtime::throw_type_error(\"js-rust: unrepresented instance property write\".into()) } }, },\n");
+            arms.push(std::mem::take(out));
         }
+        dispatch_groups(out, &mut helpers, arms, "set", "object:&runtime::Gc<NativeInstance>,key:&runtime::JsString,field:&NativeValue)->bool", "object,key,field");
         out.push_str("_ => unreachable!(\"validated native instance kind\") }\n");
     } else {
         out.push_str("let _ = (value, key, field); false\n");
     }
     out.push_str("}\n");
+    out.push_str(&helpers);
     out.push_str("fn native_bytes_property_key(value: &NativeValue) -> Option<runtime::WeakKey> { match value {\n");
     for (i, ty) in types.iter().enumerate() {
         if matches!(ty, Type::Bytes { .. }) {
@@ -3976,7 +4284,7 @@ fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) 
         }
     }
     out.push_str("_ => None, } }\n");
-    out.push_str("fn native_value_own_keys(value: &NativeValue) -> Vec<runtime::JsString> { let mut keys = match value { NativeValue::Zlib(zlib) => native_zlib_own_keys(zlib), NativeValue::Bound(bound) => native_bound_properties(bound).with(|data| data.entries.iter().map(|(key,_)| key.clone()).collect()), NativeValue::Callable(function) => function.with(|function| function.properties.as_ref().expect(\"js-rust: cleared callable properties\").with(|data| data.entries.iter().map(|(key,_)| key.clone()).filter(|key| *key != \"prototype\").collect())), NativeValue::RawJson(_) => vec![runtime::string(\"rawJSON\")], NativeValue::Promise(promise) => runtime::promise_own_keys(promise).into_iter().map(runtime::JsString::from).collect(), NativeValue::Record(_,object) => object.with(|o| o.entries.iter().map(|(k,_)| k.clone()).collect()), NativeValue::Object(object) => object.with(|o| o.entries.iter().map(|(k,_)| k.clone()).collect()), NativeValue::BufferConstructor(store) => return native_value_own_keys(&NativeValue::Object(store.clone())), NativeValue::Array(array) => native_array_index_keys(array), NativeValue::ArrayBuffer(_) | NativeValue::Date(_) | NativeValue::Url(_) | NativeValue::HttpResponse(_) | NativeValue::Headers(_) => Vec::new(),\n");
+    out.push_str("fn native_value_own_keys(value: &NativeValue) -> Vec<runtime::JsString> { let mut keys = match value { NativeValue::Zlib(zlib) => native_zlib_own_keys(zlib), NativeValue::Bound(bound) => native_bound_properties(bound).with(|data| data.entries.iter().map(|(key,_)| key.clone()).collect()), NativeValue::Callable(function) => function.with(|function| function.properties.as_ref().expect(\"js-rust: cleared callable properties\").with(|data| data.entries.iter().map(|(key,_)| key.clone()).filter(|key| *key != \"prototype\").collect())), NativeValue::RawJson(_) => vec![runtime::string(\"rawJSON\")], NativeValue::Promise(promise) => runtime::promise_own_keys(promise).into_iter().map(runtime::JsString::from).collect(), NativeValue::Record(_,object) => object.with(|o| o.entries.iter().map(|(k,_)| k.clone()).collect()), NativeValue::Object(object) => object.with(|o| o.entries.iter().map(|(k,_)| k.clone()).collect()), NativeValue::BufferConstructor(store) => return native_value_own_keys(&NativeValue::Object(store.clone())), NativeValue::Array(array) => native_array_index_keys(array), NativeValue::ArrayBuffer(_) | NativeValue::Date(_) | NativeValue::Url(_) | NativeValue::HttpResponse(_) | NativeValue::FetchRequest(_) | NativeValue::Headers(_) => Vec::new(),\n");
     if !module.classes.is_empty() {
         out.push_str("NativeValue::Instance(object) => native_instance_own_keys(object),\n");
     }
@@ -4010,7 +4318,7 @@ fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) 
         }
     }
     // FormData and its iterators keep their state in internal slots.
-    out.push_str("NativeValue::FormData(_) | NativeValue::FormDataIterator(..) => Vec::new(),\n");
+    out.push_str("NativeValue::FormData(_) | NativeValue::FormDataIterator(..) | NativeValue::SearchParams(_) | NativeValue::SearchParamsIterator(..) | NativeValue::BlockList(_) => Vec::new(),\n");
     out.push_str(
         "NativeValue::Proxy(proxy) => native_proxy_own_keys(proxy),
 ",
@@ -4066,7 +4374,7 @@ fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) 
     }
     // Indexed records retain their own storage layout. Membership reads its
     // live overflow keys without narrowing or reading a possibly absent value.
-    out.push_str("fn native_value_has_key(value: NativeValue, key: runtime::JsString) -> bool { if native_value_is_sync_generator(&value) { return matches!(key.well_formed_utf8(), Some(\"next\" | \"return\" | \"throw\")) || native_object_prototype_has_key(&key); } match &value { NativeValue::FormDataIterator(..) => key == \"next\" || native_object_prototype_has_key(&key), NativeValue::FormData(_) => matches!(key.well_formed_utf8(), Some(\"append\"|\"set\"|\"get\"|\"getAll\"|\"has\"|\"delete\"|\"entries\"|\"keys\"|\"values\"|\"forEach\")) || native_object_prototype_has_key(&key), NativeValue::ArrayIterator(_) => key == \"next\" || native_object_prototype_has_key(&key), NativeValue::MapValuesIterator(_) => key == \"next\" || native_object_prototype_has_key(&key), NativeValue::Object(object) | NativeValue::Record(_, object) => native_value_has_own(value.clone(), key.clone()) || native_instance_prototype(object).is_some_and(|prototype| native_value_has_key(prototype, key.clone())) || (!object.with(|data| data.null_prototype) && native_object_prototype_has_key(&key)), NativeValue::RawJson(_) => key == \"rawJSON\", NativeValue::Url(_) => matches!(key.well_formed_utf8(), Some(\"href\" | \"origin\" | \"protocol\" | \"username\" | \"password\" | \"host\" | \"hostname\" | \"port\" | \"pathname\" | \"search\" | \"hash\")),\n");
+    out.push_str("fn native_value_has_key(value: NativeValue, key: runtime::JsString) -> bool { if native_value_is_sync_generator(&value) || native_value_is_async_generator(&value) { return matches!(key.well_formed_utf8(), Some(\"next\" | \"return\" | \"throw\")) || native_object_prototype_has_key(&key); } match &value { NativeValue::FormDataIterator(..) | NativeValue::SearchParamsIterator(..) => key == \"next\" || native_object_prototype_has_key(&key), NativeValue::BlockList(_) => native_block_list_key(&key) || native_object_prototype_has_key(&key), NativeValue::SearchParams(_) => matches!(key.well_formed_utf8(), Some(\"append\"|\"set\"|\"get\"|\"getAll\"|\"has\"|\"delete\"|\"sort\"|\"entries\"|\"keys\"|\"values\"|\"size\"|\"toString\")) || native_object_prototype_has_key(&key), NativeValue::FormData(_) => matches!(key.well_formed_utf8(), Some(\"append\"|\"set\"|\"get\"|\"getAll\"|\"has\"|\"delete\"|\"entries\"|\"keys\"|\"values\"|\"forEach\")) || native_object_prototype_has_key(&key), NativeValue::ArrayIterator(_) => key == \"next\" || native_object_prototype_has_key(&key), NativeValue::MapValuesIterator(_) => key == \"next\" || native_object_prototype_has_key(&key), NativeValue::Object(object) | NativeValue::Record(_, object) => native_value_has_own(value.clone(), key.clone()) || native_instance_prototype(object).is_some_and(|prototype| native_value_has_key(prototype, key.clone())) || (!object.with(|data| data.null_prototype) && native_object_prototype_has_key(&key)), NativeValue::RawJson(_) => key == \"rawJSON\", NativeValue::Url(_) => matches!(key.well_formed_utf8(), Some(\"href\" | \"origin\" | \"protocol\" | \"username\" | \"password\" | \"host\" | \"hostname\" | \"port\" | \"pathname\" | \"search\" | \"hash\")),\n");
     if !module.classes.is_empty() {
         out.push_str("NativeValue::Instance(object) => native_value_has_own(value.clone(), key.clone()) || native_instance_has_method(object, &key) || object.with(|data| native_class_get(data.class, &key).is_some()) || native_object_prototype_has_key(&key),\n");
     }
@@ -4168,11 +4476,24 @@ pub(super) fn expression(
             expr(&args[1], function, module),
             expr(&args[2], function, module)
         ),
-        Expr::LibCall { r#fn, args, .. } if r#fn == "class.prototypeGet" => format!(
-            "native_class_prototype_get({}, &{}).unwrap_or(NativeValue::Undefined)",
-            expr(&args[0], function, module),
-            expr(&args[1], function, module)
-        ),
+        Expr::LibCall { r#fn, args, .. } if r#fn == "class.prototypeGet" => {
+            let mut fallback = String::from("NativeValue::Undefined");
+            if let Type::Classval { class_name } = args[0].ty()
+                && let Expr::StrLit { value: key, .. } = &args[1]
+                && let Some(method) = module.method(&class_name, key)
+                && let Some(layout) = module.classes.iter().position(|c| c.name == class_name)
+                && let Some(slot) = instance_method_slots(module).iter().position(|(kind, name)| {
+                    module.method(&module.classes[*kind].name, name)
+                        .is_some_and(|candidate| candidate.name == method.name)
+                })
+            {
+                let owner = instance_method_owner(module, layout, key);
+                fallback = format!("native_method_read(class, {owner}, {slot}, &key)");
+            }
+            let class = expr(&args[0], function, module);
+            let key = expr(&args[1], function, module);
+            format!("{{ let class = {class}; let key = {key}; native_class_prototype_get(class, &key).unwrap_or_else(|| {fallback}) }}")
+        }
         Expr::LibCall { r#fn, args, .. } if r#fn == "class.valueOrSubclass" => {
             let Expr::StrLit { value: name, .. } = &args[1] else {
                 unreachable!("validated class heritage selection")
@@ -4202,6 +4523,11 @@ pub(super) fn expression(
         Expr::LibCall { r#fn, args, .. } if r#fn == "fetch.responseFromStream" => format!(
             "{{ let stream = {}; match stream {{ NativeValue::WebBytesStream(stream) => NativeValue::HttpResponse(runtime::fetch_response_new_stream(&stream, |bytes| bytes)), _ => runtime::throw_type_error(\"Response body must be a native ReadableStream of bytes\".into()), }} }}",
             expr(&args[0], function, module)
+        ),
+        Expr::LibCall { r#fn, args, .. } if r#fn == "fetch.requestNew" => format!(
+            "native_request_new({}, {})",
+            expr(&args[0], function, module),
+            expr(&args[1], function, module)
         ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "fetch.responseNew" => format!(
             "native_response_new({}, {})",
@@ -4390,6 +4716,11 @@ pub(super) fn expression(
         }
         Expr::LibCall { r#fn, args, .. } if r#fn == "dyn.proxyNew" => format!(
             "native_proxy_new({}, {})",
+            expr(&args[0], function, module),
+            expr(&args[1], function, module)
+        ),
+        Expr::LibCall { r#fn, args, .. } if r#fn == "dyn.reflectHas" => format!(
+            "native_reflect_has({}, {})",
             expr(&args[0], function, module),
             expr(&args[1], function, module)
         ),
@@ -4729,7 +5060,7 @@ pub(super) fn expression(
             Type::Array { elem } => {
                 let pair = box_value(&elem, "runtime::array_get(&entries, index as f64)", module);
                 format!(
-                    "{{ let entries = {}; let object = runtime::Gc::new(NativeMap {{ null_prototype: false, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() }}); for index in 0..runtime::array_len(&entries) as usize {{ let pair = {pair}; if !matches!(&pair, NativeValue::Array(_) | NativeValue::Object(_) | NativeValue::Record(..)) {{ runtime::throw_type_error(\"Iterator value is not an entry object\".into()); }} let key = native_value_string(native_value_get(pair.clone(), runtime::string(\"0\"))); let value = native_value_get(pair, runtime::string(\"1\")); object.with_mut(|data| js_data_set(&mut data.entries, key, value)); }} NativeValue::Object(object) }}",
+                    "{{ let entries = {}; let object = runtime::Gc::new(NativeMap {{ null_prototype: false, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() }}); for index in 0..runtime::array_len(&entries) as usize {{ let pair = {pair}; if !native_value_is_array(&pair) && !matches!(&pair, NativeValue::Object(_) | NativeValue::Record(..)) {{ runtime::throw_type_error(\"Iterator value is not an entry object\".into()); }} let key = native_value_string(native_value_get(pair.clone(), runtime::string(\"0\"))); let value = native_value_get(pair, runtime::string(\"1\")); object.with_mut(|data| js_data_set(&mut data.entries, key, value)); }} NativeValue::Object(object) }}",
                     expr(&args[0], function, module)
                 )
             }
@@ -4741,6 +5072,39 @@ pub(super) fn expression(
                     "{{ let entries = {}; let object = runtime::Gc::new(NativeMap {{ null_prototype: false, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() }}); let storage: &runtime::Gc<NativeMap<runtime::JsString, NativeValue>> = &entries.storage; storage.with(|entries| {{ for (key, value) in &entries.entries {{ let value = value.clone(); object.with_mut(|data| js_data_set(&mut data.entries, key.clone(), value)); }} }}); NativeValue::Object(object) }}",
                     expr(&args[0], function, module)
                 )
+            }
+            ty @ (Type::Map { .. } | Type::Dyn) => {
+                let input = expr(&args[0], function, module);
+                let owner = if ty == Type::Dyn {
+                    input
+                } else {
+                    box_value(&ty, &input, module)
+                };
+                // Key conversion can mutate the map. Read one entry at a time
+                // and release the storage borrow before invoking user code.
+                format!(r#"{{
+                    let owner = {owner};
+                    let Some(cursor) = native_map_cursor(&owner) else {{
+                        runtime::throw_type_error("Object.fromEntries requires a Map".into())
+                    }};
+                    let object = runtime::Gc::new(NativeMap {{ null_prototype: false, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() }});
+                    loop {{
+                        let index = cursor.index.get();
+                        let Some((key, value)) = native_map_entry_at(&owner, index) else {{ break }};
+                        cursor.index.set(index + 1);
+                        let key = match key {{
+                            NativeValue::Object(_) | NativeValue::Record(_, _) | NativeValue::Proxy(_) => native_ordinary_string_primitive(key),
+                            _ => key,
+                        }};
+                        if let NativeValue::Symbol(key) = key {{
+                            native_value_symbol_set(NativeValue::Object(object.clone()), key, value);
+                        }} else {{
+                            let key = native_join_element_string(key);
+                            object.with_mut(|data| js_data_set(&mut data.entries, key, value));
+                        }}
+                    }}
+                    NativeValue::Object(object)
+                }}"#)
             }
             _ => unreachable!("validated Object.fromEntries"),
         },
@@ -4783,6 +5147,20 @@ pub(super) fn expression(
         }
         Expr::LibCall { r#fn, args, .. } if r#fn == "searchParams.parseValue" => format!(
             "NativeValue::SearchParams(runtime::search_params_parse(&({})))",
+            expr(&args[0], function, module)
+        ),
+        Expr::LibCall { r#fn, args, .. } if r#fn == "searchParams.fromRecord" => format!(
+            r#"{{
+                let record = {};
+                let params = runtime::search_params_new();
+                let NativeValue::Array(keys) = native_value_keys(record.clone()) else {{ unreachable!() }};
+                for i in 0..runtime::array_len(&keys) as usize {{
+                    let NativeValue::String(key) = runtime::array_get(&keys, i as f64) else {{ unreachable!() }};
+                    let value = native_value_string(native_value_get(record.clone(), key.clone()));
+                    runtime::search_params_append(&params, &key, &value);
+                }}
+                NativeValue::SearchParams(params)
+            }}"#,
             expr(&args[0], function, module)
         ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "searchParams.keysArray" => format!(
@@ -4947,7 +5325,7 @@ pub(super) fn expression(
                 })
                 .unwrap_or_else(|| format!("native_value_method(recv.clone(), {method:?})"));
             format!(
-                "{{ let recv = {}; let method = {method_value}; {} }}",
+                "{{ let recv: NativeValue = {}; let method = {method_value}; {} }}",
                 expr(recv, function, module),
                 if *optional {
                     format!(
@@ -5097,6 +5475,7 @@ pub(super) fn promise_expression(
         "global.urlConstructor" => Some(4),
         "global.messagePortConstructor" => Some(5),
         "global.responseConstructor" => Some(6),
+        "global.requestConstructor" => Some(11),
         "global.headersConstructor" => Some(7),
         "global.formDataConstructor" => Some(8),
         "global.uint8ArrayConstructor" => Some(9),
@@ -5318,8 +5697,9 @@ pub(super) fn promise_expression(
             .position(|function| &function.name == fn_name)
             .expect("validated module initializer");
         let value = boxed(&namespace.ty(), &expr(namespace, function, module), module);
+        let cache = storage::cache(module, index);
         return Some(format!(
-            "{{ let cache = MODULE_CACHE_{index}.with(|slot| slot.borrow_mut().get_or_insert_with(runtime::module_cache_new).clone()); runtime::module_import_cached_map(cache, move || {{ native_module_eval_{index}(); runtime::promise_resolved(()) }}, move |_| {{ let value = {value}; native_promise_plain(&value); value }}) }}"
+            "{{ let cache = {cache}; runtime::module_import_cached_map(cache, move || {{ native_module_eval_{index}(); runtime::promise_resolved(()) }}, move |_| {{ let value = {value}; native_promise_plain(&value); value }}) }}"
         ));
     }
     if name == "module.import.cjs" {
@@ -5415,6 +5795,41 @@ mod tests {
     use super::prune_unused_adapters;
 
     #[test]
+    fn dispatch_ranges_cover_every_slot_once_including_the_last_partial_group() {
+        let mut calls = String::new();
+        let mut helpers = String::new();
+        let arms = (0..5)
+            .map(|i| format!("{i} => {i},/*{}*/\n", "x".repeat(50 * 1024)))
+            .collect();
+        super::dispatch_groups(&mut calls, &mut helpers, arms, "invoke", "v:usize)->usize", "v");
+        assert_eq!(calls.lines().count(), 3);
+        for range in ["0..=1", "2..=3", "4..=4"] {
+            assert!(calls.contains(&format!("InstanceMethod(kind @ {range}, _)")));
+        }
+        for i in 0..5 {
+            assert_eq!(helpers.matches(&format!("{i} => {i},")).count(), 1);
+        }
+        syn::parse_file(&helpers).unwrap();
+        syn::parse_str::<syn::Expr>(&format!("match callee {{ {calls} _ => 0 }}")).unwrap();
+    }
+
+    #[test]
+    fn record_tag_patterns_preserve_holes_and_nonzero_offsets() {
+        let tags = (127..=8385).filter(|v| v % 7 != 0).collect::<Vec<_>>();
+        let (first, words) = super::record_tag_bitmap(&tags).unwrap();
+        for tag in (0usize..=8500).chain([usize::MAX]) {
+            let present = words
+                .get((tag / 64).wrapping_sub(first))
+                .is_some_and(|word| *word & (1u64 << (tag % 64)) != 0);
+            assert_eq!(present, tags.binary_search(&tag).is_ok(), "tag {tag}");
+        }
+        assert!(super::record_tag_pattern(&tags).len() < 3500);
+        assert_eq!(super::record_tag_pattern(&[0, 64, 65]), "0 | 64 | 65");
+        let sparse = (0..128).map(|i| i * 8192).collect::<Vec<_>>();
+        assert!(super::record_tag_bitmap(&sparse).is_none());
+    }
+
+    #[test]
     fn adapter_pruning_retains_transitive_dependencies_only() {
         let source = concat!(
             "fn native_box_0(value: A) -> NativeValue { native_check_1(&value) }\n",
@@ -5500,6 +5915,39 @@ fn map_subclass_storage(module: &Emission<'_>, out: &mut String) {
 /// `const { hasOwnProperty } = Object.prototype; hasOwnProperty.call(o, k)`
 /// (safe-stable-stringify): the extracted method as a callable value.
 const NATIVE_OBJECT_HAS_OWN_PROPERTY: &str = r#"
+// The default prototype is implicit for ordinary maps and shared records.
+// Resolve it only after checking own data/accessors and explicit prototypes.
+// Use its live descriptor so replacement and deletion are observable.
+fn native_ordinary_object_missing(object: &runtime::Gc<NativeRecordData>, key: &runtime::JsString) -> NativeValue {
+    if object.with(|data| data.null_prototype) { return NativeValue::Undefined; }
+    if matches!(key.well_formed_utf8(), Some("constructor" | "isPrototypeOf" | "hasOwnProperty")) {
+        return native_prototype_get(native_object_prototype_value(), key, NativeValue::Object(object.clone()));
+    }
+    native_value_missing(key)
+}
+fn native_ordinary_object_construct(args: Vec<NativeValue>) -> NativeValue {
+    match args.into_iter().next() {
+        None | Some(NativeValue::Null | NativeValue::Undefined) => NativeValue::Object(runtime::Gc::new(
+            NativeMap { null_prototype: false, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() }
+        )),
+        Some(object) if native_constructor_result_is_object(&object) => object,
+        _ => runtime::throw_error_code("js-rust: Object primitive wrappers are not ported".into(), "JSR1031"),
+    }
+}
+fn native_object_is_prototype_of(receiver: NativeValue, args: Vec<NativeValue>) -> NativeValue {
+    let Some(mut current) = args.into_iter().next().filter(native_constructor_result_is_object) else {
+        return NativeValue::Boolean(false);
+    };
+    if matches!(receiver, NativeValue::Undefined | NativeValue::Null) {
+        runtime::throw_type_error("Cannot convert undefined or null to object".into());
+    }
+    for _ in 0..10_000 {
+        current = native_value_get_prototype(current);
+        if matches!(current, NativeValue::Null | NativeValue::Undefined) { return NativeValue::Boolean(false); }
+        if native_value_eq(&receiver, &current) { return NativeValue::Boolean(true); }
+    }
+    runtime::throw_type_error("Cyclic prototype chain".into())
+}
 fn native_object_has_own_property(receiver: NativeValue, args: Vec<NativeValue>) -> NativeValue {
     let key = args.first().cloned().unwrap_or(NativeValue::Undefined);
     if matches!(receiver, NativeValue::Undefined | NativeValue::Null) {

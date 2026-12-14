@@ -11,30 +11,39 @@ mod tests {
             .spawn(|| {
                 let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("../../tests/fixtures/namespace-symbol-default");
-                for (name, expected) in [
-                    ("weak-map-main.mts", "erasing WeakMap"),
-                    ("generic-symbol-main.mts", "erasing symbol methods"),
-                ] {
+                let lower = |name: &str| {
                     let input = root.join(name).canonicalize().unwrap();
                     let work = tempfile::Builder::new()
                         .prefix("js-rust-namespace-erasure-")
                         .tempdir()
                         .unwrap();
-                    match crate::frontend::lower(&input, work.path(), None, false) {
-                        // The WeakMap owner and the WeakMap itself are erasable
-                        // native handles: dynamic reads dispatch on the WeakMap.
-                        Ok(module) if expected == "erasing WeakMap" => {
-                            let rust = crate::emit::rust(&module)
-                                .unwrap_or_else(|error| panic!("{name}: {error}"));
-                            assert!(
-                                !rust.contains(expected),
-                                "{name}: WeakMap reads dispatch natively"
-                            );
-                        }
-                        Ok(_) => panic!("{name}: unsupported dynamic payload was accepted"),
-                        Err(error) => assert!(error.contains(expected), "{name}: {error}"),
-                    }
-                }
+                    crate::frontend::lower(&input, work.path(), None, false)
+                };
+
+                // Both the owner and its WeakMap survive erasure as native handles.
+                let module = lower("weak-map-main.mts").unwrap_or_else(|error| panic!("{error}"));
+                assert!(module.classes.iter().any(|class| {
+                    class.name == "native_builtin_WeakMap"
+                        && ["get", "set"]
+                            .iter()
+                            .all(|name| class.method_names.iter().any(|method| method == *name))
+                }));
+                let rust = crate::emit::rust(&module).unwrap_or_else(|error| panic!("{error}"));
+                assert!(!rust.contains("erasing WeakMap"));
+
+                // Materializing the snapshot demands the payload's symbol descriptor.
+                // A generic method must be refused at its declaration.
+                let Err(error) = lower("generic-symbol-main.mts") else {
+                    panic!("generic symbol method was accepted through an erased namespace");
+                };
+                assert!(
+                    error.starts_with("JSRN1001:")
+                        && error.contains("generic-symbol.mts:")
+                        && error.contains(
+                            "demanded generic or overloaded symbol methods are not ported"
+                        ),
+                    "{error}"
+                );
             })
             .unwrap()
             .join()
@@ -44,7 +53,12 @@ mod tests {
 
 #[derive(Clone, Default)]
 pub(super) struct NamespaceValues {
+    pub(super) static_copies: HashMap<declarations::Key, HashSet<u32>>,
     paths: HashMap<String, usize>,
+    pub(super) evaluated_sources: std::sync::Arc<HashSet<String>>,
+    /// Only source modules with a checked export table can cross a Promise
+    /// boundary without a dynamic lookup of the special `then` export.
+    pub(super) non_thenable: HashSet<Type>,
     slots: Vec<ir::Global>,
     pub layouts: Vec<ir::Class>,
     /// Lazily built erased namespace objects, one per namespace capsule, so
@@ -480,7 +494,22 @@ impl Lowerer<'_> {
         if (is_declaration(&path) && !self.declaration_abi) || commonjs::is_module(declaration) {
             return None;
         }
-        Some(self.namespace_value_path(path))
+        let direct_source = (self.lazy_modules.contains_key(&path)
+            || self.namespace_values.evaluated_sources.contains(&path))
+            && !is_declaration(&path)
+            && !self.namespace_aliases.contains_key(&path);
+        let ty = self.namespace_value_path(path);
+        if direct_source && !self.namespace_values.non_thenable.contains(&ty) {
+            let properties = self.checker.get_properties_of_type(id).to_vec();
+            if !properties.is_empty()
+                && properties
+                    .iter()
+                    .all(|symbol| self.checker.sym(*symbol).name.as_ref() != "then")
+            {
+                self.namespace_values.non_thenable.insert(ty.clone());
+            }
+        }
+        Some(ty)
     }
 
     fn namespace_value_path(&mut self, path: String) -> Type {
@@ -549,11 +578,11 @@ impl Lowerer<'_> {
 
     pub(super) fn link_namespace_layouts(&mut self, functions: &[Function], site: Node) {
         let mut roots = Vec::new();
-        for record in &self.records {
+        for record in self.records.iter() {
             roots.extend(record.fields.iter().map(|field| field.r#type.clone()));
             roots.extend(record.index_value.iter().cloned());
         }
-        for union in &self.unions {
+        for union in self.unions.iter() {
             roots.extend(union.arms.iter().cloned());
         }
         roots.extend(self.globals.iter().map(|global| global.r#type.clone()));
@@ -617,6 +646,81 @@ impl Lowerer<'_> {
 
     pub(super) fn contains_namespace(&self, ty: &Type) -> bool {
         self.native_type_contains(ty, |ty| self.namespace_capsule(ty))
+    }
+
+    // An inferred Promise result may have lost the module type in the
+    // implementation graph. Recover it only for a direct cache guard whose
+    // assignment and return both refer to the same module-scope cell.
+    pub(super) fn cached_namespace_result(&mut self, node: Node) -> Option<Type> {
+        if !node.type_().is_nil()
+            || node.body().is_nil()
+            || node.body().kind() != SyntaxKind::Block
+            || !node.modifier_flags().intersects(ModifierFlags::ASYNC)
+        {
+            return None;
+        }
+        let statements = node.body().statements().into_iter().collect::<Vec<_>>();
+        let [guard, ret] = statements.as_slice() else {
+            return None;
+        };
+        if guard.kind() != SyntaxKind::IfStatement
+            || !guard.else_statement().is_nil()
+            || ret.kind() != SyntaxKind::ReturnStatement
+            || ret.expression().kind() != SyntaxKind::Identifier
+        {
+            return None;
+        }
+        let condition = guard.expression();
+        let symbol = self.symbol(ret.expression());
+        if condition.kind() != SyntaxKind::PrefixUnaryExpression
+            || condition.operator() != SyntaxKind::ExclamationToken
+            || condition.operand().kind() != SyntaxKind::Identifier
+            || self.symbol(condition.operand()) != symbol
+        {
+            return None;
+        }
+        let mut branch = guard.then_statement();
+        if branch.kind() == SyntaxKind::Block && branch.statements().len() == 1 {
+            branch = branch.statements().get(0);
+        }
+        if branch.kind() != SyntaxKind::ExpressionStatement {
+            return None;
+        }
+        let assign = branch.expression();
+        if assign.kind() != SyntaxKind::BinaryExpression
+            || assign.operator_token().kind() != SyntaxKind::EqualsToken
+            || assign.left().kind() != SyntaxKind::Identifier
+            || self.symbol(assign.left()) != symbol
+            || assign.right().kind() != SyntaxKind::AwaitExpression
+        {
+            return None;
+        }
+        let import = assign.right().expression();
+        if import.kind() != SyntaxKind::CallExpression
+            || import.expression().kind() != SyntaxKind::ImportKeyword
+            || import.arguments().len() != 1
+            || import.arguments().get(0).kind() != SyntaxKind::StringLiteral
+        {
+            return None;
+        }
+        let Type::Union { union_id } = self.module_bindings.get(&symbol)?.r#type else {
+            return None;
+        };
+        let target = modules::resolved_dynamic_target(
+            get_source_file_of_node(import),
+            import.arguments().get(0),
+        );
+        if target.is_nil() {
+            return None;
+        }
+        let path = source_file_info(target).file_name.to_string();
+        let index = *self.namespace_values.paths.get(&path)?;
+        let ty = self.namespace_values.slots[index].r#type.clone();
+        let arms = &self.unions[union_id].arms;
+        (self.namespace_values.non_thenable.contains(&ty)
+            && arms.contains(&ty)
+            && arms.iter().all(|arm| arm == &ty || matches!(arm, Type::Null | Type::Undefined)))
+            .then_some(Type::Promise { inner: Box::new(ty) })
     }
 
     pub(super) fn namespace_reference(&mut self, node: Node) -> Result<Option<Expr>, String> {

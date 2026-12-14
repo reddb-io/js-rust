@@ -57,7 +57,7 @@ impl Lowerer<'_> {
         None
     }
 
-    fn error_capture_stack_trace_member(&mut self, node: Node) -> bool {
+    pub(in crate::frontend) fn error_capture_stack_trace_member(&mut self, node: Node) -> bool {
         if node.kind() != SyntaxKind::PropertyAccessExpression
             || node.expression().kind() != SyntaxKind::Identifier
             || node.name().text() != "captureStackTrace"
@@ -1776,8 +1776,22 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let callee = self.expression(node.expression())?;
-        let Type::Union { union_id } = callee.ty() else {
-            return Ok(None);
+        let union_id = match callee.ty() {
+            Type::Union { union_id } => union_id,
+            // A record can store the property in an erased slot even when the
+            // checker knows its finite set of possible constructors.
+            Type::Dyn
+                if matches!(
+                    node.expression().kind(),
+                    SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                ) =>
+            {
+                let Some(Type::Union { union_id }) = self.type_id(checked) else {
+                    return Ok(None);
+                };
+                union_id
+            }
+            _ => return Ok(None),
         };
         let arms = self.unions[union_id].arms.clone();
         if arms.len() < 2 || !arms.iter().all(|arm| matches!(arm, Type::Classval { .. })) {
@@ -1874,6 +1888,7 @@ impl Lowerer<'_> {
             Expr::DynCheck { value, r#type, .. } if r#type == (Type::Union { union_id }) => {
                 (*value, true)
             }
+            value if value.ty() == Type::Dyn => (value, true),
             value => (value, false),
         };
         let mut helper_types = vec![callee.ty()];
@@ -2246,6 +2261,12 @@ impl Lowerer<'_> {
         if let Some(ty) = self.field_type(class_name, field) {
             return Ok(Some(ty));
         }
+        // The runtime owns the entire builtin Error header. A field found on
+        // a subclass cannot be promoted into that header. Optional access
+        // through Error must look it up on the actual receiver instead.
+        if ir::builtin_error_class(class_name) {
+            return Ok(None);
+        }
         let Some(index) = self
             .classes
             .definitions
@@ -2402,6 +2423,9 @@ impl Lowerer<'_> {
         field: &str,
         site: Node,
     ) -> Result<Type, String> {
+        if ir::builtin_error_class(class_name) {
+            return Err(self.refuse(site, "builtin Error properties require dynamic access"));
+        }
         let index = self
             .classes
             .definitions
@@ -2734,6 +2758,44 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let checker_ty = ty.expect("class receiver probe checked above");
+        // A namespace export such as mod.Client.prototype.send holds the
+        // class constructor. Its prototype is not a constructed Client.
+        // Read the live export once, then borrow the declared method through
+        // the same receiver-aware slot used by instance property reads.
+        let prototype = node.expression();
+        if prototype.kind() == SyntaxKind::PropertyAccessExpression
+            && prototype.name().text() == "prototype"
+            && prototype.expression().kind() == SyntaxKind::PropertyAccessExpression
+            && prototype.question_dot_token().is_nil()
+            && node.question_dot_token().is_nil()
+            && let Type::Object { class_name } = &checker_ty
+            && let Some(index) = self.classes.definition_index_for_name(class_name)
+            && parameter_abi::is_javascript(self.classes.definitions[index].node)
+            && let Some((owner, method)) = self.classes.method(index, node.name().text())
+        {
+            let constructor = prototype.expression();
+            let value = self.expression(constructor)?;
+            let class = self.coerce(
+                value,
+                Type::Classval { class_name: class_name.clone() },
+                constructor,
+            )?;
+            self.layout_class(index)?;
+            self.request_dynamic_method(owner, node.name().text(), method)?;
+            return Ok(Some(Expr::LibCall {
+                r#fn: "class.prototypeGet".into(),
+                args: vec![
+                    class,
+                    Expr::StrLit {
+                        value: node.name().text().into(),
+                        r#type: Type::String,
+                        loc: self.loc(node),
+                    },
+                ],
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            }));
+        }
         let mut obj = if node.expression().kind() == SyntaxKind::SuperKeyword {
             self.this_expression(node.expression())?
         } else {
@@ -3129,7 +3191,16 @@ impl Lowerer<'_> {
                 "super data-property reads require prototype descriptors",
             ));
         }
-        if parameter_abi::is_javascript(self.classes.definitions[index].node)
+        // A typed method used as a condition also reads the live prototype.
+        // Use the descriptor path so overrides and receiver effects survive.
+        let parent = node.parent();
+        let method_guard = match parent.kind() {
+            SyntaxKind::ConditionalExpression => parent.condition() == node,
+            SyntaxKind::IfStatement | SyntaxKind::WhileStatement => parent.expression() == node,
+            SyntaxKind::PrefixUnaryExpression => parent.operator() == SyntaxKind::ExclamationToken,
+            _ => false,
+        };
+        if (parameter_abi::is_javascript(self.classes.definitions[index].node) || method_guard)
             && self.classes.method(lookup, &field).is_some()
         {
             self.layout_class(index)?;
@@ -3189,11 +3260,8 @@ impl Lowerer<'_> {
                 },
             );
             let read = if field == "stack" {
-                // The native compiler does not capture source stacks: a stack
-                // that was never assigned refuses instead of reading as
-                // undefined. With a custom `Error.prepareStackTrace` (pino's
-                // getCallers), V8's structured-stack hook is called with the
-                // frames a native binary has: none.
+                // Explicitly assigned values take precedence. A user-defined
+                // prepareStackTrace keeps the existing structured hook.
                 let read = self.update_temp(read, &mut stmts, node);
                 let error_class = self
                     .classes
@@ -3216,17 +3284,9 @@ impl Lowerer<'_> {
                 } else {
                     None
                 };
-                let refusal = Expr::LibCall {
-                    r#fn: "dyn.unportedConstruct".into(),
-                    args: vec![Expr::DynFrom {
-                        value: Box::new(Expr::StrLit {
-                            value: "Error stack capture".into(),
-                            r#type: Type::String,
-                            loc: loc.clone(),
-                        }),
-                        r#type: Type::Dyn,
-                        loc: loc.clone(),
-                    }],
+                let captured = Expr::LibCall {
+                    r#fn: "error.stack".into(),
+                    args: vec![value.clone()],
                     r#type: Type::Dyn,
                     loc: loc.clone(),
                 };
@@ -3257,12 +3317,12 @@ impl Lowerer<'_> {
                             r#type: Type::Dyn,
                             loc: loc.clone(),
                         }),
-                        else_: Box::new(refusal),
+                        else_: Box::new(captured),
                         r#type: Type::Dyn,
                         loc: loc.clone(),
                     }
                 } else {
-                    refusal
+                    captured
                 };
                 Expr::Sequence {
                     stmts,
@@ -3469,6 +3529,14 @@ impl Lowerer<'_> {
                 // Retain the owning tagged slot in a local. A later direct
                 // call narrows/checks the callable arm without erasing either
                 // the function identity or its possible undefined value.
+                return Ok(Some(value));
+            }
+            if parent.kind() == SyntaxKind::PropertyAssignment
+                && parent.initializer() == node
+                && parent.parent().kind() == SyntaxKind::ObjectLiteralExpression
+            {
+                // Copy the current slot into the new object, including its
+                // undefined tag. The destination field checks the callable ABI.
                 return Ok(Some(value));
             }
             if matches!(
@@ -4097,15 +4165,9 @@ impl Lowerer<'_> {
         self.layout_class(index)?;
         let class_name = self.classes.definitions[index].name.clone();
         let direct = matches!(value.ty(), Type::Object { class_name: left } if self.classes.hierarchy(&left) && self.classes.hierarchy(&class_name));
-        let value = if weak_sets::instance(&value.ty()) {
-            // Brand observation does not expose the collection's descriptors.
-            // Keep the shared dyn.classInstanceof contract for nominal roots.
-            Expr::DynFrom {
-                value: Box::new(value),
-                r#type: Type::Dyn,
-                loc: self.loc(node.left()),
-            }
-        } else if value.ty() == Type::Caught || direct {
+        // WeakSet already has an instance handle. Testing its brand must not
+        // invoke the unsupported adapter for erasing its private properties.
+        let value = if value.ty() == Type::Caught || direct || weak_sets::instance(&value.ty()) {
             value
         } else {
             self.coerce(value, Type::Dyn, node.left())?

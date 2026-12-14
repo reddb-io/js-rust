@@ -302,7 +302,13 @@ impl Lowerer<'_> {
             // copied record or lose its brand when it enters a union.
             return Some(Type::Dyn);
         }
-        if self.standard_search_params_type(id) {
+        if self.standard_search_params_type(id) || self.net_block_list_type(id) {
+            return Some(Type::Dyn);
+        }
+        if self.standard_async_iterator_type(id) {
+            // This protocol can be implemented by a generator or a user
+            // object. Preserve the receiver and its live cursor through
+            // next/return/throw instead of projecting a record of methods.
             return Some(Type::Dyn);
         }
         if self.global_object_type(id) {
@@ -346,6 +352,27 @@ impl Lowerer<'_> {
             .intersects(TypeFlags::INTERSECTION)
         {
             let parts = self.checker.ty(id).types().to_vec();
+            // Error & { attempts?: number } adds properties to the same
+            // throwable instance. A structural record projection would lose
+            // its brand and reject fields that have not been assigned yet.
+            if parts.iter().any(|part| {
+                self.primitive_symbol(self.checker.ty(*part).symbol().0, "Error", None)
+            }) && parts.iter().all(|part| {
+                self.checker.ty(*part).flags.intersects(TypeFlags::OBJECT)
+                    && self
+                        .checker
+                        .get_signatures_of_type(*part, source_frontend::prelude::SignatureKind::CALL)
+                        .is_empty()
+                    && self
+                        .checker
+                        .get_signatures_of_type(
+                            *part,
+                            source_frontend::prelude::SignatureKind::CONSTRUCT,
+                        )
+                        .is_empty()
+            }) {
+                return Some(Type::Dyn);
+            }
             if parts.iter().any(|part| {
                 self.checker
                     .ty(*part)
@@ -643,6 +670,11 @@ impl Lowerer<'_> {
         if let Some(ty) = self.inferred_map_new_type(node) {
             return Ok(ty);
         }
+        if matches!(node.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression)
+            && self.regex_groups_source(node.expression())
+        {
+            return Ok(Type::Dyn);
+        }
         if node.kind() == SyntaxKind::Identifier && self.optional_probe_local(node) {
             return Ok(Type::Dyn);
         }
@@ -662,16 +694,21 @@ impl Lowerer<'_> {
         }
         if node.kind() == SyntaxKind::PropertyAccessExpression
             && node.name().text() == "prototype"
-            && node.expression().kind() == SyntaxKind::Identifier
-            && node.expression().text() == "Uint8Array"
             && {
-                let symbol = self.symbol(node.expression());
-                self.primitive_symbol(symbol, "Uint8Array", None)
+                let ctor = self.checker.get_type_at_location(node.expression());
+                (self.standard_constructor_value_type(ctor)
+                    && self.checker.sym(self.checker.ty(ctor).symbol()).name.as_ref()
+                        == "Uint8ArrayConstructor")
+                    || (node.expression().kind() == SyntaxKind::Identifier
+                        && node.expression().text() == "Uint8Array"
+                        && {
+                            let symbol = self.symbol(node.expression());
+                            self.primitive_symbol(symbol, "Uint8Array", None)
+                        })
             }
         {
-            // `Uint8Array.prototype` is an ordinary object (its prototype is
-            // %TypedArray%.prototype), not a Uint8Array instance as the lib
-            // declaration types it.
+            // A Uint8Array constructor's prototype is an ordinary object
+            // even when the constructor is read through a property or alias.
             return Ok(Type::Dyn);
         }
         if parameter_abi::is_javascript(node) && !node.is_nil() {
@@ -739,8 +776,22 @@ impl Lowerer<'_> {
         if let Some(ty) = self.enum_type(node) {
             return Ok(ty);
         }
-        if let Some(ty) = self.projections.get(&declarations::Key::of(node)) {
-            return Ok(ty.clone());
+        if let Some(ty) = self.projections.get(&declarations::Key::of(node)).cloned() {
+            if node.kind() == SyntaxKind::Identifier
+                && node.parent().kind() == SyntaxKind::VariableDeclaration
+                && node.parent().name() == node
+                && matches!(&ty, Type::Record { .. } | Type::Map { .. } | Type::Array { .. })
+            {
+                let id = self.checker.get_type_at_location(node);
+                if !self.declaration_projection(id)
+                    && let Some(actual) = self.type_id(id)
+                    && actual != ty
+                    && self.same_projected_layout(&ty, &actual)
+                {
+                    return Ok(actual);
+                }
+            }
+            return Ok(ty);
         }
         let id = self.checker.get_type_at_location(node);
         let checked = self.checker.ty(id);
@@ -1090,6 +1141,9 @@ impl Lowerer<'_> {
         if node.parent().kind() == SyntaxKind::VariableDeclaration {
             let initializer = node.parent().initializer();
             let source = primitives::primitive_source(initializer);
+            if node.parent().type_().is_nil() && self.split_with_missing_captures(source) {
+                return Ok(self.regex_capture_array());
+            }
             // `records.reduce((acc, r) => [...acc, ...], [])` (grpc-js's DNS
             // resolver): TypeScript's JavaScript inference selects the
             // `reduce(cb, initial: T): T` overload for an empty literal seed,
@@ -1640,7 +1694,7 @@ impl Lowerer<'_> {
                 {
                     // An expando property can disappear or change through an
                     // alias. Inferred locals keep its owning snapshot tag.
-                    self.function_member_key(initial)?;
+                    self.function_member_key(initial, true)?;
                     self.var_types.entry(symbol).or_insert(Type::Dyn);
                     if declaration.parent().parent().parent().kind() == SyntaxKind::SourceFile {
                         self.module_vars.entry(symbol).or_insert(Type::Dyn);

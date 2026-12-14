@@ -468,7 +468,9 @@ export function grow(a: number): void {
   expect(result.ok).toBe(false);
   if (result.ok) return;
   expect(result.diagnostics.map((d) => d.code).sort()).toEqual(["JSR4021", "JSR4022", "JSR4023"]);
-  const rendered = renderDiagnostics(result.diagnostics, result.sourceTexts, { color: false }).replaceAll(outDir + "/", "");
+  // TypeScript uses forward slashes for source names even on Windows.
+  const rendered = renderDiagnostics(result.diagnostics, result.sourceTexts, { color: false })
+    .replaceAll(entry.replaceAll("\\", "/"), "lib.ts");
   await expect(rendered).toMatchFileSnapshot("__snapshots__/library-int-refusals.txt");
 });
 

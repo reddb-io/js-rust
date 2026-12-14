@@ -1,4 +1,48 @@
 #[test]
+fn buffered_request_move_locks_the_original_without_disturbing_the_clone() {
+    let headers = fetch_response_new_empty();
+    http_request_header_set(&headers, &string("X-Name"), &string("original"));
+    let body = bytes_from_vec(b"payload".to_vec());
+    let original = fetch_request_new(
+        &string("https://example.test/"),
+        &string("POST"),
+        &headers,
+        Some(&body),
+    );
+    let stream = fetch_response_body_stream(&original).unwrap();
+    let cloned = fetch_clone_buffered(&original);
+    http_request_header_set(&original, &string("x-name"), &string("edited"));
+    assert_eq!(http_request_header(&cloned, &string("x-name")), Some(string("original")));
+    assert_eq!(http_request_url(&cloned), string("https://example.test/"));
+    assert_eq!(http_request_method(&cloned), string("POST"));
+    let moved = fetch_take_buffered_body(&original).unwrap();
+    assert_eq!(bytes_u8_values(&moved), b"payload");
+    assert!(web_stream_locked(&stream));
+    assert!(web_stream_disturbed(&stream));
+    assert!(http_request_fetch_body_used(&original));
+    assert!(!http_request_fetch_body_used(&cloned));
+    let copy = fetch_response_text(&cloned);
+    run_event_loop();
+    assert!(matches!(promise_poll(&copy), Some(Ok(text)) if text == "payload"));
+    drop((headers, body, original, stream, cloned, moved, copy));
+    finish();
+    assert_eq!(live_heap_objects(), 0);
+}
+
+#[test]
+fn null_and_zero_length_fetch_bodies_have_distinct_transfer_semantics() {
+    let none = fetch_response_new_empty();
+    let empty = fetch_response_new_text(&empty_string());
+    assert!(fetch_take_buffered_body(&none).is_none());
+    assert!(!http_request_fetch_body_used(&none));
+    assert!(bytes_u8_values(&fetch_take_buffered_body(&empty).unwrap()).is_empty());
+    assert!(http_request_fetch_body_used(&empty));
+    drop((none, empty));
+    finish();
+    assert_eq!(live_heap_objects(), 0);
+}
+
+#[test]
 fn fetch_reader_abandoned_cycle_is_collectable() {
     let request = fetch_response_new_text(&string("unread"));
     let reader = fetch_body_get_reader(&request);

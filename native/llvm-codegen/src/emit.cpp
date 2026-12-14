@@ -22,7 +22,7 @@
 
 using namespace llvm;
 
-namespace js-rust {
+namespace js_rust {
 
 std::optional<EmitOptions> parseEmitOptions(int Argc, char **Argv) {
   EmitOptions Options;
@@ -188,4 +188,4 @@ int emit(const EmitOptions &Options) {
   return 0;
 }
 
-} // namespace js-rust
+} // namespace js_rust

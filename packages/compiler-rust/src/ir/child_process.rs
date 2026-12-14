@@ -37,14 +37,18 @@ pub fn signature(name: &str, args: &[Type], result: &Type, module: &Module) -> O
                 Type::F64,
             ] && *result == Type::Dyn
         }
-        "cp.execFileSyncUtf8" => {
+        "cp.execFileSyncUtf8" | "cp.execFileSyncBuffer" => {
             args == [
                 Type::String,
                 Type::Array {
                     elem: Box::new(Type::String),
                 },
                 Type::Dyn,
-            ] && *result == Type::String
+            ] && *result == if name == "cp.execFileSyncBuffer" {
+                Type::bytes()
+            } else {
+                Type::String
+            }
         }
         "cp.execFileNative" | "cp.execNative" => args == [dyn_array] && *result == Type::Child,
         "cp.execFilePromise" | "cp.execPromise" => {
@@ -57,7 +61,9 @@ pub fn signature(name: &str, args: &[Type], result: &Type, module: &Module) -> O
         "child.killed" => args == [Type::Child] && *result == Type::Bool,
         "child.unref" => args == [Type::Child] && *result == Type::Void,
         "child.kill" => args == [Type::Child, Type::String] && *result == Type::Bool,
-        "child.stdout" | "child.stderr" => args == [Type::Child] && *result == Type::Dyn,
+        "child.stdin" | "child.stdout" | "child.stderr" => {
+            args == [Type::Child] && *result == Type::Dyn
+        }
         "child.pid" | "child.exitCode" => {
             args == [Type::Child]
                 && ((*result == Type::F64 && name == "child.pid")

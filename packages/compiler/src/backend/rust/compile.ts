@@ -273,6 +273,10 @@ async function prepareRustBuild(
     "building the Rust runtime",
     sanitizer,
     {
+      // rustcBaseArgs links the generated program against targetDir/.../deps.
+      // An ambient build.build-dir can otherwise separate those dependencies
+      // from the public rlib even when Cargo receives --target-dir.
+      CARGO_BUILD_BUILD_DIR: targetDir,
       ...(preserveLibraryObjects ? { CARGO_PROFILE_RELEASE_LTO: "false", CARGO_PROFILE_RELEASE_STRIP: "none" } : {}),
       ...(sanitizer === undefined ? {} : {
         // Environment overrides Cargo config files as well as rustup's proxy

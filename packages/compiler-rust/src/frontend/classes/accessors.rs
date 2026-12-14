@@ -325,7 +325,7 @@ impl Lowerer<'_> {
         {
             let ty =
                 ty.ok_or_else(|| self.refuse(node, "public accessor has no native property type"))?;
-            self.declarations.insert(
+            std::sync::Arc::make_mut(&mut self.declarations).insert(
                 declarations::Key::of(node),
                 declarations::Hint {
                     rest: false,
@@ -371,7 +371,7 @@ impl Lowerer<'_> {
         Ok(signature)
     }
 
-    pub(super) fn accessor_call(
+    pub(in crate::frontend) fn accessor_call(
         &mut self,
         site: Node,
         object: Expr,

@@ -232,6 +232,7 @@ impl Lowerer<'_> {
         let mut args = vec![owner.clone(), event];
         for argument in arguments.iter().skip(1) {
             let value = self.expression(*argument)?;
+            self.materialize_erased_symbol_methods(&value.ty())?;
             args.push(self.coerce(value, Type::Dyn, *argument)?);
         }
         Ok(Some(Expr::LibCall {
@@ -326,6 +327,7 @@ impl Lowerer<'_> {
             token: None,
             captures: Vec::new(),
         });
+        let loc = self.loc(site);
         self.classes.layouts.push(Some(ir::Class {
             name: CLASS.into(),
             js_name: "EventEmitter".into(),
@@ -337,7 +339,7 @@ impl Lowerer<'_> {
             method_names: vec![],
             symbol_methods: vec![],
             symbol_brand: None,
-            loc: self.loc(site),
+            loc,
         }));
         index
     }

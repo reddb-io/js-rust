@@ -433,6 +433,7 @@ impl Lowerer<'_> {
                 // casts it through `any` to satisfy an older lib declaration.
                 let mut input = primitives::primitive_source(arguments[0]);
                 let mut input_type = self.checker.get_type_at_location(input);
+                let mut fetch_headers = false;
                 // `params.entries()` / `headers.entries()` yields exactly the
                 // pairs the host object iterates, so read the owner directly.
                 if input.kind() == SyntaxKind::CallExpression
@@ -442,8 +443,10 @@ impl Lowerer<'_> {
                 {
                     let owner = primitives::primitive_source(input.expression().expression());
                     let owner_type = self.checker.get_type_at_location(owner);
+                    fetch_headers = self.fetch_headers_owner(owner);
                     if self.standard_search_params_type(owner_type)
                         || self.standard_headers_type(owner_type)
+                        || fetch_headers
                     {
                         input = owner;
                         input_type = owner_type;
@@ -481,11 +484,15 @@ impl Lowerer<'_> {
                     Type::Dyn if self.standard_search_params_type(input_type) => {
                         "dyn.fromSearchParams"
                     }
-                    Type::Dyn if self.standard_headers_type(input_type) => "dyn.fromHeaders",
+                    Type::Dyn if fetch_headers || self.standard_headers_type(input_type) => {
+                        "dyn.fromHeaders"
+                    }
+                    Type::Map { .. } => "dyn.fromEntries",
+                    Type::Dyn if self.map_type(input_type).is_some() => "dyn.fromEntries",
                     _ => {
                         return Err(self.refuse(
                             arguments[0],
-                            "Object.fromEntries currently requires a native entry array or string-keyed Map",
+                            "Object.fromEntries currently requires a native entry array or Map",
                         ));
                     }
                 };
@@ -822,6 +829,66 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
+        if let Some((target, sources)) = arguments.split_first()
+            && target.kind() == SyntaxKind::ObjectLiteralExpression
+            && target.properties().is_empty()
+            && sources
+                .iter()
+                .any(|arg| arg.kind() == SyntaxKind::SpreadElement)
+        {
+            // Evaluate and expand every argument before copying any key.
+            // Getters may observe effects of later argument expressions.
+            let sources = self.array_spread_elements(
+                node,
+                sources.to_vec(),
+                Type::Array {
+                    elem: Box::new(Type::Dyn),
+                },
+            )?;
+            let loc = self.loc(node);
+            let mut helper = helpers::Helper::new(
+                "object_assign_sources",
+                vec![Type::Dyn, sources.ty()],
+                Type::Dyn,
+                loc.clone(),
+            );
+            let result = helper.param(0);
+            let list = helper.param(1);
+            let index = helper.local("index", Type::F64, true);
+            helper.declare(&index, helper.number(0.0));
+            helper.function.body.push(Stmt::While {
+                cond: helper.less(&index, helper.length(&list)),
+                body: vec![
+                    Stmt::Expression {
+                        expr: Expr::LibCall {
+                            r#fn: "dyn.objectAssignCopy".into(),
+                            args: vec![helper.read(&result), helper.get(&list, &index, Type::Dyn)],
+                            r#type: Type::Void,
+                            loc: loc.clone(),
+                        },
+                        loc: loc.clone(),
+                    },
+                    helper.advance(&index),
+                ],
+                loc: loc.clone(),
+            });
+            let callee = self.install_helper(helper.finish(&result));
+            let target = Expr::DynObjLit {
+                fields: vec![],
+                r#type: Type::Dyn,
+                loc: self.loc(*target),
+            };
+            let call = Expr::Call {
+                callee,
+                args: vec![target, sources],
+                r#type: Type::Dyn,
+                loc,
+            };
+            return match expected {
+                Some(ty) => self.coerce(call, ty, node).map(Some),
+                None => Ok(Some(call)),
+            };
+        }
         // Object.assign(target) performs ToObject and returns that target. A
         // fresh ordinary literal is already an object, so lowering it through
         // its contextual owning layout preserves identity without any copy or

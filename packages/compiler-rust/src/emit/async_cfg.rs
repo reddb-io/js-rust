@@ -537,6 +537,13 @@ impl<'a> Builder<'a> {
                     initialized.push(self.local(local_id)?);
                     prefix.push(stmt);
                 }
+                // The entry installs module globals (including namespace
+                // objects) before awaiting. They live in global slots and
+                // must not become locals in the continuation frame.
+                Stmt::Assign {
+                    initializes_global: true,
+                    ..
+                } if self.function.name == "__main" => prefix.push(stmt),
                 Stmt::Assign {
                     initializes_global: false,
                     ..
@@ -632,10 +639,17 @@ impl<'a> Builder<'a> {
                     });
                 }
                 Stmt::Switch { disc, cases, .. }
-                    if cases.iter().any(|case| case.test.is_none())
-                        && cases
-                            .iter()
-                            .any(|case| case.body.iter().any(generators::statement_has_await)) =>
+                    if cases.iter().any(|case| {
+                        // Even without await, a case can exit the async
+                        // function. A raw Rust return here would return from
+                        // the unit-valued resume closure instead of settling
+                        // its promise. A trailing local break stays inline.
+                        let body = match case.body.split_last() {
+                            Some((Stmt::Break { target_depth: 0, .. }, rest)) => rest,
+                            _ => case.body.as_slice(),
+                        };
+                        !falls_through(body) || body.iter().any(Stmt::contains_await)
+                    }) =>
                 {
                     // A switch is both a branch and a break target. Build the
                     // cases backwards so normal completion of one case enters
@@ -643,8 +657,13 @@ impl<'a> Builder<'a> {
                     // explicit break enters the single post-switch segment.
                     let after = self.build(input, initialized.clone(), branch_depth, handler)?;
                     self.break_targets.push(after.clone());
+                    let mut branches = Vec::with_capacity(cases.len() + 1);
+                    // Without a default, a selector miss runs the tail just
+                    // like a break. Keep it out of the fallthrough chain.
+                    if cases.iter().all(|case| case.test.is_some()) {
+                        branches.push((None, after.clone()));
+                    }
                     let mut next_case = after;
-                    let mut branches = Vec::with_capacity(cases.len());
                     for case in cases.iter().rev() {
                         self.fallthrough.push(Some(Box::new(next_case.clone())));
                         let branch = self.build(
@@ -683,6 +702,17 @@ impl<'a> Builder<'a> {
                 Stmt::If {
                     cond, then, else_, ..
                 } => {
+                    // A synchronous branch with no control transfer can run
+                    // as a Rust statement in this segment. Cloning its boxed
+                    // continuation into both arms otherwise doubles the rest
+                    // of the plan for each consecutive conditional.
+                    if falls_through(then)
+                        && else_.as_deref().is_none_or(falls_through)
+                        && !stmt.contains_await()
+                    {
+                        prefix.push(stmt);
+                        continue;
+                    }
                     // Plan the post-branch continuation once. Rebuilding it
                     // for both arms duplicates every later await stage and
                     // grows exponentially for nested conditions in large
@@ -803,6 +833,25 @@ fn discardable_sequence_result(expr: &Expr) -> bool {
     )
 }
 
+fn falls_through(body: &[Stmt]) -> bool {
+    body.iter().all(|stmt| match stmt {
+        Stmt::VarDecl { .. }
+        | Stmt::Expression { .. }
+        | Stmt::Assign { .. }
+        | Stmt::ArraySet { .. }
+        | Stmt::BytesSet { .. }
+        | Stmt::ArraySetLength { .. }
+        | Stmt::FieldSet { .. }
+        | Stmt::RecordSet { .. }
+        | Stmt::RecordKeySet { .. } => true,
+        Stmt::Block { body, .. } => falls_through(body),
+        Stmt::If { then, else_, .. } => {
+            falls_through(then) && else_.as_deref().is_none_or(falls_through)
+        }
+        _ => false,
+    })
+}
+
 fn synchronous_finally(body: &[Stmt]) -> bool {
     body.iter().all(|stmt| match stmt {
         Stmt::Expression { .. }
@@ -889,6 +938,12 @@ pub(super) fn plan(function: &Function) -> Option<Plan<'_>> {
     if !function.is_async || function.generator.is_some() {
         return None;
     }
+    let mut actual = 0;
+    function
+        .visit_expressions(&mut |expr| actual += usize::from(matches!(expr, Expr::Await { .. })));
+    if actual == 0 {
+        return None;
+    }
     let mut initialized = Vec::new();
     for id in function
         .params
@@ -922,9 +977,6 @@ pub(super) fn plan(function: &Function) -> Option<Plan<'_>> {
         fallthrough: Vec::new(),
     };
     let entry = builder.build(function.body.iter().collect(), initialized, 0, None)?;
-    let mut actual = 0;
-    function
-        .visit_expressions(&mut |expr| actual += usize::from(matches!(expr, Expr::Await { .. })));
     let returns_void = matches!(function.return_type, Type::Void | Type::Undefined);
     let recognized = builder.recognized.len();
     let handlers_complete = builder
@@ -939,7 +991,6 @@ pub(super) fn plan(function: &Function) -> Option<Plan<'_>> {
         })
     });
     (recognized == actual
-        && actual != 0
         && valid_completion(&entry, returns_void)
         && handlers_complete
         && loops_complete)
@@ -1227,11 +1278,26 @@ fn segment(
 
 pub(super) fn start(
     function_index: usize,
-    plan: &Plan<'_>,
+    plan: &mut Plan<'_>,
     function: &Function,
     module: &Emission<'_>,
     output: &mut String,
+    initializer_count: usize,
 ) {
+    // Run the outlined assignments inside the first promise segment.
+    // Compare IR node identity to avoid crossing handlers or branches.
+    if initializer_count > 0
+        && plan.entry.handler.is_none()
+        && plan.entry.prefix.len() >= initializer_count
+        && plan.entry.prefix[..initializer_count].iter()
+            .zip(&function.body)
+            .all(|(a,b)|std::ptr::eq(*a,b))
+    {
+        for chunk in 0..initializer_count.div_ceil(ENTRY_INITIALIZER_CHUNK) {
+            output.push_str(&format!("native_entry_initializers_{chunk}();\n"));
+        }
+        plan.entry.prefix.drain(..initializer_count);
+    }
     output.push_str(&format!("let driver = std::rc::Rc::new(std::cell::RefCell::new(NativeAsyncDriver{function_index} {{ running: false, queue: std::collections::VecDeque::new() }}));"));
     segment(function_index, &plan.entry, plan, function, module, output);
     output.push_str("}); result\n");

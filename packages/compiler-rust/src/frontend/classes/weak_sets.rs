@@ -61,6 +61,7 @@ impl Lowerer<'_> {
             token: None,
             captures: Vec::new(),
         });
+        let loc = self.loc(site);
         self.classes.layouts.push(Some(ir::Class {
             name: CLASS.into(),
             js_name: "WeakSet".into(),
@@ -75,7 +76,7 @@ impl Lowerer<'_> {
             symbol_methods: vec![],
             symbol_brand: None,
             method_names: vec!["add".into(), "has".into(), "delete".into()],
-            loc: self.loc(site),
+            loc,
         }));
         index
     }
@@ -108,6 +109,7 @@ impl Lowerer<'_> {
     }
     fn weak_set_key(&self, ty: &Type) -> bool {
         match ty {
+            Type::Func { .. } => true,
             Type::Dyn | Type::F64 | Type::Bool | Type::String | Type::Null | Type::Undefined => {
                 true
             }
@@ -256,7 +258,7 @@ impl Lowerer<'_> {
             },
         };
         if !self.weak_set_key(&key.ty()) {
-            return Err(self.refuse(node, "WeakSet keys require closed data records; other object and symbol keys are not ported"));
+            return Err(self.refuse(node, "WeakSet keys require closed data records or functions; other object and symbol keys are not ported"));
         }
         let mut values = vec![receiver, self.coerce(key, Type::Dyn, node)?];
         for arg in args.iter().skip(1) {
@@ -417,6 +419,19 @@ impl Lowerer<'_> {
                 )?
             } else {
                 self.expression(*arg)?
+            };
+            // A nullable array parameter can have erased storage. Recover only
+            // checked array/nullish layouts supported by the seed helper.
+            let value = if index == 0 && value.ty() == Type::Dyn {
+                let checked = self.checker.get_type_at_location(*arg);
+                match self.type_id(checked) {
+                    Some(ty @ Type::Union { .. }) if self.weak_set_seed_type(&ty) => {
+                        self.coerce(value, ty, *arg)?
+                    }
+                    _ => value,
+                }
+            } else {
+                value
             };
             let value = if index == 0 {
                 // Unit tags need a carrier ABI. Use the actual seed family,

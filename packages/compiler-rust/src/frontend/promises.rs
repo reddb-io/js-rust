@@ -136,7 +136,37 @@ impl Lowerer<'_> {
     }
 
     fn runtime_file_url_import(&mut self, node: Node) -> bool {
-        let node = receivers::reference_node(node);
+        let mut node = receivers::reference_node(node);
+        // A query or fragment may change module identity but cannot change
+        // the local file being looked up. Keep the full template at the call
+        // site so each substitution still runs once, in source order.
+        if node.kind() == SyntaxKind::TemplateExpression && node.head().text().is_empty() {
+            let Some(first) = node.template_spans().nodes().into_iter().next() else {
+                return false;
+            };
+            if !first.literal().text().starts_with(['?', '#']) {
+                return false;
+            }
+            node = receivers::reference_node(first.expression());
+        }
+        // A local alias of pathToFileURL(path).href carries the same URL.
+        // Inspect its origin, but evaluate the identifier at the import
+        // site so the path expression runs exactly once.
+        if node.kind() == SyntaxKind::Identifier {
+            let symbol = self.symbol(node);
+            if symbol == 0 {
+                return false;
+            }
+            let declaration = self.checker.sym(SymbolId(symbol)).value_declaration;
+            if declaration.is_nil()
+                || declaration.kind() != SyntaxKind::VariableDeclaration
+                || declaration.initializer().is_nil()
+                || !declaration.parent().flags().intersects(NodeFlags::CONST)
+            {
+                return false;
+            }
+            node = receivers::reference_node(declaration.initializer());
+        }
         if node.kind() != SyntaxKind::PropertyAccessExpression || node.name().text() != "href" {
             return false;
         }
@@ -231,6 +261,10 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let args = import_call.arguments().into_iter().collect::<Vec<_>>();
+        if modules::json_import_attributes(&args) {
+            // Use the ordinary await and property access on the JSON namespace.
+            return Ok(None);
+        }
         let [specifier] = args.as_slice() else {
             return Err(self.refuse(
                 import_call,
@@ -554,6 +588,24 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let args = node.arguments().into_iter().collect::<Vec<_>>();
+        if modules::json_import_attributes(&args)
+            && let Some(index) = self.commonjs_dynamic_import_index(node)
+        {
+            // The module initializer owns the JSON value. Read its default
+            // export only after it has run, sharing it with require and ESM.
+            let exports = self.commonjs_exports_value(index, node);
+            let capsule = Expr::Intrinsic {
+                name: "module.cjsNamespace".into(),
+                args: vec![exports],
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            };
+            let ty = expected.cloned().unwrap_or(Type::Dyn);
+            let capsule = self.coerce(capsule, ty.clone(), node)?;
+            return Ok(Some(
+                self.dynamic_import_promise(node, args[0], capsule, ty),
+            ));
+        }
         let [specifier] = args.as_slice() else {
             return Err(self.refuse(node, "dynamic import requires one literal module specifier"));
         };
@@ -588,16 +640,44 @@ impl Lowerer<'_> {
         }
         if self.runtime_file_url_import(*specifier) {
             let inner = expected.cloned().unwrap_or(Type::Dyn);
-            return Ok(Some(Expr::Intrinsic {
-                name: "module.import.missing".into(),
-                args: vec![Expr::StrLit {
-                    value: "<runtime file URL>".into(),
-                    r#type: Type::String,
+            let promise = Type::Promise {
+                inner: Box::new(inner),
+            };
+            let url = self.expected_expression(*specifier, Type::String)?;
+            let slot = self.construction_local(Type::String, false);
+            let path = Expr::LibCall {
+                r#fn: "url.fileURLToPathStr".into(),
+                args: vec![self.construction_read(&slot, node)],
+                r#type: Type::String,
+                loc: self.loc(node),
+            };
+            // Native binaries cannot evaluate arbitrary external JS. Only
+            // report a missing module for a path that really is absent.
+            let reject = |name: &str| Expr::Intrinsic {
+                name: name.into(),
+                args: vec![self.construction_read(&slot, node)],
+                r#type: promise.clone(),
+                loc: self.loc(node),
+            };
+            return Ok(Some(Expr::Sequence {
+                stmts: vec![Stmt::VarDecl {
+                    local_id: slot.id.clone(),
+                    init: url,
                     loc: self.loc(*specifier),
                 }],
-                r#type: Type::Promise {
-                    inner: Box::new(inner),
-                },
+                result: Box::new(Expr::Ternary {
+                    cond: Box::new(Expr::LibCall {
+                        r#fn: "fs.existsSync".into(),
+                        args: vec![path],
+                        r#type: Type::Bool,
+                        loc: self.loc(node),
+                    }),
+                    then: Box::new(reject("module.import.unported")),
+                    else_: Box::new(reject("module.import.missing")),
+                    r#type: promise.clone(),
+                    loc: self.loc(node),
+                }),
+                r#type: promise,
                 loc: self.loc(node),
             }));
         }
@@ -1072,12 +1152,17 @@ impl Lowerer<'_> {
             {
                 symbol = self.checker.get_aliased_symbol(symbol);
             }
+            // Node declares Buffer as a var. Destructuring the builtin module
+            // snapshots the runtime constructor, including for a renamed
+            // binding. Other mutable exports still require live bindings.
+            let buffer = native_module == Some("buffer") && export == "Buffer";
             let native = native_module.filter(|module| builtins::source(module, &export).is_some());
             if let Some(module) = native {
                 self.bind_native_function(element.name(), module, &export);
             }
             let declaration = self.checker.sym(symbol).value_declaration;
-            if !declaration.is_nil()
+            if !buffer
+                && !declaration.is_nil()
                 && declaration.kind() == SyntaxKind::VariableDeclaration
                 && !declaration.parent().flags().contains(NodeFlags::CONST)
             {
@@ -1109,6 +1194,13 @@ impl Lowerer<'_> {
                 };
                 let expected = self.ty(element.name())?;
                 self.coerce(value, expected, element)?
+            } else if buffer {
+                Expr::Intrinsic {
+                    name: "global.bufferConstructor".into(),
+                    args: vec![],
+                    r#type: Type::Dyn,
+                    loc: self.loc(element),
+                }
             } else if native.is_some() {
                 // Native imports are statically dispatched at their direct call
                 // sites. The inert namespace capsule still crosses the Promise
@@ -1527,15 +1619,23 @@ impl Lowerer<'_> {
         }
         let body = statement.parent();
         let statements = body.statements().into_iter().collect::<Vec<_>>();
-        let straight_line = body.kind() == SyntaxKind::Block
-            && matches!(
+        // Switch clauses run in the same async continuation as an if
+        // branch. A terminal return cannot fall through to the next case.
+        let straight_line_body = match body.kind() {
+            SyntaxKind::CaseClause | SyntaxKind::DefaultClause => true,
+            SyntaxKind::Block => matches!(
                 body.parent().kind(),
                 SyntaxKind::FunctionDeclaration
                     | SyntaxKind::FunctionExpression
                     | SyntaxKind::ArrowFunction
                     | SyntaxKind::MethodDeclaration
                     | SyntaxKind::IfStatement
-            )
+                    | SyntaxKind::CaseClause
+                    | SyntaxKind::DefaultClause
+            ),
+            _ => false,
+        };
+        let straight_line = straight_line_body
             && statements.last() == Some(&statement)
             && statements
                 .iter()
@@ -1560,17 +1660,59 @@ impl Lowerer<'_> {
         else {
             return Err(self.refuse(call, "await in a call requires a fixed native function"));
         };
-        if params.len() != 1 || *ret != *result || *result == Type::Void {
+        // A synchronous record can cross the async return boundary without
+        // another suspension. A promise or thenable would require adoption,
+        // and an erased result does not prove what the callee returned.
+        let plain_record = |ty: &Type| {
+            matches!(ty, Type::Record { shape_id }
+                if !self.records[*shape_id].tuple
+                    && self.records[*shape_id].index_value.is_none()
+                    && !self.callables.contains_key(shape_id)
+                    && !self.enum_shape(*shape_id)
+                    && !self.namespace_capsule(ty))
+        };
+        let compatible = *ret == *result
+            || (plain_record(&ret)
+                && (*result == Type::Dyn
+                    || (plain_record(result)
+                        && ir::record_views::view_pairs(&ret, result, &self.records, &self.unions)
+                            .is_some())));
+        if params.is_empty() || *result == Type::Void || !compatible {
             return Err(self.refuse(
                 call,
-                "await in a call requires one matching argument and a represented result",
+                &format!(
+                    "await in a call requires a matching argument and a represented result ({} parameters, callee returns {}, async result {})",
+                    params.len(),
+                    self.contextual_type_description(&ret),
+                    self.contextual_type_description(result),
+                ),
             ));
+        }
+        if *ret != *result {
+            self.refuse_thenable(&ret, call)?;
         }
         let await_node = primitives::primitive_source(args[0]);
         let awaited = self.terminal_await(await_node, &params[0])?;
         let target = self.construction_local(callee.ty(), false);
         let resumed = self.construction_local(params[0].clone(), false);
-        Ok(Some(vec![
+        // Match ordinary calls with omitted trailing arguments. Defaults
+        // execute in the callee after the first argument has settled.
+        let mut call_args = vec![self.construction_read(&resumed, await_node)];
+        for ty in &params[1..] {
+            if *ty != Type::Dyn && self.undefined_tag(ty).is_none() {
+                return Err(self.refuse(call, "omitted argument has no undefined representation"));
+            }
+            call_args.push(self.undefined_return(ty.clone(), call)?);
+        }
+        // The indirect call keeps the callee's exact ABI. Adapt its value
+        // only after the awaited argument has settled and the call has run.
+        let invoked = Expr::CallValue {
+            callee: Box::new(self.construction_read(&target, call.expression())),
+            args: call_args,
+            r#type: *ret,
+            loc: self.loc(call),
+        };
+        let continuation = vec![
             Stmt::VarDecl {
                 local_id: target.id.clone(),
                 init: callee,
@@ -1582,15 +1724,20 @@ impl Lowerer<'_> {
                 loc: self.loc(await_node),
             },
             Stmt::Return {
-                value: Some(Expr::CallValue {
-                    callee: Box::new(self.construction_read(&target, call.expression())),
-                    args: vec![self.construction_read(&resumed, await_node)],
-                    r#type: result.clone(),
-                    loc: self.loc(call),
-                }),
+                value: Some(self.coerce(invoked, result.clone(), call)?),
                 loc: self.loc(statement),
             },
-        ]))
+        ];
+        // A direct case return introduces temporary locals that belong
+        // only to its continuation, outside the shared switch scope.
+        if matches!(body.kind(), SyntaxKind::CaseClause | SyntaxKind::DefaultClause) {
+            Ok(Some(vec![Stmt::Block {
+                body: continuation,
+                loc: self.loc(statement),
+            }]))
+        } else {
+            Ok(Some(continuation))
+        }
     }
     /// Split one awaited operand from a terminal arithmetic/string return.
     /// The left operand is snapshotted before suspension when it precedes
@@ -2113,6 +2260,9 @@ impl Lowerer<'_> {
                 self.file
             )
         };
+        if self.namespace_values.non_thenable.contains(ty) {
+            return Ok(());
+        }
         if self.namespace_capsule(ty)
             || matches!(ty, Type::Union { union_id } if self.unions[*union_id].arms.iter().any(|arm| self.namespace_capsule(arm)))
         {
@@ -2760,6 +2910,16 @@ impl Lowerer<'_> {
         }
         let native_fetch = self.ambient_fetch_call(receiver);
         let recv = self.expression(receiver)?;
+        // A captured slot can still store Promise<T> | undefined after
+        // the checker narrowed the receiver. Keep the checked union tag
+        // projection before erasing the promise to its runtime handle.
+        let recv = if let (Type::Union { .. }, Some(checked @ Type::Promise { .. })) =
+            (recv.ty(), checked_receiver.as_ref())
+        {
+            self.coerce(recv, checked.clone(), receiver)?
+        } else {
+            recv
+        };
         let source_inner = if native_fetch {
             // Response is an identity-bearing host handle. A declaration
             // projection collected in the checked graph must never turn its
@@ -2782,10 +2942,13 @@ impl Lowerer<'_> {
                         );
                     }
                 },
-                _ => {
-                    return Err(
-                        self.refuse(receiver, "Promise receiver has no owning native contract")
-                    );
+                other => {
+                    return Err(self.refuse(
+                        receiver,
+                        &format!(
+                            "Promise receiver has no owning native contract: storage={other:?}, checked={checked_receiver:?}"
+                        ),
+                    ));
                 }
             }
         };

@@ -344,6 +344,26 @@ fn normalize_body(
                 if let Some(body) = finally_body {
                     normalize_body(body, locals, next_local);
                 }
+                // A catch can suspend and recover before the finalizer runs.
+                // Nest the catch inside a protected region so a throw from
+                // the catch cannot re-enter it, and return still runs finally.
+                if finally_body.is_some()
+                    && let Some(catch) = catch_body.as_ref()
+                    && (catch_local_id.is_none()
+                        || !matches!(catch.last(), Some(Stmt::Throw { .. }))
+                        || catch.iter().any(statement_has_yield)
+                        || catch.iter().any(statement_has_await))
+                    && try_body.iter().chain(catch).chain(finally_body.iter().flatten())
+                        .any(|s| statement_has_yield(s) || statement_has_await(s))
+                {
+                    *try_body = vec![Stmt::TryCatch {
+                        try_body: std::mem::take(try_body),
+                        catch_body: catch_body.take(),
+                        catch_local_id: catch_local_id.take(),
+                        finally_body: None,
+                        loc: loc.clone(),
+                    }];
+                }
                 let suspends =
                     try_body
                         .iter()
@@ -615,7 +635,6 @@ fn supported_statements(body: &[Stmt], is_async: bool) -> bool {
         Stmt::TryCatch {
             try_body,
             catch_body: Some(catch_body),
-            catch_local_id: Some(_),
             finally_body: None,
             ..
         } => supported_statements(try_body, is_async) && supported_statements(catch_body, is_async),
@@ -635,6 +654,7 @@ pub(super) fn unsupported_reason(function: &Function) -> String {
                 continue;
             }
             let here = format!("{path}[{index}]");
+            let operation = if statement_has_yield(stmt) { "yield" } else { "await" };
             match stmt {
                 Stmt::If {
                     cond, then, else_, ..
@@ -711,14 +731,14 @@ pub(super) fn unsupported_reason(function: &Function) -> String {
                         finally_body.is_some()
                     ));
                 }
-                Stmt::Return { .. } => return Some(format!("{here}: await in return value")),
-                Stmt::Assign { .. } => return Some(format!("{here}: await in assignment")),
-                Stmt::Throw { .. } => return Some(format!("{here}: await in throw value")),
+                Stmt::Return { .. } => return Some(format!("{here}: {operation} in return value")),
+                Stmt::Assign { .. } => return Some(format!("{here}: {operation} in assignment")),
+                Stmt::Throw { .. } => return Some(format!("{here}: {operation} in throw value")),
                 Stmt::VarDecl { .. } => {
-                    return Some(format!("{here}: nested await in declaration"));
+                    return Some(format!("{here}: nested {operation} in declaration"));
                 }
                 Stmt::Expression { .. } => {
-                    return Some(format!("{here}: nested await in expression"));
+                    return Some(format!("{here}: nested {operation} in expression"));
                 }
                 Stmt::RecordSet { .. } | Stmt::FieldSet { .. } => {
                     return Some(format!("{here}: await in property write"));
@@ -842,6 +862,29 @@ impl Completion {
         }
     }
 
+    // Only destinations that already exist on entry to a try leave this
+    // handler's scope. A nested loop or switch installs its own destinations
+    // later. Prepending preserves stack order when a jump exits several tries.
+    fn prepend_jump_cleanup(&mut self, cleanup: &str) {
+        match self {
+            Self::Loop {
+                finish,
+                on_break,
+                on_continue,
+            } => {
+                on_break.insert_str(0, cleanup);
+                on_continue.insert_str(0, cleanup);
+                finish.prepend_jump_cleanup(cleanup);
+            }
+            Self::Switch { finish, on_break } => {
+                on_break.insert_str(0, cleanup);
+                finish.prepend_jump_cleanup(cleanup);
+            }
+            Self::Protected { finish, .. } => finish.prepend_jump_cleanup(cleanup),
+            Self::ReturnNone | Self::Code(_) => {}
+        }
+    }
+
     fn with_finish(&self, finish: Completion) -> Completion {
         match self {
             Self::Protected { on_return, .. } => Self::Protected {
@@ -936,6 +979,13 @@ fn helper_parameters(active: &[String], function: &Function, module: &Emission<'
         active
             .iter()
             .map(|id| {
+                if id.starts_with("sc_generator_pending_return_") {
+                    let ty = rust_type(function.return_type.clone(), module);
+                    return format!(", {id}: Option<{ty}>");
+                }
+                if id.starts_with("sc_generator_pending_throw_") {
+                    return format!(", {id}: runtime::Caught");
+                }
                 if id.starts_with("sc_generator_for_capture_") {
                     return format!(", {id}: runtime::Gc<NativeCell<NativeValue>>");
                 }
@@ -1461,6 +1511,18 @@ fn yield_star_if_sequence(
     true
 }
 
+// The panic handler is a move closure, but the normal path still owns its
+// receiver and captured cells. Clone every implicit and explicit argument.
+fn handler_captures<'a>(function: &'a Function, active: &'a [String]) -> Vec<&'a str> {
+    function
+        .reads_receiver()
+        .then_some("native_this")
+        .into_iter()
+        .chain(function.captures.iter().flatten().map(|c| c.local_id.as_str()))
+        .chain(active.iter().map(String::as_str))
+        .collect()
+}
+
 fn protected_sequence(
     stmt: &Stmt,
     remaining: &[Stmt],
@@ -1512,36 +1574,46 @@ fn protected_sequence(
     );
     output.push_str("}\n");
 
+    // A nested helper is a Rust fn item, so it cannot close over the
+    // pending completion of the outer finally. Carry that value just like
+    // a generator local. Unique names distinguish nested finalizers.
     let return_type = rust_type(function.return_type.clone(), module);
+    let pending_return = format!("sc_generator_pending_return_{returning}");
+    let mut return_active = active.clone();
+    return_active.push(pending_return.clone());
     output.push_str(&format!(
-        "fn {returning}(sc_generator: {body_type}, sc_return: Option<{return_type}>{params}) -> {step} {{\n"
+        "fn {returning}(sc_generator: {body_type}, {pending_return}: Option<{return_type}>{params}) -> {step} {{\n"
     ));
     sequence(
         finally_body,
         function,
         module,
         output,
-        &mut active.clone(),
-        Completion::Code("runtime::GeneratorStep::Returned(sc_return)\n".into()),
+        &mut return_active,
+        Completion::Code(format!("runtime::GeneratorStep::Returned({pending_return})\n")),
         next_helper,
     );
     output.push_str("}\n");
 
+    let pending_throw = format!("sc_generator_pending_throw_{throwing}");
+    let mut throw_active = active.clone();
+    throw_active.push(pending_throw.clone());
     output.push_str(&format!(
-        "fn {throwing}(sc_generator: {body_type}, sc_reason: runtime::Caught{params}) -> {step} {{\n"
+        "fn {throwing}(sc_generator: {body_type}, {pending_throw}: runtime::Caught{params}) -> {step} {{\n"
     ));
     sequence(
         finally_body,
         function,
         module,
         output,
-        &mut active.clone(),
-        Completion::Code("runtime::rethrow_caught(sc_reason)\n".into()),
+        &mut throw_active,
+        Completion::Code(format!("runtime::rethrow_caught({pending_throw})\n")),
         next_helper,
     );
     output.push_str("}\n");
 
-    for (index, id) in active.iter().enumerate() {
+    let captures = handler_captures(function, active);
+    for (index, id) in captures.iter().enumerate() {
         output.push_str(&format!(
             "let sc_protected_capture_{index} = {id}.clone();\n"
         ));
@@ -1549,7 +1621,7 @@ fn protected_sequence(
     output.push_str(
         "runtime::generator_push_panic_handler(&sc_generator, move |sc_generator, sc_caught| {\n",
     );
-    for (index, id) in active.iter().enumerate() {
+    for (index, id) in captures.iter().enumerate() {
         output.push_str(&format!("let {id} = sc_protected_capture_{index};\n"));
     }
     output
@@ -1607,7 +1679,7 @@ fn catch_sequence(
     let Stmt::TryCatch {
         try_body,
         catch_body: Some(catch_body),
-        catch_local_id: Some(catch_local),
+        catch_local_id,
         finally_body: None,
         ..
     } = stmt
@@ -1641,37 +1713,42 @@ fn catch_sequence(
     output.push_str(&format!(
         "fn {caught}(sc_generator: {body_type}, sc_caught: runtime::Caught{params}) -> {step} {{\n"
     ));
-    let catch_boxed = function
-        .locals
-        .iter()
-        .any(|local| local.id == *catch_local && local.boxed);
-    output.push_str(&format!(
-        "let {catch_local} = {}native_caught(sc_caught){};\n",
-        if catch_boxed { "native_cell(" } else { "" },
-        if catch_boxed { ")" } else { "" }
-    ));
     let mut catch_active = active.clone();
-    catch_active.push(catch_local.clone());
-    let mut caught_body = catch_body.clone();
-    caught_body.extend_from_slice(remaining);
+    // A bindingless catch discards the exception without converting it
+    // into a JS value. Its local scope ends before the shared continuation.
+    if let Some(catch_local) = catch_local_id {
+        let catch_boxed = function
+            .locals
+            .iter()
+            .any(|local| local.id == *catch_local && local.boxed);
+        output.push_str(&format!(
+            "let {catch_local} = {}native_caught(sc_caught){};\n",
+            if catch_boxed { "native_cell(" } else { "" },
+            if catch_boxed { ")" } else { "" }
+        ));
+        catch_active.push(catch_local.clone());
+    }
     sequence(
-        &caught_body,
+        catch_body,
         function,
         module,
         output,
         &mut catch_active,
-        completion.clone(),
+        completion.with_finish(Completion::Code(format!(
+            "return {normal}(sc_generator{args});\n"
+        ))),
         next_helper,
     );
     output.push_str("}\n");
 
-    for (index, id) in active.iter().enumerate() {
+    let captures = handler_captures(function, active);
+    for (index, id) in captures.iter().enumerate() {
         output.push_str(&format!("let sc_catch_capture_{index} = {id}.clone();\n"));
     }
     output.push_str(
         "runtime::generator_push_panic_handler(&sc_generator, move |sc_generator, sc_caught| {\n",
     );
-    for (index, id) in active.iter().enumerate() {
+    for (index, id) in captures.iter().enumerate() {
         output.push_str(&format!("let {id} = sc_catch_capture_{index};\n"));
     }
     output.push_str(&format!(
@@ -1687,10 +1764,13 @@ fn catch_sequence(
             format!("runtime::generator_pop_panic_handler(&sc_generator);\n{parent}")
         },
     );
+    let pop = "runtime::generator_pop_panic_handler(&sc_generator);\n";
+    let mut finish = completion.with_finish(Completion::Code(format!(
+        "{pop}return {normal}(sc_generator{args});\n"
+    )));
+    finish.prepend_jump_cleanup(pop);
     let protected = Completion::Protected {
-        finish: Box::new(Completion::Code(format!(
-            "runtime::generator_pop_panic_handler(&sc_generator);\nreturn {normal}(sc_generator{args});\n"
-        ))),
+        finish: Box::new(finish),
         on_return,
     };
     sequence(
@@ -1776,8 +1856,9 @@ fn sequence(
             output.push_str(
                 "runtime::generator_suspend(&sc_generator, move |sc_generator, sc_command| {\nmatch sc_command {\nruntime::GeneratorCommand::Next(sc_input) => {\n",
             );
+            let input = yield_star_resume_input(function, &local.r#type);
             output.push_str(&format!(
-                "let {local_id}: runtime::Gc<NativeCell<{}>> = native_cell(sc_input);\n",
+                "let {local_id}: runtime::Gc<NativeCell<{}>> = native_cell({input});\n",
                 rust_type(local.r#type.clone(), module)
             ));
             active.push(local_id.clone());
@@ -1791,7 +1872,12 @@ fn sequence(
                 next_helper,
             );
             command_match_close(output, &completion);
-            output.push_str("});\nruntime::GeneratorStep::Yielded(sc_yielded)\n");
+            output.push_str("});\n");
+            if function.is_async {
+                output.push_str("runtime::GeneratorStep::Yielded(runtime::AsyncGeneratorYield::Value(sc_yielded))\n");
+            } else {
+                output.push_str("runtime::GeneratorStep::Yielded(sc_yielded)\n");
+            }
         }
         Stmt::VarDecl {
             local_id,
@@ -1970,6 +2056,34 @@ fn sequence(
         Stmt::If {
             cond, then, else_, ..
         } => {
+            // Repeating the suffix in both arms makes a series of independent
+            // guards grow exponentially. Emit the join once, passing only
+            // cells in scope on entry. Abrupt exits still bypass the join.
+            let (remaining, completion) = if !remaining.is_empty() {
+                let after = format!("sc_generator_after_if_{}", *next_helper);
+                *next_helper += 1;
+                let params = helper_parameters(active, function, module);
+                let args = helper_arguments(active, function);
+                let body_type = body_generator_type(function, module);
+                let step = step_type(function, module);
+                output.push_str(&format!(
+                    "fn {after}(sc_generator: {body_type}{params}) -> {step} {{\n"
+                ));
+                sequence(
+                    remaining,
+                    function,
+                    module,
+                    output,
+                    &mut active.clone(),
+                    completion.clone(),
+                    next_helper,
+                );
+                output.push_str("}\n");
+                let join = Completion::Code(format!("return {after}(sc_generator{args});\n"));
+                (&remaining[..0], completion.with_finish(join))
+            } else {
+                (remaining, completion)
+            };
             if yield_star_if_sequence(
                 cond,
                 then,
@@ -2271,7 +2385,6 @@ fn sequence(
         ),
         caught @ Stmt::TryCatch {
             catch_body: Some(_),
-            catch_local_id: Some(_),
             finally_body: None,
             ..
         } => catch_sequence(

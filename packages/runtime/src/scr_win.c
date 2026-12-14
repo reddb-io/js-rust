@@ -113,6 +113,33 @@ static int scr_win_nanosleep(int64_t seconds, long nanoseconds,
   return 0;
 }
 
+#ifdef SCR_UCRT_CLOCK_SHIMS
+int clock_gettime(clockid_t clock_id, struct timespec *tp) {
+  int64_t seconds;
+  long nanoseconds;
+  if (scr_win_clock_gettime(clock_id, &seconds, &nanoseconds) != 0) return -1;
+  if ((int64_t)(time_t)seconds != seconds) {
+    errno = EOVERFLOW;
+    return -1;
+  }
+  tp->tv_sec = (time_t)seconds;
+  tp->tv_nsec = nanoseconds;
+  return 0;
+}
+
+int nanosleep(const struct timespec *request, struct timespec *remain) {
+  int64_t seconds;
+  long nanoseconds;
+  int result = scr_win_nanosleep(request->tv_sec, request->tv_nsec,
+                                 remain ? &seconds : NULL,
+                                 remain ? &nanoseconds : NULL);
+  if (result == 0 && remain) {
+    remain->tv_sec = (time_t)seconds;
+    remain->tv_nsec = nanoseconds;
+  }
+  return result;
+}
+#else
 int clock_gettime32(clockid_t clock_id, struct _timespec32 *tp) {
   int64_t seconds;
   long nanoseconds;
@@ -162,6 +189,8 @@ int nanosleep64(const struct _timespec64 *request, struct _timespec64 *remain) {
   }
   return result;
 }
+
+#endif
 
 /* POSIX.1-2008 stpcpy: strcpy returning the END of the copy — scr_number.c
  * (untouchable by project rule; ryu-adjacent) builds "e+"/"e-" exponent

@@ -213,7 +213,15 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn nullable_record_get(&mut self, node: Node, obj: Expr) -> Result<Expr, String> {
-        let name = node.name().text();
+        self.nullable_record_get_named(node, obj, node.name().text())
+    }
+
+    pub(super) fn nullable_record_get_named(
+        &mut self,
+        node: Node,
+        obj: Expr,
+        name: &str,
+    ) -> Result<Expr, String> {
         if let Some((union, tag, shape)) = self.nullable_record(&obj.ty())
             && let Some(stored) = self.records[shape].index_value.clone()
             && !self.records[shape]

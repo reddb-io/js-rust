@@ -200,12 +200,6 @@ impl Lowerer<'_> {
         };
         let separator = self.checked_scalar_operand(separator, arguments[0], Type::String)?;
         let is_regex = separator.ty() == Type::Regex;
-        if is_regex && !self.regex_split_strings_only(arguments[0]) {
-            return Err(self.refuse(
-                arguments[0],
-                "regex split requires a literal with no captures or one always-present enclosing capture",
-            ));
-        }
         if !is_regex && separator.ty() != Type::String {
             return Err(self.refuse(
                 arguments[0],
@@ -223,8 +217,12 @@ impl Lowerer<'_> {
             }
         };
         let args = vec![separator, limit];
-        let result = Type::Array {
-            elem: Box::new(Type::String),
+        let result = if is_regex && !self.regex_split_strings_only(arguments[0]) {
+            self.regex_capture_array()
+        } else {
+            Type::Array {
+                elem: Box::new(Type::String),
+            }
         };
         if is_regex {
             Ok(Expr::RegexIntrinsic {

@@ -4,10 +4,14 @@ use std::collections::HashMap;
 
 pub(super) struct Emission<'a> {
     module: &'a Module,
+    pub(super) capture_errors: bool,
+    functions_by_name: HashMap<&'a str, &'a Function>,
+    classes_by_name: HashMap<&'a str, &'a crate::ir::Class>,
     value_types: Vec<Type>,
     value_ids: HashMap<Type, usize>,
     function_types: Vec<Type>,
     function_ids: HashMap<Type, usize>,
+    pub(super) storage: storage::Layout<'a>,
     callable_functions: std::collections::HashSet<String>,
     receiver_types: std::collections::HashSet<Type>,
     record_tags: Vec<usize>,
@@ -27,8 +31,10 @@ impl<'a> Emission<'a> {
             }
             stamp = std::time::Instant::now();
         };
+        let mut capture_errors = false;
         let mut callable_functions = std::collections::HashSet::new();
         module.visit_expressions(&mut |value| {
+            capture_errors |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "error.stack");
             if let Expr::Closure { fn_name, .. } = value {
                 callable_functions.insert(fn_name.clone());
             }
@@ -68,15 +74,44 @@ impl<'a> Emission<'a> {
         mark("record storage");
         Self {
             module,
+            capture_errors,
+            functions_by_name: module
+                .functions
+                .iter()
+                .map(|f| (f.name.as_str(), f))
+                .collect(),
+            classes_by_name: module
+                .classes
+                .iter()
+                .map(|c| (c.name.as_str(), c))
+                .collect(),
             value_types,
             value_ids,
             function_types,
             function_ids,
+            storage: storage::Layout::new(module),
             callable_functions,
             receiver_types,
             record_tags,
             direct_records,
         }
+    }
+
+    pub(super) fn named_function(&self, name: &str) -> Option<&'a Function> {
+        self.functions_by_name.get(name).copied()
+    }
+
+    pub(super) fn class(&self, name: &str) -> Option<&'a crate::ir::Class> {
+        self.classes_by_name.get(name).copied()
+    }
+
+    pub(super) fn method(&self, class: &str, name: &str) -> Option<&'a Function> {
+        self.module.resolve_method(
+            class,
+            name,
+            |key| self.class(key),
+            |key| self.named_function(key),
+        )
     }
 
     pub(super) fn value_types(&self) -> &[Type] {

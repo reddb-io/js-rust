@@ -84,6 +84,7 @@ impl Lowerer<'_> {
                     .replace('\\', "/");
                 crate::project::standard_lib_name(&path).is_some()
                     || path.ends_with("/@types/node/url.d.ts")
+                    || path.ends_with("/@types/node/web-globals/url.d.ts")
                     || path.contains("/bun-types/")
             })
     }
@@ -108,14 +109,24 @@ impl Lowerer<'_> {
         {
             return Err(self.refuse(
                 node,
-                "URLSearchParams construction supports zero or one string argument",
+                "URLSearchParams construction supports zero or one string or record argument",
             ));
         }
         let (name, args) = if let Some(arg) = args.first() {
-            (
-                "searchParams.parseValue",
-                vec![self.expected_expression(*arg, Type::String)?],
-            )
+            if arg.kind() == SyntaxKind::ObjectLiteralExpression
+                || matches!(self.ty(*arg), Ok(Type::Record { shape_id }) if !self.records[shape_id].tuple)
+            {
+                let record = self.expression(*arg)?;
+                (
+                    "searchParams.fromRecord",
+                    vec![self.coerce(record, Type::Dyn, *arg)?],
+                )
+            } else {
+                (
+                    "searchParams.parseValue",
+                    vec![self.expected_expression(*arg, Type::String)?],
+                )
+            }
         } else {
             ("searchParams.newValue", Vec::new())
         };
@@ -191,6 +202,7 @@ impl Lowerer<'_> {
                 .replace('\\', "/");
             crate::project::standard_lib_name(&path).is_some()
                 || path.ends_with("/@types/node/url.d.ts")
+                || path.ends_with("/@types/node/web-globals/url.d.ts")
                 || path.contains("/bun-types/")
         })
     }

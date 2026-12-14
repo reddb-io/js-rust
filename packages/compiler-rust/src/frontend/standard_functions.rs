@@ -53,7 +53,7 @@ impl Lowerer<'_> {
             }],
             ret: Box::new(Type::Dyn),
         };
-        for record in &mut self.records {
+        for record in self.records.iter_mut() {
             if record.tuple
                 || record.index_value.is_some()
                 || record

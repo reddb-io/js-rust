@@ -65,6 +65,65 @@ pub fn fetch_response_new_empty() -> JsHttpRequest {
     response
 }
 
+pub fn fetch_request_new(
+    url: &JsString,
+    method: &JsString,
+    headers: &JsHttpRequest,
+    body: Option<&JsBytes<u8>>,
+) -> JsHttpRequest {
+    let request = body.map_or_else(fetch_response_new_empty, fetch_response_new_bytes);
+    request.with_mut(|data| {
+        data.method = method.clone();
+        data.url = url.clone();
+        data.status_code = None;
+        data.status_message = None;
+        data.headers = headers.with(|source| source.headers.clone());
+    });
+    request
+}
+
+// Only a constructed body can be copied synchronously. A live socket or a
+// caller-supplied ReadableStream needs a tee, never a copy of its current queue.
+fn fetch_check_buffered_body(source: &JsHttpRequest) {
+    if http_request_fetch_body_used(source) || fetch_body_locked(source)
+        || fetch_response_web_body::<JsBytes<u8>>(source).as_ref().is_some_and(web_stream_locked)
+    {
+        throw_type_error("Body is unusable: Body has already been read".into());
+    }
+    if source.with(|data| data.socket.is_some() || !data.finish_pending) {
+        throw_type_error("JSR1031: cloning a streaming Fetch body requires ReadableStream.tee".into());
+    }
+}
+
+pub fn fetch_clone_buffered(source: &JsHttpRequest) -> JsHttpRequest {
+    fetch_check_buffered_body(source);
+    let copy = fetch_response_new_empty();
+    source.with(|data| copy.with_mut(|dest| {
+        dest.method = data.method.clone();
+        dest.url = data.url.clone();
+        dest.status_code = data.status_code;
+        dest.status_message = data.status_message.clone();
+        dest.headers = data.headers.clone();
+        dest.fetch_null_body = data.fetch_null_body;
+        dest.body = data.body.clone();
+    }));
+    copy
+}
+
+pub fn fetch_take_buffered_body(source: &JsHttpRequest) -> Option<JsBytes<u8>> {
+    if fetch_body_is_null(source) { return None; }
+    fetch_check_buffered_body(source);
+    // Moving a Request body locks the original stream, including references
+    // obtained before the move. A null body remains reusable.
+    let stream = fetch_response_body_stream(source)?;
+    let _ = web_stream_get_reader(&stream);
+    stream.with_mut(|data| data.disturbed = true);
+    Some(source.with_mut(|data| {
+        data.fetch_body_used = true;
+        bytes_from_vec(std::mem::take(&mut data.body))
+    }))
+}
+
 pub fn fetch_start(
     url: &JsString,
     method: &JsString,

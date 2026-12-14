@@ -43,6 +43,14 @@ pub(super) fn expression(
     if r#fn == "net.createServer" {
         return Some("native_net_server_value(runtime::net_server_new())".into());
     }
+    if r#fn == "https.createServer" || r#fn == "https.createServerListener" {
+        let options = expr(&args[0], function, module);
+        let callback = args.get(1).map_or_else(
+            || "NativeValue::Undefined".to_string(),
+            |arg| values::boxed(&arg.ty(), &expr(arg, function, module), module),
+        );
+        return Some(format!("native_https_server({options}, {callback})"));
+    }
     if r#fn == "http.createServer" {
         return Some("native_http_server_value(runtime::http_server_new())".into());
     }
@@ -54,6 +62,9 @@ pub(super) fn expression(
     }
     if r#fn == "net.socketNew" {
         return Some("native_net_socket_value(runtime::net_socket_new())".into());
+    }
+    if r#fn == "net.blockListNew" {
+        return Some("NativeValue::BlockList(Default::default())".into());
     }
     if r#fn == "net.createServerListener" {
         let callback = values::boxed(&args[0].ty(), &expr(&args[0], function, module), module);

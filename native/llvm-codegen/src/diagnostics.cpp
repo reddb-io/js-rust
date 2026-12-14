@@ -9,7 +9,7 @@
 
 using namespace llvm;
 
-namespace js-rust {
+namespace js_rust {
 
 int reportError(StringRef Code, const Twine &Message,
                 StringRef DiagnosticFormat) {
@@ -41,4 +41,4 @@ void installFatalDiagnosticHandler() {
   install_fatal_error_handler(fatalDiagnostic, nullptr);
 }
 
-} // namespace js-rust
+} // namespace js_rust

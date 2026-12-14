@@ -54761,7 +54761,8 @@
       },
       "static": {
         "status": "not-implemented",
-        "evidence": "compiler-unmatched:fs"
+        "evidence": "compiler-feature:fs.fs.ftruncateSync",
+        "publicDetail": "The shared TypeScript frontend lacks this operation. The native Rust compiler supports ftruncateSync on file descriptors opened by its runtime, with an optional integer length."
       },
       "dynamic": {
         "status": "not-implemented",

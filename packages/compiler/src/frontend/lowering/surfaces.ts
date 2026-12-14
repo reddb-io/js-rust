@@ -992,9 +992,10 @@ export const BUILTIN_MODULE_FN_ALIASES: Record<string, Record<string, readonly I
     // The Buffer form (no encoding), the fd forms (readFileSync(fd[,
     // "utf8"])), and the checked-dynamic encoding form.
     readFileSync: ["fs.readFileSyncBuf", "fs.readFileSyncBytes", "fs.readFileSyncDyn", "fs.readFdSync", "fs.readFdSyncBytes"],
-    appendFileSync: ["fs.appendFileModeSync"],
-    openSync: ["fs.openNumericSync"],
-    writeFileSync: ["fs.writeFileSyncBytes", "fs.writeFileModeSync", "fs.writeFileExclusiveModeSync"],
+    appendFileSync: ["fs.appendFileModeSync", "fs.appendFileFdSync"],
+    openSync: ["fs.openNumericSync", "fs.openModeSync"],
+    closeSync: ["fs.closeNullish"],
+    writeFileSync: ["fs.writeFileSyncBytes", "fs.writeFileModeSync", "fs.writeFileExclusiveModeSync", "fs.writeFileFdSync"],
     // The utf8 string overload; the table row is the Buffer-window form.
     writeSync: ["fs.writeStrSync"],
     // The { recursive, mode } option lowerings.

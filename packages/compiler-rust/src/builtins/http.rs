@@ -40,6 +40,34 @@ pub(super) fn apis() -> Vec<Api> {
         "HTTP/1.1 server over the native net.Server: request listener, listen(port[, host][, callback]), address(), close(); requests expose method/url/headers/httpVersion and responses writeHead/setHeader/getHeader/removeHeader/write/end. Request bodies, upgrade and statusCode assignment are not ported",
         &["tests/corpus/rust-native-http-server/main.cjs"],
     );
+    let secure_server = Api::native(
+        "https",
+        "createServer",
+        Lowering::Direct,
+        vec![
+            Builtin {
+                ir: "https.createServer",
+                args: vec![Type::Dyn],
+                result: Type::Dyn,
+                implementation: Implementation::Emitter("network"),
+            },
+            Builtin {
+                ir: "https.createServerListener",
+                args: vec![
+                    Type::Dyn,
+                    Type::Func {
+                        rest: false,
+                        params: vec![Type::Dyn, Type::Dyn],
+                        ret: Box::new(Type::Void),
+                    },
+                ],
+                result: Type::Dyn,
+                implementation: Implementation::Emitter("network"),
+            },
+        ],
+        "HTTP/1.1 over TLS with a PEM certificate and private key as strings or buffers and an optional request listener. Client authentication is unsupported. Other TLS settings throw JSR1031.",
+        &["tests/corpus/rust-native-https-server/main.cjs"],
+    );
     let request = |module: &'static str| {
         Api::native(
             module,
@@ -55,5 +83,5 @@ pub(super) fn apis() -> Vec<Api> {
             &["tests/corpus/rust-native-http-client/main.mjs"],
         )
     };
-    vec![incoming, server, request("http"), request("https")]
+    vec![incoming, server, secure_server, request("http"), request("https")]
 }

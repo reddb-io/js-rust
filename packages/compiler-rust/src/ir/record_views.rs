@@ -14,6 +14,27 @@ fn same_field_name(left: &str, right: &str) -> bool {
             .any(|marker| left.contains(marker) && right.contains(marker))
 }
 
+// Rank only already compatible views. A field with different declaration
+// IDs can preserve its checked representation even when the IDs differ.
+// Prefer that over erasing the same field into a dynamic catch-all arm.
+fn field_match_score(source: &Record, target: &Record, checked: bool) -> (usize, usize) {
+    let mut exact = 0;
+    let mut retained = 0;
+    for field in &target.fields {
+        if let Some(old) = source
+            .fields
+            .iter()
+            .find(|old| same_field_name(&old.name, &field.name))
+        {
+            exact += usize::from(old.r#type == field.r#type);
+            retained += usize::from(
+                checked && old.r#type != Type::Dyn && field.r#type != Type::Dyn,
+            );
+        }
+    }
+    (exact, retained)
+}
+
 fn reaches_record(ty: &Type, target: usize, records: &[Record], unions: &[Union]) -> bool {
     fn visit(
         ty: &Type,
@@ -66,14 +87,80 @@ fn reaches_record(ty: &Type, target: usize, records: &[Record], unions: &[Union]
     )
 }
 
+/// Reuse complete graph queries across the records considered for one
+/// emission. Cache only context-independent facts, never a recursion
+/// back-edge or an intermediate compatibility decision.
+pub(crate) struct ViewChecks<'a> {
+    records: &'a [Record],
+    unions: &'a [Union],
+    sets: HashMap<Type, bool>,
+    reaches: HashMap<(Type, usize), bool>,
+    fields: HashMap<(Type, Type, bool, bool), bool>,
+    shared: bool,
+}
+
+impl<'a> ViewChecks<'a> {
+    pub(crate) fn new(records: &'a [Record], unions: &'a [Union]) -> Self {
+        Self {
+            records,
+            unions,
+            sets: HashMap::new(),
+            reaches: HashMap::new(),
+            fields: HashMap::new(),
+            shared: true,
+        }
+    }
+
+    fn once(records: &'a [Record], unions: &'a [Union]) -> Self {
+        Self {
+            shared: false,
+            ..Self::new(records, unions)
+        }
+    }
+
+    fn reaches(&mut self, ty: &Type, target: usize) -> bool {
+        if !self.shared {
+            return reaches_record(ty, target, self.records, self.unions);
+        }
+        if self.reaches.len() >= 65536 {
+            self.reaches.clear();
+        }
+        *self
+            .reaches
+            .entry((ty.clone(), target))
+            .or_insert_with(|| reaches_record(ty, target, self.records, self.unions))
+    }
+
+    fn has_set(&mut self, ty: &Type) -> bool {
+        if let Some(result) = self.sets.get(ty) {
+            return *result;
+        }
+        let result = contains_set(ty, self.records, self.unions);
+        self.sets.insert(ty.clone(), result);
+        result
+    }
+
+    pub(crate) fn pairs(
+        &mut self,
+        source: &Type,
+        target: &Type,
+        dynamic: bool,
+    ) -> Option<Vec<(usize, usize)>> {
+        let mut attempt =
+            |width, optional| view_pairs_with_mode(source, target, self, width, optional);
+        attempt(false, false)
+            .or_else(|| attempt(true, false))
+            .or_else(|| if dynamic { attempt(true, true) } else { None })
+    }
+}
+
 pub fn view_pairs(
     source: &Type,
     target: &Type,
     records: &[Record],
     unions: &[Union],
 ) -> Option<Vec<(usize, usize)>> {
-    view_pairs_with_mode(source, target, records, unions, false, false)
-        .or_else(|| view_pairs_with_mode(source, target, records, unions, true, false))
+    ViewChecks::once(records, unions).pairs(source, target, false)
 }
 
 /// A dynamically checked view shares the same property store. Typed reads
@@ -84,22 +171,25 @@ pub fn dynamic_view_pairs(
     records: &[Record],
     unions: &[Union],
 ) -> Option<Vec<(usize, usize)>> {
-    view_pairs(source, target, records, unions)
-        .or_else(|| view_pairs_with_mode(source, target, records, unions, true, true))
+    ViewChecks::once(records, unions).pairs(source, target, true)
 }
 
 fn view_pairs_with_mode(
     source: &Type,
     target: &Type,
-    records: &[Record],
-    unions: &[Union],
+    checks: &mut ViewChecks<'_>,
     allow_callback_width: bool,
     allow_optional_widening: bool,
 ) -> Option<Vec<(usize, usize)>> {
-    fn arms(ty: &Type, unions: &[Union]) -> Option<Vec<Type>> {
+    let records = checks.records;
+    let unions = checks.unions;
+    // The source and destination are immutable during a comparison.
+    // Borrow their arms even in the single-type case. Emission can compare
+    // thousands of concrete shapes against the same union.
+    fn arms<'a>(ty: &'a Type, unions: &'a [Union]) -> Option<&'a [Type]> {
         match ty {
-            Type::Union { union_id } => unions.get(*union_id).map(|u| u.arms.clone()),
-            _ => Some(vec![ty.clone()]),
+            Type::Union { union_id } => unions.get(*union_id).map(|u| u.arms.as_slice()),
+            _ => Some(std::slice::from_ref(ty)),
         }
     }
     fn optional(ty: &Type, unions: &[Union]) -> bool {
@@ -115,6 +205,7 @@ fn view_pairs_with_mode(
         allow_callback_width: bool,
         allow_optional_widening: bool,
         active: &mut Vec<(Type, Type)>,
+        checks: &mut ViewChecks<'_>,
     ) -> bool {
         if source == target {
             return true;
@@ -206,6 +297,7 @@ fn view_pairs_with_mode(
                     allow_callback_width,
                     allow_optional_widening,
                     active,
+                    checks,
                 );
             }
             if let Type::Union { union_id } = source
@@ -221,6 +313,7 @@ fn view_pairs_with_mode(
                         allow_callback_width,
                         allow_optional_widening,
                         active,
+                        checks,
                     )
                 })
             {
@@ -245,8 +338,8 @@ fn view_pairs_with_mode(
                 // with every other arm.
                 return **source_elem != Type::Void
                     && **target_elem != Type::Void
-                    && !contains_set(source_elem, records, unions)
-                    && !contains_set(target_elem, records, unions)
+                    && !checks.has_set(source_elem)
+                    && !checks.has_set(target_elem)
                     && (**source_elem == Type::Dyn
                         || **target_elem == Type::Dyn
                         || field_view_compatible_inner(
@@ -258,6 +351,7 @@ fn view_pairs_with_mode(
                             allow_callback_width,
                             allow_optional_widening,
                             active,
+                            checks,
                         ));
             }
             // A source callback may back a target callback when every argument
@@ -293,18 +387,24 @@ fn view_pairs_with_mode(
                             allow_callback_width,
                             allow_optional_widening,
                             active,
+                            checks,
                         )
                     })
-                && field_view_compatible_inner(
-                    source_ret,
-                    target_ret,
-                    records,
-                    unions,
-                    depth + 1,
-                    allow_callback_width,
-                    allow_optional_widening,
-                    active,
-                )
+                // An observer typed as returning void discards the result
+                // of a fluent method. The forwarding adapter still invokes
+                // the original function and keeps its receiver and effects.
+                && (**target_ret == Type::Void
+                    || field_view_compatible_inner(
+                        source_ret,
+                        target_ret,
+                        records,
+                        unions,
+                        depth + 1,
+                        allow_callback_width,
+                        allow_optional_widening,
+                        active,
+                        checks,
+                    ))
             {
                 return true;
             }
@@ -338,12 +438,12 @@ fn view_pairs_with_mode(
                             | Type::Symbol
                             | Type::Null
                             | Type::Undefined
-                    ) || matches!(arm, Type::Func { .. } if !contains_set(arm, records, unions))
-                    || matches!(arm, Type::Array { elem } if **elem != Type::Void && !contains_set(arm, records, unions))
+                    ) || matches!(arm, Type::Func { .. } if !checks.has_set(arm))
+                    || matches!(arm, Type::Array { elem } if **elem != Type::Void && !checks.has_set(arm))
                     || matches!(arm, Type::Record { shape_id } if records.get(*shape_id).is_some_and(|record| {
                         !record.tuple
                             && !record.fields.iter().any(|field| field.name == "\0js-rust.call")
-                            && !contains_set(arm, records, unions)
+                            && !checks.has_set(arm)
                     }))
                 })
             {
@@ -356,23 +456,31 @@ fn view_pairs_with_mode(
                 && source_union
                     .arms
                     .iter()
-                    .any(|source_arm| matches!(source_arm, Type::Null | Type::Undefined))
-                && source_union.arms.iter().all(|source_arm| {
-                    matches!(source_arm, Type::Null | Type::Undefined)
-                        || super::record_equivalence::equivalent(
-                            source_arm, target, records, unions,
-                        )
-                })
-                && source_union.arms.iter().any(|source_arm| {
-                    super::record_equivalence::equivalent(source_arm, target, records, unions)
-                })
+                    .any(|arm| matches!(arm, Type::Null | Type::Undefined))
             {
-                // A checked view may narrow T | nullish to T. The backing slot
-                // remains shared: reads through the required view validate the
-                // current NativeValue, while writes of T are also valid through
-                // the optional source view. This is the converse of optional
-                // widening and is intentionally unavailable to invariant views.
-                return true;
+                // A checked read may narrow T | nullish to T. For a flattened
+                // union T, require the same present arms in both directions:
+                // writes through the required view must still fit the source.
+                let required = match target {
+                    Type::Union { union_id } => unions.get(*union_id).map(|u| u.arms.as_slice()),
+                    _ => Some(std::slice::from_ref(target)),
+                };
+                let equivalent = |a: &Type, b: &Type| {
+                    super::record_equivalence::equivalent(a, b, records, unions)
+                };
+                if let Some(required) = required
+                    && !required.is_empty()
+                    && required.iter().all(|arm| {
+                        !matches!(arm, Type::Null | Type::Undefined)
+                            && source_union.arms.iter().any(|old| equivalent(old, arm))
+                    })
+                    && source_union.arms.iter().all(|old| {
+                        matches!(old, Type::Null | Type::Undefined)
+                            || required.iter().any(|arm| equivalent(old, arm))
+                    })
+                {
+                    return true;
+                }
             }
             if allow_optional_widening
                 && matches!(source, Type::Record { .. })
@@ -398,6 +506,7 @@ fn view_pairs_with_mode(
                             allow_callback_width,
                             allow_optional_widening,
                             active,
+                            checks,
                         )
                     })
                     .count();
@@ -450,6 +559,7 @@ fn view_pairs_with_mode(
                                 allow_callback_width,
                                 allow_optional_widening,
                                 active,
+                                checks,
                             )
                         })
                         && field_view_compatible_inner(
@@ -461,6 +571,7 @@ fn view_pairs_with_mode(
                             allow_callback_width,
                             allow_optional_widening,
                             active,
+                            checks,
                         )
                 })
             {
@@ -501,6 +612,7 @@ fn view_pairs_with_mode(
                                 allow_callback_width,
                                 allow_optional_widening,
                                 active,
+                                checks,
                             )
                         })
                 })
@@ -513,6 +625,7 @@ fn view_pairs_with_mode(
                     allow_callback_width,
                     allow_optional_widening,
                     active,
+                    checks,
                 )
                 && field_view_compatible_inner(
                     target_index,
@@ -523,6 +636,7 @@ fn view_pairs_with_mode(
                     allow_callback_width,
                     allow_optional_widening,
                     active,
+                    checks,
                 )
             {
                 // Interfaces that extend a JSON dictionary retain both
@@ -550,8 +664,8 @@ fn view_pairs_with_mode(
                     source_record.index_value.as_ref(),
                     target_record.index_value.as_ref(),
                 )
-                && !contains_set(source, records, unions)
-                && !contains_set(target, records, unions)
+                && !checks.has_set(source)
+                && !checks.has_set(target)
             {
                 // Two recursive dictionaries may have distinct checker shape
                 // ids while sharing the same NativeValue property store.
@@ -566,6 +680,7 @@ fn view_pairs_with_mode(
                     allow_callback_width,
                     allow_optional_widening,
                     active,
+                    checks,
                 );
             }
             if let (
@@ -598,6 +713,7 @@ fn view_pairs_with_mode(
                         allow_callback_width,
                         allow_optional_widening,
                         active,
+                        checks,
                     )
                 });
             }
@@ -617,7 +733,7 @@ fn view_pairs_with_mode(
                 && let Some(index) = source_record.index_value.as_ref()
                 && !target_record.tuple
                 && target_record.index_value.is_none()
-                && !contains_set(target, records, unions)
+                && !checks.has_set(target)
             {
                 // A Record<string, unknown> can back a fixed-field view at
                 // any nesting depth. Missing optional keys stay absent; reads
@@ -632,6 +748,7 @@ fn view_pairs_with_mode(
                         allow_callback_width,
                         allow_optional_widening,
                         active,
+                        checks,
                     )
                 });
             }
@@ -658,6 +775,11 @@ fn view_pairs_with_mode(
                         .iter()
                         .any(|field| field.name == "\0js-rust.call")
             {
+                // Reject missing required keys before walking recursive field
+                // graphs. Optional fields still need the set check below.
+                if missing_required(source_record, target_record, unions) {
+                    return false;
+                }
                 let different_keys = source_record.fields.len() != target_record.fields.len()
                     || source_record.fields.iter().any(|field| {
                         !target_record
@@ -669,8 +791,8 @@ fn view_pairs_with_mode(
                     && target_record.fields.iter().any(|target_field| {
                         source_record.fields.iter().any(|source_field| {
                             same_field_name(&source_field.name, &target_field.name)
-                                && reaches_record(&source_field.r#type, *source_id, records, unions)
-                                && reaches_record(&target_field.r#type, *target_id, records, unions)
+                                && checks.reaches(&source_field.r#type, *source_id)
+                                && checks.reaches(&target_field.r#type, *target_id)
                         })
                     })
                 {
@@ -691,13 +813,14 @@ fn view_pairs_with_mode(
                             allow_callback_width,
                             allow_optional_widening,
                             active,
+                            checks,
                         ),
                         // A missing optional property is still absent in the
                         // shared backing object; writing through the new view
                         // must remain observable through the original reference.
                         None => {
                             optional(&target_field.r#type, unions)
-                                && !contains_set(&target_field.r#type, records, unions)
+                                && !checks.has_set(&target_field.r#type)
                         }
                     }
                 });
@@ -748,6 +871,7 @@ fn view_pairs_with_mode(
                                 allow_callback_width,
                                 allow_optional_widening,
                                 active,
+                                checks,
                             )
                         })
                         .cloned()
@@ -756,27 +880,64 @@ fn view_pairs_with_mode(
                         // `USDPathItem` (optional `$ref` plus operations) also
                         // fits a `{ $ref }` arm by width; the arm with the same
                         // field names is its unambiguous view.
-                        let names = |ty: &Type| match ty {
-                            Type::Record { shape_id } => records.get(*shape_id).map(|record| {
-                                let mut names = record
-                                    .fields
-                                    .iter()
-                                    .map(|field| field.name.clone())
-                                    .collect::<Vec<_>>();
-                                names.sort();
-                                (names, record.index_value.is_some(), record.tuple)
-                            }),
-                            _ => None,
-                        };
-                        let source_names = names(source_arm);
-                        let same_shape = matches
-                            .iter()
-                            .filter(|target_arm| {
-                                source_names.is_some() && names(target_arm) == source_names
-                            })
-                            .count();
-                        if same_shape == 1 {
-                            return true;
+                        // Nested steps may all have {kind, feature}, and the
+                        // features themselves {path, options}. Only compare
+                        // names among already compatible alternatives. Stop
+                        // on ties and bound recursion for cyclic graphs.
+                        fn same_fields(a: &Type, b: &Type, records: &[Record], depth: usize) -> bool {
+                            let (Type::Record { shape_id: a }, Type::Record { shape_id: b }) = (a, b)
+                            else {
+                                return false;
+                            };
+                            let (Some(a), Some(b)) = (records.get(*a), records.get(*b)) else {
+                                return false;
+                            };
+                            a.tuple == b.tuple
+                                && a.index_value.is_some() == b.index_value.is_some()
+                                && a.fields.len() == b.fields.len()
+                                && a.fields.iter().all(|field| {
+                                    b.fields.iter().any(|other| {
+                                        field.name == other.name
+                                            && (depth == 0
+                                                || !matches!(field.r#type, Type::Record { .. })
+                                                || same_fields(
+                                                    &field.r#type,
+                                                    &other.r#type,
+                                                    records,
+                                                    depth - 1,
+                                                ))
+                                    })
+                                })
+                        }
+                        for level in 0..=2 {
+                            match matches.iter().filter(|target| {
+                                same_fields(source_arm, target, records, level)
+                            }).count() {
+                                0 => break,
+                                1 => return true,
+                                _ => {}
+                            }
+                        }
+                        // Both variants of a nested union can have the same
+                        // keys, with a different optional never slot in each.
+                        // Apply the same preference as the outer checked view
+                        // among compatible equal-width records. A tie must
+                        // still fail, independent of declaration order.
+                        if allow_optional_widening
+                            && let Type::Record { shape_id } = source_arm
+                            && matches.iter().all(|arm| same_fields(source_arm, arm, records, 0))
+                        {
+                            let scores = matches.iter().map(|arm| {
+                                let Type::Record { shape_id: other } = arm else {
+                                    unreachable!()
+                                };
+                                field_match_score(&records[*shape_id], &records[*other], true)
+                            });
+                            if let Some(best) = scores.clone().max()
+                                && scores.filter(|score| *score == best).count() == 1
+                            {
+                                return true;
+                            }
                         }
                         if trace_views() {
                             eprintln!("js-rust: view ambiguous arm {source_arm:?} -> {matches:?}");
@@ -813,33 +974,64 @@ fn view_pairs_with_mode(
             };
             eprintln!(
                 "js-rust: view incompatible at depth {depth} (widening={allow_optional_widening}, sets={}/{}): {} -> {}",
-                contains_set(source, records, unions),
-                contains_set(target, records, unions),
+                checks.has_set(source),
+                checks.has_set(target),
                 describe(source),
                 describe(target)
             );
         }
         compatible
     }
+    fn missing_required(source: &Record, target: &Record, unions: &[Union]) -> bool {
+        target.fields.iter().any(|field| {
+            !optional(&field.r#type, unions)
+                && !source
+                    .fields
+                    .iter()
+                    .any(|old| same_field_name(&old.name, &field.name))
+        })
+    }
     fn field_view_compatible(
         source: &Type,
         target: &Type,
-        records: &[Record],
-        unions: &[Union],
-        depth: usize,
+        checks: &mut ViewChecks<'_>,
         allow_callback_width: bool,
         allow_optional_widening: bool,
     ) -> bool {
-        field_view_compatible_inner(
+        if source == target {
+            return true;
+        }
+        // Only cache complete depth-zero comparisons. Inside a recursive
+        // comparison the same pair can be a back-edge with different rules.
+        let key = checks.shared.then(|| {
+            (
+                source.clone(),
+                target.clone(),
+                allow_callback_width,
+                allow_optional_widening,
+            )
+        });
+        if let Some(value) = key.as_ref().and_then(|k| checks.fields.get(k)) {
+            return *value;
+        }
+        let result = field_view_compatible_inner(
             source,
             target,
-            records,
-            unions,
-            depth,
+            checks.records,
+            checks.unions,
+            0,
             allow_callback_width,
             allow_optional_widening,
             &mut Vec::new(),
-        )
+            checks,
+        );
+        if let Some(key) = key {
+            if checks.fields.len() >= 65536 {
+                checks.fields.clear();
+            }
+            checks.fields.insert(key, result);
+        }
+        result
     }
     let targets = arms(target, unions)?;
     let sources = arms(source, unions)?;
@@ -866,14 +1058,41 @@ fn view_pairs_with_mode(
                 return None;
             }
             if let Some(source_index) = source.index_value.as_ref() {
+                // A Record<string, unknown> intersection still has typed
+                // named fields. A closed consumer of those same fields can
+                // borrow the live store without reinterpreting the index or
+                // losing keys that are visible through the original alias.
+                if !source.fields.is_empty() {
+                    if *source_index != Type::Dyn
+                        || source.fields.iter().any(|f| f.name == "\0js-rust.call")
+                    {
+                        return None;
+                    }
+                    let mut choices = targets.iter().enumerate().filter_map(|(to, ty)| {
+                        let Type::Record { shape_id } = ty else {
+                            return None;
+                        };
+                        let target = records.get(*shape_id)?;
+                        (!target.tuple
+                            && target.index_value.is_none()
+                            && !target.fields.is_empty()
+                            && target.fields.iter().all(|field| {
+                                source.fields.iter().any(|old| {
+                                    same_field_name(&old.name, &field.name)
+                                        && old.r#type == field.r#type
+                                })
+                            })
+                            && !checks.has_set(ty))
+                        .then_some(to)
+                    });
+                    let to = choices.next()?;
+                    return choices.next().is_none().then_some((from, to));
+                }
                 // Pure dictionaries use the same NativeValue-backed property
                 // store regardless of their checker value view. Preserve the
                 // object identity when a typed dictionary is passed through
                 // Record<string, unknown> or a validated fixed-field view (and
                 // validate typed reads lazily).
-                if !source.fields.is_empty() {
-                    return None;
-                }
                 let choices = targets
                     .iter()
                     .enumerate()
@@ -893,21 +1112,17 @@ fn view_pairs_with_mode(
                                         field_view_compatible(
                                             source_index,
                                             &field.r#type,
-                                            records,
-                                            unions,
-                                            0,
+                                            checks,
                                             allow_callback_width,
                                             allow_optional_widening,
                                         )
                                     }))
-                            && !contains_set(ty, records, unions)
+                            && !checks.has_set(ty)
                             && target.index_value.as_ref().is_none_or(|target_index| {
                                 field_view_compatible(
                                     source_index,
                                     target_index,
-                                    records,
-                                    unions,
-                                    0,
+                                    checks,
                                     allow_callback_width,
                                     allow_optional_widening,
                                 )
@@ -946,22 +1161,22 @@ fn view_pairs_with_mode(
                         return None;
                     };
                     let target = records.get(*shape_id)?;
+                    if target.tuple || missing_required(source, target, unions) {
+                        return None;
+                    }
                     let index_view = target.index_value.as_ref().is_none_or(|index| {
                         *index == Type::Dyn
                             || source.fields.iter().all(|field| {
                                 field_view_compatible(
                                     &field.r#type,
                                     index,
-                                    records,
-                                    unions,
-                                    0,
+                                    checks,
                                     allow_callback_width,
                                     allow_optional_widening,
                                 )
                             })
                     });
-                    (!target.tuple
-                        && index_view
+                    (index_view
                         && source
                             .fields
                             .iter()
@@ -979,9 +1194,7 @@ fn view_pairs_with_mode(
                                 Some(old) => field_view_compatible(
                                     &old.r#type,
                                     &f.r#type,
-                                    records,
-                                    unions,
-                                    0,
+                                    checks,
                                     allow_callback_width,
                                     allow_optional_widening,
                                 ),
@@ -989,7 +1202,7 @@ fn view_pairs_with_mode(
                                 // defining it or copying the shared property store.
                                 None => {
                                     optional(&f.r#type, unions)
-                                        && !contains_set(&f.r#type, records, unions)
+                                        && !checks.has_set(&f.r#type)
                                 }
                             }
                         }))
@@ -1024,16 +1237,7 @@ fn view_pairs_with_mode(
                         } else {
                             0
                         };
-                        let exact = target
-                            .fields
-                            .iter()
-                            .filter(|field| {
-                                source.fields.iter().any(|old| {
-                                    same_field_name(&old.name, &field.name)
-                                        && old.r#type == field.r#type
-                                })
-                            })
-                            .count();
+                        let score = field_match_score(source, target, allow_optional_widening);
                         // If two candidates preserve the same source fields,
                         // prefer the one that does not invent additional
                         // absent optional keys. That is the strictest checked
@@ -1041,7 +1245,7 @@ fn view_pairs_with_mode(
                         // scalar token and a wider token carrying optional
                         // end metadata.
                         let complete = usize::from(present == target.fields.len());
-                        (*to, (present, exact, complete))
+                        (*to, (present, score, complete))
                     })
                     .collect::<Vec<_>>();
                 scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
@@ -1073,13 +1277,108 @@ mod tests {
         }
     }
     #[test]
+    fn nested_checked_views_prefer_exact_slots_but_reject_ties() {
+        let rec = |shape_id| Type::Record { shape_id };
+        let union = |union_id| Type::Union { union_id };
+        let records = [
+            record(0, &[("literal", rec(1)), ("value", Type::Dyn)]),
+            record(1, &[("children", Type::Array { elem: Box::new(Type::String) })]),
+            record(2, &[("literal", rec(3)), ("value", Type::Dyn)]),
+            record(3, &[("children", Type::Array { elem: Box::new(Type::Dyn) })]),
+            record(4, &[("literal", rec(3)), ("value", Type::Undefined)]),
+            record(5, &[("default", union(0))]),
+            record(6, &[("default", union(1))]),
+            record(7, &[("literal", rec(3)), ("value", Type::Dyn)]),
+            record(8, &[("literal", Type::Dyn), ("value", Type::Dyn)]),
+        ];
+        for (first, second, accepted) in [
+            (2, 4, true),
+            (4, 2, true),
+            (2, 8, true),
+            (8, 2, true),
+            (2, 7, false),
+        ] {
+            let unions = [
+                Union { id: 0, arms: vec![rec(0), Type::Undefined] },
+                Union { id: 1, arms: vec![rec(first), rec(second), Type::Undefined] },
+            ];
+            assert_eq!(
+                dynamic_view_pairs(&rec(5), &rec(6), &records, &unions).is_some(),
+                accepted
+            );
+            assert_eq!(
+                dynamic_view_pairs(&rec(0), &union(1), &records, &unions),
+                accepted.then(|| vec![(0, usize::from(first != 2))])
+            );
+        }
+    }
+
+    #[test]
+    fn checked_optional_union_view_preserves_every_present_arm() {
+        let array = Type::Array {
+            elem: Box::new(Type::String),
+        };
+        let unions = [
+            Union {
+                id: 0,
+                arms: vec![array.clone(), Type::String, Type::Undefined],
+            },
+            Union {
+                id: 1,
+                arms: vec![Type::String, array.clone()],
+            },
+            Union {
+                id: 2,
+                arms: vec![Type::String, Type::Bool],
+            },
+            Union {
+                id: 3,
+                arms: vec![Type::String, array, Type::Bool],
+            },
+        ];
+        let records = (0..4)
+            .map(|id| record(id, &[("path", Type::Union { union_id: id })]))
+            .collect::<Vec<_>>();
+        let source = Type::Record { shape_id: 0 };
+        let view = |shape_id| Type::Record { shape_id };
+        assert!(view_pairs(&source, &view(1), &records, &unions).is_none());
+        assert!(dynamic_view_pairs(&source, &view(1), &records, &unions).is_some());
+        assert!(dynamic_view_pairs(&source, &view(2), &records, &unions).is_none());
+        assert!(dynamic_view_pairs(&source, &view(3), &records, &unions).is_none());
+    }
+    #[test]
+    fn nested_union_view_distinguishes_step_options_and_refuses_ties() {
+        let obj = |shape_id| Type::Record { shape_id };
+        let mut records = vec![
+            record(0, &[("port", Type::F64), ("schema", Type::String)]),
+            record(1, &[("port", Type::F64)]),
+            record(2, &[("port", Type::F64), ("schema", Type::Dyn)]),
+            record(3, &[("options", obj(0))]),
+            record(4, &[("options", obj(1))]),
+            record(5, &[("options", obj(2))]),
+            record(6, &[("feature", obj(3)), ("kind", Type::String)]),
+            record(7, &[("feature", obj(4)), ("kind", Type::String)]),
+            record(8, &[("feature", obj(5)), ("kind", Type::String)]),
+            record(9, &[("kind", Type::String)]),
+            record(10, &[("step", Type::Union { union_id: 0 })]),
+            record(11, &[("step", Type::Union { union_id: 1 })]),
+        ];
+        let unions = [
+            Union { id: 0, arms: vec![obj(6), obj(9)] },
+            Union { id: 1, arms: vec![obj(9), obj(7), obj(8)] },
+        ];
+        assert!(dynamic_view_pairs(&obj(10), &obj(11), &records, &unions).is_some());
+        records[1] = record(1, &[("port", Type::Dyn), ("schema", Type::String)]);
+        assert!(dynamic_view_pairs(&obj(10), &obj(11), &records, &unions).is_none());
+    }
+    #[test]
     fn reference_unions_view_across_checker_ids() {
         // raffel's USD spec: `Record<string, USDPathItem | { $ref: string }>`
         // laid out twice. The path item's optional `$ref` also fits the
         // reference arm by width; the identical reference arm and the
         // same-field path item arm are the unambiguous views.
         let optional_string = Type::Union { union_id: 0 };
-        let mut dictionary = |id: usize, union_id: usize| {
+        let dictionary = |id: usize, union_id: usize| {
             let mut record = record(id, &[]);
             record.index_value = Some(Type::Union { union_id });
             record
@@ -1136,6 +1435,31 @@ mod tests {
             .is_some()
         );
     }
+    #[test]
+    fn void_method_view_discards_only_the_result() {
+        let method = |arg, ret| Type::Func {
+            rest: false,
+            params: vec![arg],
+            ret: Box::new(ret),
+        };
+        let records = vec![
+            record(0, &[("on", method(Type::String, Type::F64))]),
+            record(1, &[("on", method(Type::String, Type::Void))]),
+            record(2, &[("on", method(Type::Bool, Type::Void))]),
+        ];
+        let view = |from, to| {
+            dynamic_view_pairs(
+                &Type::Record { shape_id: from },
+                &Type::Record { shape_id: to },
+                &records,
+                &[],
+            )
+        };
+        assert!(view(0, 1).is_some());
+        assert!(view(1, 0).is_none());
+        assert!(view(0, 2).is_none());
+    }
+
     #[test]
     fn checked_callable_view_discards_promise_fulfillment_for_void_result() {
         let callback = |result| Type::Func {
@@ -1332,6 +1656,37 @@ mod tests {
         );
     }
     #[test]
+    fn cached_views_preserve_modes_and_recursive_constraints() {
+        let rec = |shape_id| Type::Record { shape_id };
+        let records = [
+            record(0, &[("next", rec(0)), ("value", Type::String)]),
+            record(1, &[("next", rec(1)), ("value", Type::String)]),
+            record(2, &[("next", rec(2)), ("value", Type::Bool)]),
+            record(3, &[("next", rec(3))]),
+            record(4, &[("v", rec(0))]),
+            record(5, &[("v", Type::Union { union_id: 0 })]),
+        ];
+        let unions = [Union {
+            id: 0,
+            arms: vec![rec(1), Type::Undefined],
+        }];
+        let mut checks = ViewChecks::new(&records, &unions);
+        for dynamic in [true, false, true] {
+            for i in 0..records.len() {
+                for j in 0..records.len() {
+                    let expected = ViewChecks::once(&records, &unions).pairs(&rec(i), &rec(j), dynamic);
+                    let actual = checks.pairs(&rec(i), &rec(j), dynamic);
+                    assert_eq!(actual, expected, "r{i} -> r{j}, dynamic={dynamic}");
+                }
+            }
+            assert_eq!(checks.pairs(&rec(4), &rec(5), dynamic).is_some(), dynamic);
+            assert!(checks.pairs(&rec(0), &rec(2), dynamic).is_none());
+        }
+        assert!(!checks.fields.is_empty());
+        assert!(!checks.reaches.is_empty());
+    }
+
+    #[test]
     fn dynamic_optional_widening_preserves_static_invariants() {
         let array = Type::Array {
             elem: Box::new(Type::String),
@@ -1425,6 +1780,44 @@ mod tests {
             ),
             Some(vec![(0, 0)])
         );
+    }
+
+    #[test]
+    fn indexed_intersection_exposes_only_compatible_declared_fields() {
+        let optional = Type::Union { union_id: 0 };
+        let mut records = vec![
+            record(0, &[("_index", optional.clone()), ("extra", Type::String)]),
+            record(1, &[("_index", optional.clone())]),
+            record(2, &[("_index", Type::F64)]),
+            record(3, &[("another", optional.clone())]),
+            record(4, &[("_index", optional)]),
+        ];
+        records[0].index_value = Some(Type::Dyn);
+        let unions = vec![
+            Union {
+                id: 0,
+                arms: vec![Type::F64, Type::Undefined],
+            },
+            Union {
+                id: 1,
+                arms: vec![Type::Record { shape_id: 1 }, Type::Record { shape_id: 4 }],
+            },
+        ];
+        let source = Type::Record { shape_id: 0 };
+        let target = Type::Record { shape_id: 1 };
+        assert_eq!(
+            view_pairs(&source, &target, &records, &unions),
+            Some(vec![(0, 0)])
+        );
+        for refused in [
+            Type::Record { shape_id: 2 },
+            Type::Record { shape_id: 3 },
+            Type::Union { union_id: 1 },
+        ] {
+            assert!(dynamic_view_pairs(&source, &refused, &records, &unions).is_none());
+        }
+        records[0].index_value = Some(Type::String);
+        assert!(dynamic_view_pairs(&source, &target, &records, &unions).is_none());
     }
 
     #[test]

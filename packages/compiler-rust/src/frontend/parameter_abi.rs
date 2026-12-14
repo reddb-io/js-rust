@@ -69,6 +69,37 @@ pub(super) fn collect_returns(node: Node, returns: &mut Vec<Node>) {
 }
 
 impl Lowerer<'_> {
+    // TypeScript can describe a class receiver with a polymorphic `this`
+    // type parameter. Resolve its owner through arrows only. A nested
+    // ordinary function or a static method has its own receiver.
+    fn instance_this_argument(&mut self, reference: Node) -> bool {
+        if reference.kind() != SyntaxKind::ThisKeyword {
+            return false;
+        }
+        let mut owner = reference.parent();
+        while !owner.is_nil() {
+            match owner.kind() {
+                SyntaxKind::FunctionDeclaration | SyntaxKind::FunctionExpression => return false,
+                SyntaxKind::MethodDeclaration
+                | SyntaxKind::Constructor
+                | SyntaxKind::GetAccessor
+                | SyntaxKind::SetAccessor => {
+                    let class = owner.parent();
+                    return !owner.modifier_flags().intersects(ModifierFlags::STATIC)
+                        && matches!(
+                            class.kind(),
+                            SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression
+                        )
+                        && !class.name().is_nil()
+                        && self.source_class_name(class.name()).is_some();
+                }
+                SyntaxKind::ClassExpression | SyntaxKind::ClassDeclaration => return false,
+                _ => owner = owner.parent(),
+            }
+        }
+        false
+    }
+
     fn structural_record_parameter_abi(&self, ty: &Type) -> bool {
         match ty {
             Type::Record { .. } => true,
@@ -164,6 +195,50 @@ impl Lowerer<'_> {
             }
             _ => true,
         }
+    }
+
+    // A JSDoc boolean result does not convert the first operand of && or ||.
+    // In plain JS, for example, a guard can hand back 0, "" or undefined.
+    // Keep those values intact for dynamic callers and only check a boolean
+    // when the caller actually requests a boolean view.
+    pub(super) fn returns_dynamic_operand(&mut self, function: Node) -> bool {
+        if !is_javascript(function)
+            || !matches!(
+                function.kind(),
+                SyntaxKind::FunctionExpression
+                    | SyntaxKind::FunctionDeclaration
+                    | SyntaxKind::ArrowFunction
+                    | SyntaxKind::MethodDeclaration
+            )
+            || function.body().is_nil()
+        {
+            return false;
+        }
+        let mut returns = Vec::new();
+        if function.body().kind() == SyntaxKind::Block {
+            collect_returns(function.body(), &mut returns);
+        } else {
+            returns.push(function.body());
+        }
+        returns.into_iter().any(|value| {
+            if value.is_nil() {
+                return false;
+            }
+            let value = primitives::primitive_source(value);
+            if value.kind() != SyntaxKind::BinaryExpression
+                || !matches!(
+                    value.operator_token().kind(),
+                    SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken
+                )
+            {
+                return false;
+            }
+            let left = self.checker.get_type_at_location(value.left());
+            self.checker
+                .ty(left)
+                .flags
+                .intersects(TypeFlags::ANY | TypeFlags::UNKNOWN)
+        })
     }
 
     pub(super) fn function_may_return_absent(&mut self, function: Node) -> bool {
@@ -754,6 +829,8 @@ impl Lowerer<'_> {
     ) -> bool {
         if parameter.kind() != SyntaxKind::Parameter
             || parameter.name().kind() != SyntaxKind::Identifier
+            // A rest binding owns the complete tail, never one scalar argument.
+            || !parameter.dot_dot_dot_token().is_nil()
             || !is_javascript(parameter)
         {
             return false;
@@ -1838,20 +1915,26 @@ impl Lowerer<'_> {
             }
         }
         if self.class_inventory_ready() {
+            // Determine which slots have a structural contract before any
+            // call edge marks that contract as dynamic. Two different
+            // helpers can take the same interface. Planning the first one
+            // must not hide the second one's parameter from this pass.
+            let mut structural_edges = Vec::new();
+            for (symbol, argument) in &edges {
+                let declaration = self.checker.sym(SymbolId(*symbol)).value_declaration;
+                if declaration.is_nil() || declaration.kind() != SyntaxKind::Parameter {
+                    continue;
+                }
+                let checked = self.checker.get_type_at_location(declaration);
+                if let Some(expected) = self.type_id(checked)
+                    && self.structural_record_parameter_abi(&expected)
+                {
+                    structural_edges.push((*symbol, *argument, checked));
+                }
+            }
             loop {
                 let mut changed = false;
-                for (symbol, argument) in &edges {
-                    let declaration = self.checker.sym(SymbolId(*symbol)).value_declaration;
-                    if declaration.is_nil() || declaration.kind() != SyntaxKind::Parameter {
-                        continue;
-                    }
-                    let checked = self.checker.get_type_at_location(declaration);
-                    let Some(expected) = self.type_id(checked) else {
-                        continue;
-                    };
-                    if !self.structural_record_parameter_abi(&expected) {
-                        continue;
-                    }
+                for (symbol, argument, checked) in &structural_edges {
                     let nominal = if let Some(argument) = argument {
                         let reference = receivers::reference_node(*argument);
                         let source_symbol = (reference.kind() == SyntaxKind::Identifier)
@@ -1859,13 +1942,14 @@ impl Lowerer<'_> {
                             .unwrap_or(0);
                         let checked_source = self.checker.get_type_at_location(reference);
                         matches!(self.type_id(checked_source), Some(Type::Object { .. }))
+                            || self.instance_this_argument(reference)
                             || source_symbol != 0 && self.data_bindings.contains(&source_symbol)
                     } else {
                         false
                     };
                     if nominal {
                         changed |= self.data_bindings.insert(*symbol);
-                        self.data_types.insert(checked);
+                        self.data_types.insert(*checked);
                     }
                 }
                 if !changed {
@@ -1924,13 +2008,22 @@ impl Lowerer<'_> {
         // callable. If every direct call supplies the same represented type,
         // use that type for an otherwise-erased JavaScript parameter. Repeat
         // to propagate contracts through private function-to-function calls.
+        // A concrete choice can affect the next parameter's inferred type.
+        // Walk the same first-call order on every pass and across processes.
+        // Group once, since only the inferred types change between passes.
+        let mut candidates = Vec::<(u32, Vec<Option<Node>>)>::new();
+        let mut positions = HashMap::new();
+        for &(symbol, argument) in &edges {
+            let index = *positions.entry(symbol).or_insert_with(|| {
+                candidates.push((symbol, Vec::new()));
+                candidates.len() - 1
+            });
+            candidates[index].1.push(argument);
+        }
+        drop(positions);
         loop {
             let mut changed = false;
-            let mut candidates: HashMap<u32, Vec<Option<Node>>> = HashMap::new();
-            for (symbol, argument) in &edges {
-                candidates.entry(*symbol).or_default().push(*argument);
-            }
-            for (symbol, arguments) in candidates {
+            for &(symbol, ref arguments) in &candidates {
                 let Some(owner) = parameter_owners.get(&symbol) else {
                     continue;
                 };
@@ -1954,7 +2047,30 @@ impl Lowerer<'_> {
                         .copied()
                         .unwrap_or(false)
                 });
-                if published_erased || parametric_callback {
+                // A record-only set of calls does not change the meaning of
+                // an explicit unknown parameter. The implementation may test
+                // typeof and read the same parameter as a primitive.
+                fn guards_parameter(lowerer: &mut Lowerer<'_>, node: Node, symbol: u32) -> bool {
+                    if node.is_nil() {
+                        return false;
+                    }
+                    if node.kind() == SyntaxKind::TypeOfExpression {
+                        let operand = receivers::reference_node(node.expression());
+                        return operand.kind() == SyntaxKind::Identifier
+                            && lowerer.symbol(operand) == symbol;
+                    }
+                    let mut found = false;
+                    node.for_each_child(&mut |child| {
+                        found = guards_parameter(lowerer, child, symbol);
+                        found
+                    });
+                    found
+                }
+                let guarded_unknown = declaration.kind() == SyntaxKind::Parameter
+                    && !declaration.type_().is_nil()
+                    && declaration.type_().kind() == SyntaxKind::UnknownKeyword
+                    && guards_parameter(self, function.body(), symbol);
+                if published_erased || parametric_callback || guarded_unknown {
                     // A published erased slot has one JavaScript implementation
                     // for every admitted value. In particular, `getter: () =>
                     // T` must retain its function object as an owning value.
@@ -1984,7 +2100,7 @@ impl Lowerer<'_> {
                 }
                 let mut inferred = None;
                 let mut valid = true;
-                for argument in arguments {
+                for &argument in arguments {
                     let Some(argument) = argument else {
                         continue;
                     };
@@ -2116,6 +2232,7 @@ impl Lowerer<'_> {
                 break;
             }
         }
+        drop(candidates);
         // Monotone union of every call demand, including chains of parameters.
         // No generated function can freeze its slots from the first call site.
         loop {

@@ -28,7 +28,11 @@ fn native_string_split(receiver: NativeValue, args: Vec<NativeValue>) -> NativeV
         return NativeValue::Array(runtime::array_new(vec![NativeValue::String(subject)]));
     }
     let parts = match separator {
-        NativeValue::Regex(regex) => runtime::regex_split(&subject, &regex, limit),
+        NativeValue::Regex(regex) => {
+            return NativeValue::Array(runtime::regex_split_into(&subject, &regex, limit, |part| {
+                part.map_or(NativeValue::Undefined, NativeValue::String)
+            }));
+        }
         other => runtime::string_split(&subject, &native_value_string(other), limit),
     };
     NativeValue::Array(runtime::array_new((0..runtime::array_len(&parts) as usize)

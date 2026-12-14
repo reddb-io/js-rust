@@ -19,7 +19,11 @@ pub(crate) fn match_all_layout(module: &Module, ty: &Type) -> Option<MatchAllLay
     let Type::Array { elem: row } = ty else {
         return None;
     };
-    let Type::Array { elem: capture } = row.as_ref() else {
+    capture_array_layout(module, row)
+}
+
+pub(crate) fn capture_array_layout(module: &Module, ty: &Type) -> Option<MatchAllLayout> {
+    let Type::Array { elem: capture } = ty else {
         return None;
     };
     let Type::Union { union_id: capture } = capture.as_ref() else {

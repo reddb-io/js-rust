@@ -36,7 +36,10 @@ if (existsSync(output) && existsSync(receipt)) {
 mkdirSync(cache, { recursive: true });
 const source = process.env.JS_RUST_TSGO_SOURCE ? resolve(process.env.JS_RUST_TSGO_SOURCE) : join(dirname(cache), "source");
 if (!existsSync(join(source, ".git"))) {
-  run("git", ["clone", "--filter=blob:none", "--no-checkout", manifest.repository, source], { stdio: "inherit" });
+  // Generated fourslash tests can exceed MAX_PATH under the hashed cache directory.
+  // Scope this to the new checkout so we never change the user's Git configuration.
+  const checkoutConfig = process.platform === "win32" ? ["--config", "core.longpaths=true"] : [];
+  run("git", ["clone", ...checkoutConfig, "--filter=blob:none", "--no-checkout", manifest.repository, source], { stdio: "inherit" });
   run("git", ["sparse-checkout", "init", "--cone"], { cwd: source });
   run("git", ["sparse-checkout", "set", "cmd", "internal"], { cwd: source });
   run("git", ["checkout", manifest.commit], { cwd: source, stdio: "inherit" });

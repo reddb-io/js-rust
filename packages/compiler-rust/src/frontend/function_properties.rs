@@ -1,6 +1,52 @@
 //! Ordinary data properties retain the owning callable rather than a copied record.
 use super::*;
 
+// Only ordinary functions get the default constructor prototype. Arrows,
+// async functions and methods have none. Generators use a different object.
+pub(super) fn ordinary_prototype(node: Node) -> bool {
+    if matches!(
+        node.kind(),
+        SyntaxKind::PropertyAssignment
+            | SyntaxKind::VariableDeclaration
+            | SyntaxKind::PropertyDeclaration
+    ) && !node.initializer().is_nil()
+    {
+        return ordinary_prototype(primitives::primitive_source(node.initializer()));
+    }
+    matches!(
+        node.kind(),
+        SyntaxKind::FunctionExpression | SyntaxKind::FunctionDeclaration
+    ) && node.asterisk_token().is_nil()
+        && !node.modifier_flags().intersects(ModifierFlags::ASYNC)
+}
+
+pub(super) fn metadata(node: Node) -> Option<ir::FunctionMetadata> {
+    Some(ir::FunctionMetadata {
+        name: js_function_name(node)?,
+        length: js_function_length(node),
+        ordinary_prototype: ordinary_prototype(node),
+    })
+}
+
+/// Count source parameters before the first initializer or rest parameter.
+/// Optional TypeScript annotations do not affect Function.length. The ABI may
+/// include a receiver or synthesized parameters, so count before lowering.
+pub(super) fn js_function_length(node: Node) -> usize {
+    if matches!(
+        node.kind(),
+        SyntaxKind::PropertyAssignment
+            | SyntaxKind::VariableDeclaration
+            | SyntaxKind::PropertyDeclaration
+    ) && !node.initializer().is_nil()
+    {
+        return js_function_length(primitives::primitive_source(node.initializer()));
+    }
+    receivers::parameters(node)
+        .iter()
+        .take_while(|p| p.initializer().is_nil() && p.dot_dot_dot_token().is_nil())
+        .count()
+}
+
 /// The JavaScript `name` a function object receives: its own name, else the
 /// NamedEvaluation name of the binding it initializes (variable, identifier
 /// assignment, object-literal property, class field, parameter or binding
@@ -127,21 +173,6 @@ impl Lowerer<'_> {
         {
             return Ok(());
         }
-        // `plugin.name` (Recker's plugin manifest) reads the function's
-        // JavaScript name; writes to the non-writable slot stay refused.
-        let written = parent.kind() == SyntaxKind::BinaryExpression
-            && parent.left() == node
-            && matches!(
-                parent.operator_token().kind(),
-                SyntaxKind::EqualsToken
-                    | SyntaxKind::PlusEqualsToken
-                    | SyntaxKind::BarBarEqualsToken
-                    | SyntaxKind::AmpersandAmpersandEqualsToken
-                    | SyntaxKind::QuestionQuestionEqualsToken
-            );
-        if key == "name" && !written {
-            return Ok(());
-        }
         if matches!(
             key,
             "name"
@@ -168,13 +199,25 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    pub(super) fn function_member_key(&mut self, member: Node) -> Result<(), String> {
+    // Only read sites may access the non-writable function metadata. A key
+    // in Object.assign or a delete target must still use function_data_key.
+    pub(super) fn function_read_key(&mut self, member: Node, key: &str) -> Result<(), String> {
+        if matches!(key, "name" | "length") {
+            return self.constructor_property_guard(member);
+        }
+        self.function_data_key(member, key)
+    }
+
+    pub(super) fn function_member_key(&mut self, member: Node, read: bool) -> Result<(), String> {
         let key = if member.kind() == SyntaxKind::PropertyAccessExpression {
             Some(member.name().text().to_owned())
         } else {
             self.literal_property_key(member.argument_expression())
         };
         if let Some(key) = key {
+            if read {
+                return self.function_read_key(member, &key);
+            }
             self.function_data_key(member, &key)?;
         } else {
             self.constructor_property_guard(member)?;

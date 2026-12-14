@@ -54,6 +54,7 @@ impl Lowerer<'_> {
             token: None,
             captures: Vec::new(),
         });
+        let loc = self.loc(site);
         self.classes.layouts.push(Some(ir::Class {
             name: CLASS.into(),
             js_name: "AsyncResource".into(),
@@ -65,7 +66,7 @@ impl Lowerer<'_> {
             method_names: vec![],
             symbol_methods: vec![],
             symbol_brand: None,
-            loc: self.loc(site),
+            loc,
         }));
         index
     }

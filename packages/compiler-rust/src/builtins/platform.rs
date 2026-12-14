@@ -5,6 +5,7 @@ pub(super) fn apis() -> Vec<Api> {
         call!("os.tmpdir", [], String, "os_tmpdir"),
         call!("os.hostname", [], String, "os_hostname"),
         call!("os.totalmem", [], Type::F64, "os_totalmem"),
+        call!("process.arch", [], String, "process_arch"),
         call!("process.platform", [], String, "process_platform"),
     ]
     .into_iter()
@@ -14,6 +15,7 @@ pub(super) fn apis() -> Vec<Api> {
             "os.tmpdir" => "tmpdir",
             "os.hostname" => "hostname",
             "os.totalmem" => "totalmem",
+            "process.arch" => "arch",
             "process.platform" => "platform",
             _ => unreachable!(),
         };
@@ -23,10 +25,34 @@ pub(super) fn apis() -> Vec<Api> {
             Lowering::Direct,
             vec![op],
             "Zero-argument platform query",
-            &["tests/corpus/rust-native-platform/paths.ts"],
+            &[
+                "tests/corpus/rust-native-platform/paths.ts",
+                "tests/corpus/rust-native-terminal-controls/main.ts",
+            ],
         )
     })
     .collect::<Vec<_>>();
+    entries.push(Api::native(
+        "os",
+        "freemem",
+        Lowering::Direct,
+        vec![call!("os.freemem", [], Type::F64, "os_freemem")],
+        "Free physical memory in bytes on Windows, Linux, Android and macOS",
+        &["tests/corpus/rust-native-system-metrics/main.ts"],
+    ));
+    entries.push(Api::native(
+        "os",
+        "cpus",
+        Lowering::Direct,
+        vec![Builtin {
+            ir: "os.cpus",
+            args: vec![],
+            result: Type::Dyn,
+            implementation: Implementation::NativeHelper("native_os_cpus"),
+        }],
+        "Logical processor snapshots on Windows, Linux and Android. Returns an empty array if counters are unavailable",
+        &["tests/corpus/rust-native-system-metrics/main.ts"],
+    ));
     entries.push(Api::native(
         "os",
         "userInfo",

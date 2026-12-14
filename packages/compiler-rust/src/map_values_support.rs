@@ -186,7 +186,12 @@ fn native_value_method(recv: NativeValue, method: &str) -> NativeValue {
     if matches!(&recv, NativeValue::Promise(_)) && matches!(method, "then" | "catch" | "finally") {
         return recv;
     }
-    if matches!(&recv, NativeValue::HttpResponse(_)) && matches!(method, "text" | "arrayBuffer") {
+    if matches!(&recv, NativeValue::HttpResponse(_) | NativeValue::FetchRequest(_))
+        && matches!(method, "text" | "arrayBuffer" | "json" | "clone")
+    {
+        return recv;
+    }
+    if matches!(&recv, NativeValue::WebConstructor(6)) && matches!(method, "json" | "redirect") {
         return recv;
     }
     if matches!(&recv, NativeValue::Headers(_))
@@ -560,8 +565,14 @@ fn native_value_invoke(
         };
         return native_value_call_with_this(holder, receiver, args, name);
     }
+    if matches!(&recv, NativeValue::WebConstructor(6)) && matches!(method, "json" | "redirect") {
+        return native_response_static(method, args);
+    }
     if let NativeValue::HttpResponse(response) = recv {
-        return native_fetch_response_invoke(response, method, args);
+        return native_fetch_body_invoke(response, false, method, args);
+    }
+    if let NativeValue::FetchRequest(request) = recv {
+        return native_fetch_body_invoke(request, true, method, args);
     }
     if let NativeValue::Headers(response) = recv {
         return native_headers_invoke(response, method, args);

@@ -38,8 +38,9 @@ impl Lowerer<'_> {
         let receiver = self.expression(member.expression())?;
         let args = node.arguments().into_iter().collect::<Vec<_>>();
         let name = member.name().text();
-        if !matches!(name, "run" | "getStore")
+        if !matches!(name, "run" | "getStore" | "enterWith")
             || (name == "getStore" && !args.is_empty())
+            || (name == "enterWith" && args.len() != 1)
             || (name == "run" && args.len() < 2)
         {
             return Err(self.refuse(node, "AsyncLocalStorage member or arguments are not ported"));
@@ -56,8 +57,10 @@ impl Lowerer<'_> {
         // Helper parameters snapshot the receiver and every argument before
         // entering the context. Callback/argument effects observe the caller.
         let mut values = vec![receiver];
-        if name == "run" {
+        if matches!(name, "run" | "enterWith") {
             values.push(self.expected_expression(args[0], Type::Dyn)?);
+        }
+        if name == "run" {
             let callback = self.expression(args[1])?;
             if !matches!(callback.ty(), Type::Func { .. } | Type::Dyn) {
                 return Err(self.refuse(
@@ -70,10 +73,15 @@ impl Lowerer<'_> {
                 values.push(self.expected_expression(*arg, Type::Dyn)?);
             }
         }
+        let result = if name == "enterWith" {
+            Type::Void
+        } else {
+            Type::Dyn
+        };
         let mut helper = helpers::Helper::new(
             &format!("async_context_{name}"),
             values.iter().map(Expr::ty).collect(),
-            Type::Dyn,
+            result.clone(),
             self.loc(node),
         );
         let handle = Expr::DynCheck {
@@ -92,12 +100,14 @@ impl Lowerer<'_> {
             loc: self.loc(node),
         };
         let mut operations = vec![handle];
-        if name == "run" {
+        if matches!(name, "run" | "enterWith") {
             operations.push(Expr::VarRef {
                 local_id: "p1".into(),
                 r#type: Type::Dyn,
                 loc: self.loc(node),
             });
+        }
+        if name == "run" {
             operations.push(Expr::VarRef {
                 local_id: "p2".into(),
                 r#type: Type::Dyn,
@@ -116,20 +126,33 @@ impl Lowerer<'_> {
             };
             operations.push(forwarded);
         }
-        helper.function.body.push(Stmt::Return {
-            value: Some(Expr::LibCall {
-                r#fn: if name == "run" { "als.run" } else { "als.get" }.into(),
-                args: operations,
-                r#type: Type::Dyn,
-                loc: self.loc(node),
-            }),
+        let operation = Expr::LibCall {
+            r#fn: match name {
+                "run" => "als.run",
+                "enterWith" => "als.enterWith",
+                _ => "als.get",
+            }
+            .into(),
+            args: operations,
+            r#type: result.clone(),
             loc: self.loc(node),
+        };
+        helper.function.body.push(if result == Type::Void {
+            Stmt::Expression {
+                expr: operation,
+                loc: self.loc(node),
+            }
+        } else {
+            Stmt::Return {
+                value: Some(operation),
+                loc: self.loc(node),
+            }
         });
         let callee = self.install_helper(helper.function);
         Ok(Some(Expr::Call {
             callee,
             args: values,
-            r#type: Type::Dyn,
+            r#type: result,
             loc: self.loc(node),
         }))
     }

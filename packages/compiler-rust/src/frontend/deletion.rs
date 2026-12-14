@@ -102,7 +102,17 @@ impl Lowerer<'_> {
             return Err(self.refuse(node, "native deletion receiver layout is not ported"));
         }
         if matches!(receiver.ty(), Type::Func { .. } | Type::Classval { .. }) {
-            self.function_member_key(member)?;
+            let prototype = if member.kind() == SyntaxKind::PropertyAccessExpression {
+                member.name().text() == "prototype"
+            } else {
+                self.literal_property_key(member.argument_expression())
+                    .as_deref()
+                    == Some("prototype")
+            };
+            if prototype {
+                return Err(self.refuse(member, "deleting a function prototype is not supported"));
+            }
+            self.function_member_key(member, false)?;
         }
         let receiver = self.coerce(receiver, Type::Dyn, node)?;
         let key = if member.kind() == SyntaxKind::PropertyAccessExpression {

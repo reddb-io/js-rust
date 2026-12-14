@@ -76,16 +76,22 @@ fn await_value(value: &mut Expr) -> Option<&mut Expr> {
 
 pub(super) fn normalize(module: &mut Module) {
     for function in &mut module.functions {
-        if function.is_async && function.generator.is_none() {
-            let mut next = function.locals.len();
+        if !function.is_async && function.generator.is_none() {
+            continue;
+        }
+        let mut next = function.locals.len();
+        // Generators own their protected regions across yields. Share only
+        // expression normalization so assignments and nested calls resume
+        // from boxed await temporaries in JavaScript evaluation order.
+        if function.generator.is_none() {
             lower_finally(
                 &mut function.body,
                 &function.return_type,
                 &mut function.locals,
                 &mut next,
             );
-            body(&mut function.body, &mut function.locals, &mut next);
         }
+        body(&mut function.body, &mut function.locals, &mut next);
     }
 }
 
@@ -427,7 +433,10 @@ fn lower_finally(
             else_: None,
             loc: loc.clone(),
         });
-        if stmt_index + 1 == original_len && !matches!(return_type, Type::Void | Type::Undefined) {
+        if stmt_index + 1 == original_len
+            && !matches!(return_type, Type::Void | Type::Undefined)
+            && crate::ir::always_returns(std::slice::from_ref(&fallback))
+        {
             // The frontend has already proved that a non-void function does
             // not fall through. This arm is unreachable, but spelling it out
             // keeps that fact visible after the finally join is expanded.
@@ -444,13 +453,17 @@ fn lower_finally(
     *stmts = output;
 }
 
+fn suspension(value: &Expr) -> bool {
+    matches!(value, Expr::Await { .. } | Expr::Yield { .. })
+}
+
 fn suspends(value: &Expr) -> bool {
     // `walk_expression` visits descendants, not the supplied root. A direct
     // `await` in a ternary arm therefore used to escape normalization and the
     // continuation planner only saw the later suspensions in the function.
-    let mut found = matches!(value, Expr::Await { .. });
+    let mut found = suspension(value);
     crate::ir::walk_expression(value, &mut |value| {
-        found |= matches!(value, Expr::Await { .. })
+        found |= suspension(value)
     });
     found
 }
@@ -572,7 +585,7 @@ fn conditional_join(
     });
 
     expression(&mut cond, prefix, locals, next, loc);
-    if matches!(cond, Expr::Await { .. }) {
+    if suspension(&cond) {
         prefix.push(extract(&mut cond, loc, locals, next));
     }
     let mut left = vec![Stmt::Assign {
@@ -685,7 +698,8 @@ fn expression(
         Expr::Await { value, .. } => {
             expression(value, prefix, locals, next, loc);
         }
-        Expr::DynFrom { value, .. }
+        Expr::Yield { value, .. }
+        | Expr::DynFrom { value, .. }
         | Expr::DynCheck { value, .. }
         | Expr::UnionWrap { value, .. }
         | Expr::UnionNarrow { value, .. }
@@ -693,7 +707,7 @@ fn expression(
         | Expr::FieldGet { obj: value, .. }
         | Expr::ToString { operand: value, .. } => {
             expression(value, prefix, locals, next, loc);
-            if matches!(value.as_ref(), Expr::Await { .. }) {
+            if suspension(value) {
                 prefix.push(extract(value, loc, locals, next));
             }
         }
@@ -788,7 +802,7 @@ fn expression(
         | Expr::CaughtTest { value: operand, .. }
         | Expr::DynIterN { value: operand, .. } => {
             expression(operand, prefix, locals, next, loc);
-            if matches!(operand.as_ref(), Expr::Await { .. }) {
+            if suspension(operand) {
                 prefix.push(extract(operand, loc, locals, next));
             }
         }
@@ -840,13 +854,13 @@ fn expression(
             seed: Some(source), ..
         } => {
             expression(source, prefix, locals, next, loc);
-            if matches!(source.as_ref(), Expr::Await { .. }) {
+            if suspension(source) {
                 prefix.push(extract(source, loc, locals, next));
             }
         }
         Expr::Logical { left, right, .. } if !suspends(right) => {
             expression(left, prefix, locals, next, loc);
-            if matches!(left.as_ref(), Expr::Await { .. }) {
+            if suspension(left) {
                 prefix.push(extract(left, loc, locals, next));
             }
         }
@@ -858,7 +872,7 @@ fn expression(
             // before branch selection, so it can be resumed into a temporary
             // without evaluating either arm eagerly.
             expression(cond, prefix, locals, next, loc);
-            if matches!(cond.as_ref(), Expr::Await { .. }) {
+            if suspension(cond) {
                 prefix.push(extract(cond, loc, locals, next));
             }
         }
@@ -973,12 +987,12 @@ fn body(stmts: &mut Vec<Stmt>, locals: &mut Vec<Local>, next: &mut usize) {
             }
             | Stmt::Expression { expr: value, loc } => {
                 // These are the two suspension forms consumed directly by
-                // the continuation emitter. Keep the Await at the root.
+                // the continuation emitter. Keep await or yield at the root.
                 expression(value, stmts, locals, next, loc)
             }
             Stmt::Assign { value, loc, .. } | Stmt::Throw { value, loc } => {
                 expression(value, stmts, locals, next, loc);
-                if matches!(value, Expr::Await { .. }) {
+                if suspension(value) {
                     stmts.push(extract(value, loc, locals, next));
                 }
             }
@@ -994,7 +1008,7 @@ fn body(stmts: &mut Vec<Stmt>, locals: &mut Vec<Local>, next: &mut usize) {
                         ..
                     }
                 );
-                if matches!(value, Expr::Await { .. }) && !terminal_unit_await {
+                if suspension(value) && !terminal_unit_await {
                     stmts.push(extract(value, loc, locals, next));
                 }
             }
@@ -1003,7 +1017,7 @@ fn body(stmts: &mut Vec<Stmt>, locals: &mut Vec<Local>, next: &mut usize) {
                 disc: cond, loc, ..
             } => {
                 expression(cond, stmts, locals, next, loc);
-                if matches!(cond, Expr::Await { .. }) {
+                if suspension(cond) {
                     stmts.push(extract(cond, loc, locals, next));
                 }
             }
@@ -1013,7 +1027,7 @@ fn body(stmts: &mut Vec<Stmt>, locals: &mut Vec<Local>, next: &mut usize) {
                 ..
             } => {
                 expression(value, stmts, locals, next, loc);
-                if matches!(value, Expr::Await { .. }) {
+                if suspension(value) {
                     stmts.push(extract(value, loc, locals, next));
                 }
             }

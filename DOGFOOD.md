@@ -18,14 +18,117 @@ All of them are public repositories.
 
 | Project | Repository | Entry point | Status | Next step |
 | --- | --- | --- | --- | --- |
-| raffel | [forattini-dev/raffel](https://github.com/forattini-dev/raffel) | `src/mcp/cli.ts` | `src/utils`, `src/utils/logger.ts` and `src/core` build native binaries that run like `tsx`; most subsystems lower to IR. The CLI now gets through type checking and planning; every blocker found so far is fixed. | Finish a full IR probe of the CLI (about 35 minutes, needs about 12 GB of free RAM), fix the next blocker, then build the binary. |
-| red-skills | [reddb-io/red-skills](https://github.com/reddb-io/red-skills) | release CLI (`apps/release/src/cli.ts` in the redskilled repository) | The release CLI builds a native binary whose `--help`, `--version` and `status` output matches Node. | Cover `run` and `watch` (they need GitHub) and turn the smoke check into a test. |
-| red-dev | [reddb-io/red-dev](https://github.com/reddb-io/red-dev) | `src/main.ts` | Lowers to IR (about 10 minutes, roughly 280 MB of IR). | Build the native binary (needs about 5 GB of disk). |
-| redskilled | [reddb-io/redskilled](https://github.com/reddb-io/redskilled) | `apps/redskilled/src/cli.ts` | Got past a long series of blockers; the latest probe was interrupted for lack of memory before reaching the next one. | Re-run the probe and fix the next blocker. |
+| protobufjs | [protobufjs/protobuf.js](https://github.com/protobufjs/protobuf.js) | `index.js` | A standalone CommonJS consumer of 7.6.5 matched Node 24.15.0 on module initialization and utilities, schema parsing and lookup, and a binary round trip through Writer and Reader. | Message constructors generated from strings remain unsupported. |
+| ESLint | [eslint/eslint](https://github.com/eslint/eslint) | `bin/eslint.js` | The installed JavaScript distribution at 9.39.5 passed the standalone frontend's type check without a project file. The full build stopped at `import(optionsURL)` in `lib/eslint/eslint-helpers.js`. Linked diagnostics reported issues in 149 of 524 units when probed individually. | Determine which configuration modules are known at build time. Keep an explicit diagnostic for unresolved requests. |
+| raffel | [forattini-dev/raffel](https://github.com/forattini-dev/raffel) | `src/mcp/cli.ts` | At `be47411`, the strict Windows dev build compiled 40 libraries, 12 bridges and a binary at a job peak of 2,894.2 MiB. Both `--help` and `--version` get past gRPC credentials and CommonJS initialization of the protobuf utilities. Loading descriptors calls `Function(source)` in `@protobufjs/codegen` and both commands exit 1. | Investigate ahead-of-time support for generated message constructors. External route loading still requires a known set of files. |
+| red-skills-release | [reddb-io/redskilled](https://github.com/reddb-io/redskilled) | `apps/release/src/cli.ts` | Built a strict native executable at `dcc06b9`. Reading the original object after an `in` guard brought parity with Node from 23/32 to 32/32 local cases. | Run the [release checks](#release-cli-checks) after changing dynamic property reads. Keep network operations separate. |
+| red-dev | [reddb-io/red-dev](https://github.com/reddb-io/red-dev) | `src/main.ts` | At `0b899f4` the strict CLI built after raising the generated crate's recursion limit. Help and version matched Bun 1.4.5 with both long and short flags. The source rejects Node. | Run the [red-dev checks](#red-dev-checks) in isolation. Provisioning remains untested. |
+| redskilled | [reddb-io/red-skills](https://github.com/reddb-io/red-skills) | `apps/redskilled/src/cli.ts` | At `f25cca9` the strict native binary matches Node with tsx for `--help` and `--version`. | Test daemon operations in isolation. |
+| brain | [reddb-io/red-skills](https://github.com/reddb-io/red-skills) | `apps/brain/src/cli.ts` | At `f25cca9` the CLI built in strict mode after lowering the SDK's asynchronous loop condition. The separate MCP entry passed strict IR validation after fixing 46 namespace calls. After the prototype and CommonJS array fixes, both `--help` and `--version` matched Node with exit code 0 and empty stderr. | Run the [CLI checks](#brain-rsp-and-redskilled-cli-checks) after changes to startup or module initialization. |
+| rsp | [reddb-io/red-skills](https://github.com/reddb-io/red-skills) | `apps/rsp/src/cli.ts` | At `f25cca9` the Rust driver built the original CLI in strict mode. Both help and version matched Node byte for byte. | Exercise local subcommands with a disposable store. |
 | redcode | [reddb-io/redcode](https://github.com/reddb-io/redcode) | `packages/util/src/effect-flock.ts`, then the CLI | Got past Effect's class mixins, the project's own standard library and several runtime builtins; the latest probe was interrupted for lack of memory. | Re-run the probe, then move on to the CLI. |
-| recker | [forattini-dev/recker](https://github.com/forattini-dev/recker) | `src/cli/index.ts` | Got through most of its protocol stack (FTP, SOAP, OData, SFTP, DNS mocks, HTTP and more). | Re-run the probe and fix the next refusal. |
+| recker | [forattini-dev/recker](https://github.com/forattini-dev/recker) | `src/cli/bootstrap.ts` | At `8501b56`, the original single-crate rustc process was stopped at a sampled 16,152 MiB. The strict Windows dev build linked 62 libraries and 15 bridge crates at a job peak of 3,731.7 MiB. Both `--help` and `version short` matched Node. | Exercise additional local commands in isolation. Avoid `--version` at this revision because it triggers a request. |
 
 The detailed log of every fix, with the fixture that covers it, is in [`.red/code/plans/2026-11-21-dogfood-targets-handoff.md`](.red/code/plans/2026-11-21-dogfood-targets-handoff.md) (in Portuguese).
+
+## Standalone JavaScript checks
+
+Use the original installed protobufjs 7.6.5 entry and a separate scratch directory outside a TypeScript project. The harness writes a CommonJS consumer there, checks the build metadata and compares the native process against Node. Each native case runs with an empty `PATH`.
+
+```sh
+node scripts/run-resource-limited.mjs -- node tests/dogfood/protobufjs-native.mjs <compiler> <path-to-protobufjs/index.js> <scratch>
+```
+
+The binary round trip writes two fields as bytes `08 96 01 10 01` and reads back the tags and values. The schema case parses a proto3 declaration and looks up the field IDs and types. Neither case requests a generated message constructor.
+
+The original Raffel CLI additionally loads `@grpc/proto-loader` 0.8.1. Requiring that package in a standalone CommonJS script reproduces the startup failure. Running the script under Node with `--disallow-code-generation-from-strings` reaches `Root.fromJSON`, `Field.resolve`, the `Type.ctor` getter and the call to `Function(source)` in `@protobufjs/codegen` 2.0.5. Keep that case separate from the direct protobufjs tests.
+
+## Original entry survey
+
+Reproduce the 35-entry manifest from five local checkouts with dependencies installed. The release app comes from `redskilled`. The redskilled, brain and rsp CLIs come from `red-skills`. Use the revisions in the table. For red-dev the December 11 run used `0b899f4`.
+
+```bash
+node tests/dogfood/original-survey.mjs <recker> <raffel> <redskilled> <red-skills> <red-dev> > <scratch>/originals.json
+js-rust survey <scratch>/originals.json --jobs 2 --timeout-seconds 3600 --out <scratch>/report.json
+```
+
+The survey checks IR for seven application entries and 28 modules. To verify native output, build the seven `application-entry` inputs separately with `--no-engine` and their own `--project` paths. Keep strict results separate from probes that accept semantic diagnostics.
+
+Compare two complete sets of `diagnose` reports from the same source revisions and paths. Include every shard of each run, separated by `--` between the two runs. The comparison rejects incomplete or overlapping ranges and mismatched units or analysis settings. It groups repeated diagnostics at one source range and lists newly reported, remaining and disappeared locations. One failed declaration can cause several downstream diagnostics. Verify any apparent fix in a full build.
+
+```bash
+node tests/dogfood/compare-diagnostics.mjs old-recker.json old-raffel.json -- new-recker.json new-raffel.json > changes.json
+node tests/dogfood/compare-diagnostics.mjs --markdown old-recker.json old-raffel.json -- new-recker.json new-raffel.json > checklist.md
+node tests/dogfood/compare-diagnostics.mjs --markdown --source-root <checkouts-directory> old-recker.json old-raffel.json -- new-recker.json new-raffel.json > locations.md
+```
+
+Use `--source-root` with the same checkouts that produced the reports. The checklist adds line numbers for local files inside that directory. Missing sources and files outside it keep their recorded paths and byte ranges.
+
+## Windows checkpoint for the December 13 run
+
+The local v126 driver produced Rust for all five previously working CLIs with `--no-engine`, no external FFI and no accepted semantic diagnostics. Rust 1.98.0 linked the executables for Windows x86-64. The three CLI harnesses below reproduced 38 matches with Node 24.15.0 and four with Bun 1.4.5, including the expected nonzero exits. This covers the offline cases listed below. The v132 driver emitted fresh Rust for those same five inputs and all five passed `rustc --emit=metadata`. The v142 driver repeated all five metadata checks. The v145 driver emitted fresh Rust for all five targets. The v145 executables matched all 42 CLI comparisons, including the four Red-dev cases against Bun.
+
+The v132 Recker run was stopped with 30.4 GiB of private memory during emission. A small reproduction with 12 consecutive synchronous conditionals in an async function emitted the common tail 4,096 times. The v134 planner emits it once and keeps branches with control transfers or suspension points separate. The v134 run reached the full list of unsupported suspension shapes. The local v134 differential run matched Node on 68 distinct programs.
+
+The v147 Recker run emitted 122,083,059 bytes of Rust in 841 seconds. Checking the generated file with Rust 1.98.0 and the SQLite runtime reported five errors. Three involved an async switch, one involved assignment to a class capture and one required an explicit dynamic receiver type. The v156 driver includes changes for those cases and emitted the full crate in 844 seconds. The memory sample in the project table covers the driver and excludes rustc.
+
+After linking, run `node tests/dogfood/recker-native.mjs <recker-checkout> <binary>`. This harness compares the local `--help` and `version short` commands. Avoid `--version` because Recker interprets it as an HTTP request.
+
+TypeScript 6.0.3 in the original Raffel checkout passed `node node_modules/typescript/bin/tsc --project tsconfig.json --noEmit`. A separate check with the CLI as the only executable root also passed. Loading every installed ambient package introduced the DOM declarations and reproduced TS2322 in `src/http/app.ts`. The pinned frontend also reported TS7031 for the default parameter of a contextually typed object method in `src/server/planner.ts`. The v162 strict build passed both checks without `--allow-semantic-errors` and then stopped at the EventEmitter base class in gRPC.
+
+A separate set of 36 local programs used the Node declarations from Raffel. With identical TypeScript inputs, the number matching Node 24.15.0 on exit status, stdout and stderr rose from 19 at v133 to 31 at v137, 34 at v139 and 36 at v142. Five v147 checks covered loopback GET and POST, Request bodies, URL-encoded data and invalid URL rejection. Request and Response copies cover buffered bodies. Cloning a live stream still needs a tee.
+
+The diagnostic runs used the same nine files, 73 units and declaration catalogs. Distinct source ranges fell from 147 at v104 to 105 at v129, 100 at v142, 96 at v147 and 83 at v157. The last comparison removed 13 locations in Raffel and added none. Recker accounts for 39 current ranges and Raffel for 44. Check the 23 locations with specific diagnostics first. The other 60 report only an unlowered binding and may include cascading errors. These counts describe isolated lowering with statement recovery. A successful full build can resolve bindings that are absent during isolated analysis.
+
+## Windows checkpoint for the December 11 run
+
+The starting compiler commit was 8ee4666f8a. Five original applications built with the Rust driver in strict mode. The release CLI matched Node 24.15.0 in 32 offline cases. Brain, RSP and redskilled each matched help and version, bringing the Node total to 38 matches in 38 cases. Red-dev matched Bun 1.4.5 in four separate cases. Recker and Raffel still require full builds.
+
+All 28 separate module entries produced validated IR. Of those, 24 passed strict checks and four Raffel modules allowed semantic diagnostics. The last module to pass was the brain MCP server. The results span several local compiler revisions. Repeat the survey and the application builds on one revision before a release.
+
+To collect all namespace receiver failures for one entry, set `JS_RUST_TRACE_PHASES=1` and run its normal build. Count distinct file and source ranges from the `receiver diagnostic` lines. The CLI and MCP server shared four calls in Zod v4. The server also used eight Zod v3 exports at 42 sites. The tests in `rust-native-namespace-factory` and `rust-native-namespace-static-copy` cover the positive cases. The Rust integration test `receiver_boundaries_preserve_previous_native_artifacts` checks that possible changes to the copied function still block compilation and preserve prior outputs.
+
+The AJV startup failure can be reproduced separately with a TypeScript entry that imports `"ajv/dist/vocabularies/draft7.js"` for its side effects and then prints `"ready"`. Use AJV 8.20.0 and Node 24.15.0. Before the fix, setting `JS_RUST_TRACE_TYPES=1` and `JS_RUST_TRACE_THROW=1` identified a failed array check for `format_1.default`. The native smoke test now prints `ready` and exits successfully. The self-contained `rust-native-commonjs-array-registry` fixture also verifies identity and mutation through the imported arrays. This test covers initialization only.
+
+## Recker checks
+
+Use the original checkout at `8501b56` with its installed tsx, Node 24 and the executable built from `src/cli/bootstrap.ts`. The Rust driver selects the SQLite runtime for this source. Preserve the same feature when checking or linking the emitted file manually.
+
+```sh
+node tests/dogfood/recker-native.mjs <recker-checkout> <native-executable>
+```
+
+The checks compare `--help` and `version short` byte for byte with Node, including stderr and the exit status. The reference version must match the checkout's package metadata. Keep `--version` out of this suite because this revision interprets it as a hostname and attempts a GET.
+
+## Red-dev checks
+
+Use the original checkout at `0b899f4`, Node 24.15.0 and Bun 1.4.5. Compare the native executable with Bun for `--help`, `--version`, `-h` and `-V`. The test also verifies that the original source explicitly requests Bun when run under Node. Each invocation gets its own temporary directory for cached and bundled files.
+
+```bash
+node tests/dogfood/red-dev-native.mjs <red-dev-checkout> <native-executable> <bun-executable>
+```
+
+## Brain, RSP and redskilled CLI checks
+
+Use Node 24.15.0 and the locked dependencies in the red-skills checkout. Build each original CLI with its application tsconfig and --no-engine. From the js-rust repository root, run the following commands.
+
+```bash
+node tests/dogfood/red-skills-cli-native.mjs <red-skills-checkout> brain <brain-executable>
+node tests/dogfood/red-skills-cli-native.mjs <red-skills-checkout> rsp <rsp-executable>
+node tests/dogfood/red-skills-cli-native.mjs <red-skills-checkout> redskilled <redskilled-executable>
+```
+
+These six offline checks compare stdout, stderr and exit status for --help and --version. Brain runs directly with tsx. The RSP and redskilled launchers use the URL pathname for argv[1] so their original entry guards run on Windows. The checks stop before the interactive UI and daemon operations.
+
+## Release CLI checks
+
+Use Node 24.15.0 and a checkout of `reddb-io/redskilled` at `dcc06b9` with its locked dependencies installed. Build `apps/release/src/cli.ts` with the Rust driver, `--project apps/release/tsconfig.json` and `--no-engine`. Run from the js-rust repository root.
+
+```bash
+node tests/dogfood/release-cli-native.mjs <redskilled-checkout> <native-executable>
+```
+
+The test compares stdout, stderr and exit status in 32 offline cases. It supplies the URL pathname as Node's `argv[1]` so the original CLI's entry guard also runs on Windows. Add `--quick` for six cases. The test excludes `run` and `watch`, which talk to GitHub.
 
 ## How to help
 
@@ -64,7 +167,38 @@ The detailed log of every fix, with the fixture that covers it, is in [`.red/cod
 
 ### Resource needs
 
-The large probes are heavy. The raffel CLI probe needs about 12 GB of free RAM for its roughly 35 minutes; red-dev's native build needs several GB of disk. On a smaller machine, run one heavy task at a time and keep Cargo at `-j 1`. A machine with more memory is the fastest way to move raffel forward right now.
+Run one build at a time through the repository limiter. On Windows it requires Python 3 on PATH and puts the command and its descendants in one Windows Job Object, including Cargo, rustc and the linker. The default committed memory limit is 3 GiB per invocation. The wrapper reports the peak on stderr. A denied allocation can appear in the reported peak. The budget excludes unrelated processes and the outer launcher. The Windows wrapper uses noninteractive stdin and does not apply the Linux CPU, I/O or swap settings. Calling the compiler directly bypasses the wrapper.
+
+```powershell
+$env:JS_RUST_LIMIT_MEMORY = "4G"
+node scripts/run-resource-limited.mjs -- cargo build --offline --manifest-path packages/compiler-rust/Cargo.toml --jobs 1
+node --test tests/dogfood/windows-build-job.test.mjs
+```
+
+Use `--emit chunks` to inspect module groups and static import cycles even if lowering is blocked. Use `--emit chunk-abi` after lowering succeeds to see cross-group references and the generated size of shared code. Setting `JS_RUST_NATIVE_RUST_MODULES=1` writes multiple Rust source modules within one crate. Rustc still processes the whole crate together.
+
+### Native crate builds and reuse
+
+Use a positive `--crate-bytes` budget to build the generated program as separate Cargo packages. The default build stays on the single-crate path. The example uses the Windows memory limiter, an already built native compiler, and a stable Cargo target directory. Use a separate output path for each program. Run one target at a time.
+
+```powershell
+$env:JS_RUST_LIMIT_MEMORY = "4G"
+$env:JS_RUST_TRACE_PHASES = "1"
+$env:JS_RUST_NATIVE_CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA "js-rust/native-programs"
+node scripts/run-resource-limited.mjs -- $compiler build $entry --project $project --no-engine --crate-bytes 2300000 --out $binary
+```
+
+For the complete seven-entry check, use Node 24 and the manifest generated by `tests/dogfood/original-survey.mjs`. Run `node tests/dogfood/native-crates.mjs <compiler> <manifest.json> <output-dir> <bun-executable>`. Append target names to select a subset. The runner limits each build and comparison independently, saves their logs, and writes `native-crates.json` after each target. On Windows the build result includes the job peak. On other platforms the runner reports a null peak. Build failures skip execution of any old binary and the runner proceeds to the next entry.
+
+On December 14, 2026, one Windows x64 run with Rust 1.98.0 and the example budget built all seven entries and recompiled all 221 generated packages. Dependencies could be cached. Recker had the highest peak at 3,731.7 MiB. Of 46 checks against Node 24.15.0 or Bun 1.4.5, 44 matched. Both failures were Raffel startup checks. The runner returns a nonzero status if any check fails. Inspect `build.code` and `compare.code` separately.
+
+To measure reuse, repeat the command in the same shell with a different output directory. Keep the input paths, Cargo directories, toolchain, flags and build script environment stable. Compare `build.built`, `build.fresh` and the executable hashes. When an unchanged app recompiles, inspect the first dependency in its build log. Set `CARGO_LOG=cargo::core::compiler::fingerprint=info` before running to trace invalidations.
+
+The translator runs in a separate process and stages the validated IR, Rust source and ownership map. It exits before the parent partitions Rust or launches Cargo. Cargo runs offline with one job. The shared crate owns runtime types, state and generic helpers. Function bodies and their private async frames stay together. The binary installs typed links between libraries, including cyclic calls, before starting the program. Large graphs split this setup into bridge crates of up to 96 tables with 48 imports each. Each bridge depends only on the libraries it connects. The byte budget applies to function groups before imports are added. A shared crate, a single large function and the final linker can each exceed that budget. Use the limiter for an enforced memory ceiling.
+
+The compiler stores a per-entry graph under `graphs-v1` in the native target directory. It writes unchanged files only once and keys generated libraries by source and manifest. Look for the trace line with the graph path and its `last-build.json` with built and fresh package names. Repeating a build still validates, lowers and emits the input. Cargo reuses whole packages, with rustc incremental mode disabled. Edits to shared types, the toolchain or partition boundaries can invalidate several libraries. Old graph versions occupy disk until removed. Never remove graphs while a build is active.
+
+Run `node tests/dogfood/module-sharing.mjs <diagnose-report.json>` to reuse a saved source graph. The report follows static imports from startup and each dynamic target. It groups modules reached by the same set of targets, so each source contributes bytes exactly once. The groups describe candidates for reuse. The byte counts measure original JS and TS and cannot predict the memory needed by rustc. Keep startup effects, lazy evaluation and static cycles intact when choosing crate boundaries.
 
 ## Open questions for the maintainer
 

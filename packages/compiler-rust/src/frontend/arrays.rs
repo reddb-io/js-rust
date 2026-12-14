@@ -336,14 +336,13 @@ impl Lowerer<'_> {
         }
         if value.ty() == Type::Dyn {
             let checked = self.checker.get_type_at_location(source);
-            let array = self.checker.is_array_type(checked)
+            // Builtin RegExp match results are live arrays, including in
+            // (text.match(re) || []).filter(...). Their extra fields make
+            // the checker report an interface instead of an Array type.
+            let array_arm = |id| self.checker.is_array_type(id) || self.is_regex_capture_type(id);
+            let array = array_arm(checked)
                 || (self.checker.ty(checked).flags.intersects(TypeFlags::UNION)
-                    && self
-                        .checker
-                        .ty(checked)
-                        .types()
-                        .iter()
-                        .any(|arm| self.checker.is_array_type(*arm)));
+                    && self.checker.ty(checked).types().iter().copied().any(array_arm));
             if array {
                 // The checker may prove an array while its heterogeneous
                 // element union has no closed native layout. The owning value
@@ -2347,6 +2346,21 @@ impl Lowerer<'_> {
                         .find(|statement| statement.kind() == SyntaxKind::ReturnStatement)
                         .filter(|statement| !statement.expression().is_nil())
                         .and_then(|statement| self.ty(statement.expression()).ok())
+                        .or_else(|| {
+                            // All returns can be nested in if/else branches.
+                            // Use the signature inferred from the complete body.
+                            match self.ty(callback).ok()? {
+                                Type::Func { ret, .. } => Some(*ret),
+                                _ => None,
+                            }
+                        })
+                        .or_else(|| {
+                            // Array.isArray can prove the receiver while the
+                            // JavaScript result is still any. Every returned
+                            // value then has to pass the normal boxing checks.
+                            (checked == Type::Dyn && parameter_abi::is_javascript(callback))
+                                .then_some(Type::Dyn)
+                        })
                 } else {
                     self.ty(body).ok()
                 };

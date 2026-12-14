@@ -34,7 +34,9 @@ enum State {
 
 #[derive(Clone, Default)]
 pub(super) struct FunctionGraph {
-    definitions: HashMap<u32, Definition>,
+    // Declaration discovery precedes lowering. Each speculative branch has
+    // its own queue and demand edges but sees the same source inventory.
+    definitions: std::sync::Arc<HashMap<u32, Definition>>,
     states: HashMap<u32, State>,
     pending: VecDeque<u32>,
     edges: Vec<Demand>,
@@ -49,7 +51,7 @@ impl FunctionGraph {
     }
     pub(super) fn declare(&mut self, symbol: u32, node: Node, file: String, name: String) {
         let ordinal = self.definitions.len();
-        self.definitions
+        std::sync::Arc::make_mut(&mut self.definitions)
             .entry(symbol)
             .and_modify(|d| d.nodes.push(node))
             .or_insert(Definition {
@@ -355,7 +357,8 @@ impl Lowerer<'_> {
         abi: Option<Type>,
         result: Option<Type>,
     ) -> Result<Option<Signature>, String> {
-        let Some(definition) = self.functions.demand(symbol, self.loc(site), kind) else {
+        let loc = self.loc(site);
+        let Some(definition) = self.functions.demand(symbol, loc, kind) else {
             return Ok(None);
         };
         if let Some(signature) = self.functions.signature(symbol) {
@@ -653,6 +656,25 @@ mod tests {
         assert!(graph.next().is_none());
         assert!(graph.signature(7).is_none());
         assert_eq!(graph.definitions[&7].ordinal, 0);
+    }
+
+    #[test]
+    fn forks_share_the_inventory_but_isolate_new_definitions_and_demands() {
+        let mut graph = FunctionGraph::default();
+        graph.declare(7, Node::NIL, "functions.ts".into(), "first".into());
+        let mut probe = graph.clone();
+        assert!(std::sync::Arc::ptr_eq(
+            &graph.definitions,
+            &probe.definitions
+        ));
+        probe.demand(7, site(), UseKind::Call).unwrap();
+        probe.enqueue(7, signature("f0"));
+        probe.declare(8, Node::NIL, "functions.ts".into(), "second".into());
+        assert!(!graph.contains(8));
+        assert!(graph.next().is_none());
+        assert!(graph.edges.is_empty());
+        assert_eq!(probe.next().unwrap().0, 7);
+        assert_eq!(probe.definitions[&8].ordinal, 1);
     }
 
     #[test]

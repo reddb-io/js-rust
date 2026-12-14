@@ -200,6 +200,22 @@ pub fn regex_hits(regex: &JsRegex, text: &JsString) -> bool {
     regex_find(regex, &units, 0, false).is_some()
 }
 
+fn regex_named_group_values(units: &[u16], matched: &regress::Match) -> Vec<(JsString, Option<JsString>)> {
+    let mut groups = Vec::new();
+    for (name, capture) in matched.named_groups() {
+        let text = capture.map(|range| string_from_utf16(&units[range]));
+        // Duplicate names in disjoint alternatives share one property.
+        if let Some((_, value)) = groups.iter_mut().find(|(key, _)| key == name) {
+            if text.is_some() {
+                *value = text;
+            }
+        } else {
+            groups.push((string(name), text));
+        }
+    }
+    groups
+}
+
 fn regex_match_row<T: ArrayElement>(
     units: &[u16],
     matched: &regress::Match,
@@ -256,7 +272,10 @@ pub fn regex_match<T: ArrayElement>(
     }
     matched.map(|matched| {
         let row = regex_match_row(&units, &matched, &capture);
-        array_set_regex_metadata(&row, matched.start() as f64, subject.clone(), regex.named_groups.clone());
+        array_set_regex_metadata(
+            &row, matched.start() as f64, subject.clone(), regex.named_groups.clone(),
+            regex_named_group_values(&units, &matched),
+        );
         row
     })
 }
@@ -290,7 +309,10 @@ fn regex_match_all_impl<T: ArrayElement>(
             array_push(indices, start as f64);
         }
         let row = regex_match_row(&units, &matched, &capture);
-        array_set_regex_metadata(&row, matched.start() as f64, subject.clone(), regex.named_groups.clone());
+        array_set_regex_metadata(
+            &row, matched.start() as f64, subject.clone(), regex.named_groups.clone(),
+            regex_named_group_values(&units, &matched),
+        );
         rows.push(row);
         position = if start == end {
             advance_string_index(&units, end, regex.unicode)
@@ -465,6 +487,23 @@ pub fn regex_replace_callback(
 include!("regex_replace.rs");
 
 pub fn regex_split(subject: &JsString, regex: &JsRegex, limit: f64) -> JsArray<JsString> {
+    regex_split_into(subject, regex, limit, |piece| {
+        piece.unwrap_or_else(|| {
+            throw_type_error(
+                "split() with an unmatched capture needs an undefined-capable result".to_owned(),
+            )
+        })
+    })
+}
+
+/// RegExp separators insert every capture, including a present undefined
+/// element for a group that did not participate in the match.
+pub fn regex_split_into<T: ArrayElement>(
+    subject: &JsString,
+    regex: &JsRegex,
+    limit: f64,
+    piece: impl Fn(Option<JsString>) -> T,
+) -> JsArray<T> {
     let limit = to_uint32(limit) as usize;
     if limit == 0 {
         return array_new(Vec::new());
@@ -474,7 +513,7 @@ pub fn regex_split(subject: &JsString, regex: &JsRegex, limit: f64) -> JsArray<J
         return if regex_find(regex, &units, 0, regex.sticky).is_some() {
             array_new(Vec::new())
         } else {
-            array_new(vec![empty_string()])
+            array_new(vec![piece(Some(empty_string()))])
         };
     }
     let mut pieces = Vec::new();
@@ -489,20 +528,20 @@ pub fn regex_split(subject: &JsString, regex: &JsRegex, limit: f64) -> JsArray<J
             continue;
         };
         let range = matched.range();
+        // An unanchored search can find a trailing zero-width match. Split
+        // only probes positions strictly before the end of the input.
+        if range.start == units.len() {
+            break;
+        }
         if range.end == previous {
             position = advance_string_index(&units, range.start, regex.unicode);
         } else {
-            pieces.push(string_from_utf16(&units[previous..range.start]));
+            pieces.push(piece(Some(string_from_utf16(&units[previous..range.start]))));
             if pieces.len() == limit {
                 return array_new(pieces);
             }
             for capture in &matched.captures {
-                let Some(capture) = capture else {
-                    throw_type_error(
-                        "split() with an unmatched capture needs an undefined-capable result".to_owned(),
-                    );
-                };
-                pieces.push(string_from_utf16(&units[capture.clone()]));
+                pieces.push(piece(capture.as_ref().map(|range| string_from_utf16(&units[range.clone()]))));
                 if pieces.len() == limit {
                     return array_new(pieces);
                 }
@@ -511,7 +550,7 @@ pub fn regex_split(subject: &JsString, regex: &JsRegex, limit: f64) -> JsArray<J
             position = previous;
         }
     }
-    pieces.push(string_from_utf16(&units[previous..]));
+    pieces.push(piece(Some(string_from_utf16(&units[previous..]))));
     array_new(pieces)
 }
 
@@ -579,7 +618,10 @@ pub fn regex_exec<T: ArrayElement>(regex: &JsRegex, subject: &JsString,
     if stateful { regex.last_index.set(matched.as_ref().map_or(0.0, |m| m.end() as f64)); }
     matched.map(|matched| {
         let row = regex_match_row(&units, &matched, &capture);
-        array_set_regex_metadata(&row, matched.start() as f64, subject.clone(), regex.named_groups.clone());
+        array_set_regex_metadata(
+            &row, matched.start() as f64, subject.clone(), regex.named_groups.clone(),
+            regex_named_group_values(&units, &matched),
+        );
         row
     })
 }

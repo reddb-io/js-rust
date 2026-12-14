@@ -14,3 +14,10 @@ const words = 'alpha beta'.match(/\w+/g) || [];
 console.log(words.length, words[1], words.map((word) => word.toUpperCase()).join('-'));
 const none = 'abc'.match(/\d/g) || [];
 console.log(none.length, JSON.stringify(none));
+
+function contacts(text: string): string[] {
+  const emailRegex = /[a-z]+@[a-z]+\.[a-z]+/g;
+  return (text.match(emailRegex) || []).filter(e => !e.endsWith(".png") && !e.endsWith(".jpg") && !e.endsWith(".webp"));
+}
+console.log(contacts("hi@x.dev pic@x.png you@x.net").join(","));
+console.log(contacts("nothing").length);

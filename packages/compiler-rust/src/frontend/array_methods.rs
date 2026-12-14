@@ -203,12 +203,12 @@ impl Lowerer<'_> {
             if argument.kind() == SyntaxKind::SpreadElement {
                 return Err(self.refuse(argument, "array sequence argument spreads are not ported"));
             }
-            let boolean_symbol = (matches!(name, "filter" | "find" | "findIndex")
+            let predicate_symbol = (matches!(name, "filter" | "find" | "findIndex")
                 && index == 0
                 && argument.kind() == SyntaxKind::Identifier)
                 .then(|| self.symbol(argument));
             let boolean_predicate =
-                boolean_symbol.is_some_and(|symbol| self.primitive_symbol(symbol, "Boolean", None));
+                predicate_symbol.is_some_and(|symbol| self.primitive_symbol(symbol, "Boolean", None));
             let value = if boolean_predicate {
                 // `filter(Boolean)` and `find(Boolean)` are standard truthy
                 // idioms. Represent the global Boolean call as an ordinary
@@ -286,6 +286,70 @@ impl Lowerer<'_> {
                         rest: false,
                     }),
                 )?
+            } else if name == "filter"
+                && index == 0
+                && argument.kind() == SyntaxKind::ArrowFunction
+                && !argument.modifier_flags().intersects(ModifierFlags::ASYNC)
+                && let Type::Array { elem } = values[0].ty()
+                && matches!(*elem, Type::Union { .. })
+                && *elem == self.regex_capture_slot()
+            {
+                // A missing split capture is an own element. Pass it to the
+                // predicate before applying truthiness to the return value.
+                self.closure(
+                    argument,
+                    Some(Type::Func {
+                        params: vec![*elem, Type::F64, values[0].ty()],
+                        ret: Box::new(Type::Dyn),
+                        rest: false,
+                    }),
+                )?
+            } else if matches!(name, "find" | "findIndex")
+                && index == 0
+                && !indices_are_defined
+                && let Some(predicate) = predicate_symbol
+                    .and_then(|symbol| self.functions.source_node(symbol))
+                && predicate.kind() == SyntaxKind::FunctionDeclaration
+                && predicate.parent().kind() == SyntaxKind::SourceFile
+                && !predicate.body().is_nil()
+                && predicate.asterisk_token().is_nil()
+                && !predicate.modifier_flags().intersects(ModifierFlags::ASYNC)
+                && predicate.type_parameters().is_empty()
+                && !receivers::reads_this(predicate)
+                && parameters::arguments_reference(predicate).is_none()
+                && (1..=3).contains(&predicate.parameters().len())
+                && predicate.parameters().into_iter().all(|param| {
+                    param.dot_dot_dot_token().is_nil()
+                        && param.name().kind() == SyntaxKind::Identifier
+                        && param.name().text() != "this"
+                })
+            {
+                // A named predicate may also be called elsewhere with its
+                // declared signature. Lower a separate callback body for the
+                // search, where a missing element is passed as undefined.
+                let file = source_file_info(get_source_file_of_node(predicate))
+                    .file_name
+                    .to_string();
+                let saved = std::mem::replace(&mut self.file, file);
+                // The checker describes T, but find also visits holes. Keep
+                // the owning value on reads inside this specialization only.
+                let element = self.symbol(predicate.parameters().get(0).name());
+                let original = self.planned_local_storage.insert(element, Type::Dyn);
+                let callback = self.closure(
+                    predicate,
+                    Some(Type::Func {
+                        params: vec![Type::Dyn, Type::F64, values[0].ty()],
+                        ret: Box::new(Type::Dyn),
+                        rest: false,
+                    }),
+                );
+                if let Some(layout) = original {
+                    self.planned_local_storage.insert(element, layout);
+                } else {
+                    self.planned_local_storage.remove(&element);
+                }
+                self.file = saved;
+                callback?
             } else if matches!(name, "find" | "findIndex")
                 && index == 0
                 && argument.kind() == SyntaxKind::ArrowFunction
@@ -493,7 +557,9 @@ impl Lowerer<'_> {
                 | Type::Set { .. }
                 // Middleware composition folds functions into a function.
                 | Type::Func { .. }
-        ) || matches!(initial_type, Type::Record { shape_id }
+        ) || matches!(initial_type, Type::Object { .. }
+            if self.dynamic_erasure_reason(&initial_type).is_none())
+            || matches!(initial_type, Type::Record { shape_id }
             if !self.records[shape_id].tuple
                 && self.dynamic_erasure_reason(&initial_type).is_none())
             || matches!(initial_type, Type::Union { union_id }
@@ -512,7 +578,7 @@ impl Lowerer<'_> {
             };
             return Err(self.refuse(
                 node,
-                &format!("array.reduce requires a scalar, collection, plain record or dynamic accumulator (got {represented})"),
+                &format!("array.reduce requires a scalar, collection, plain record, represented object or dynamic accumulator (got {represented})"),
             ));
         }
         let Type::Func { params, ret, rest } = values[1].ty() else {

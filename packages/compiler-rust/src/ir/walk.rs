@@ -1,5 +1,14 @@
 //! Exhaustive owned-IR traversal, including types of temporary expressions.
 use super::*;
+impl Stmt {
+    pub(crate) fn contains_await(&self) -> bool {
+        let mut found = false;
+        statements(std::slice::from_ref(self), &mut |expr| {
+            found |= matches!(expr, Expr::Await { .. });
+        });
+        found
+    }
+}
 impl Function {
     pub fn visit_expressions(&self, visitor: &mut impl FnMut(&Expr)) {
         statements(&self.body, visitor);

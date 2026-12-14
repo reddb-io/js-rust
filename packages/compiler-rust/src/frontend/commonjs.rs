@@ -29,6 +29,45 @@ pub(super) fn ambient(checker: &mut Checker, node: Node) -> bool {
         || is_declaration(&source_file_info(get_source_file_of_node(declaration)).file_name)
 }
 
+/// Node's ESM loader does not supply ambient require. Bun exposes require
+/// in both module formats. Lexical bindings keep normal reference semantics.
+pub(super) fn unbound_esm_require(checker: &mut Checker, call: Node) -> bool {
+    if call.is_nil() || call.kind() != SyntaxKind::CallExpression {
+        return false;
+    }
+    let ident = receivers::reference_node(call.expression());
+    if ident.kind() != SyntaxKind::Identifier
+        || ident.text() != "require"
+        || !ambient(checker, ident)
+        || created_require_binding(checker, ident)
+    {
+        return false;
+    }
+    // Bun and @types/node declarations can merge in one symbol. Inspect
+    // every declaration of this binding, not just the first value declaration.
+    let symbol = checker.get_symbol_at_location(ident, false);
+    if symbol.0 != 0
+        && checker.sym(symbol).declarations.iter().any(|decl| {
+            !decl.is_nil()
+                && source_file_info(get_source_file_of_node(*decl))
+                    .file_name
+                    .replace('\\', "/")
+                    .ends_with("/bun-types/globals.d.ts")
+        })
+    {
+        return false;
+    }
+    let file = get_source_file_of_node(call);
+    let info = source_file_info(file);
+    let filename = info.file_name.to_string();
+    let path = Path::new(&filename);
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some("mts" | "mjs") => true,
+        Some("ts" | "js") => receivers::package_type_module(path) && !is_module(file),
+        _ => false,
+    }
+}
+
 /// Whether `file` contains @protobufjs/inquire's bundler-proof require,
 /// `eval("quire".replace(/^/, "re"))` (or `eval("require")`).
 pub(crate) fn has_disguised_require(file: Node) -> bool {
@@ -253,7 +292,8 @@ pub(super) fn require_calls(
         }
         if node.kind() == SyntaxKind::CallExpression
             && node.expression().kind() == SyntaxKind::Identifier
-            && ((node.expression().text() == "require" && ambient(checker, node.expression()))
+            && ((node.expression().text() == "require" && ambient(checker, node.expression())
+                && !unbound_esm_require(checker, node))
                 || created_require_binding(checker, node.expression()))
         {
             let args = node.arguments();
@@ -311,6 +351,8 @@ pub(super) struct Graph {
     pub(super) native_declarations: HashSet<declarations::Key>,
     imports: HashMap<u32, (usize, Option<String>, Local)>,
     demanded_exports: HashMap<usize, HashSet<String>>,
+    // Only materialize static functions that escape through a named export.
+    pub(super) static_reads: HashMap<declarations::Key, HashSet<String>>,
     all_exports_demanded: HashSet<usize>,
     pruned_export_functions: HashSet<u32>,
 }
@@ -446,6 +488,7 @@ impl Lowerer<'_> {
         let mut json_files = plan
             .requires
             .values()
+            .chain(plan.dynamic_commonjs.values())
             .copied()
             .filter(|f| source_file_info(*f).file_name.ends_with(".json"))
             .collect::<Vec<_>>();
@@ -721,24 +764,25 @@ impl Lowerer<'_> {
             collect_aliases(self, *module, &mut aliases);
         }
 
-        for (index, key, _) in self.commonjs.imports.values() {
+        let graph = &mut *self.commonjs;
+        for (index, key, _) in graph.imports.values() {
             if let Some(key) = key {
-                self.commonjs
+                graph
                     .demanded_exports
                     .entry(*index)
                     .or_default()
                     .insert(key.clone());
             } else {
-                self.commonjs.all_exports_demanded.insert(*index);
+                graph.all_exports_demanded.insert(*index);
             }
         }
         // The namespace shape of import(CJS) is observed after evaluation and
         // may include both `default` and statically detected named exports.
         // Retain the complete export surface until demand analysis models the
         // namespace record field-by-field.
-        self.commonjs
+        graph
             .all_exports_demanded
-            .extend(self.commonjs.dynamic_imports.values().copied());
+            .extend(graph.dynamic_imports.values().copied());
 
         fn export_assignment(statement: Node) -> Option<(String, Node)> {
             if statement.kind() != SyntaxKind::ExpressionStatement {
@@ -761,6 +805,7 @@ impl Lowerer<'_> {
             Some((left.name().text().to_string(), expression.right()))
         }
 
+        let mut member_reads = HashMap::<usize, HashMap<String, HashSet<String>>>::new();
         fn scan(
             lowerer: &mut Lowerer<'_>,
             node: Node,
@@ -768,6 +813,7 @@ impl Lowerer<'_> {
             export: Option<&str>,
             aliases: &HashMap<u32, usize>,
             edges: &mut Vec<ExportDemandEdge>,
+            reads: &mut HashMap<usize, HashMap<String, HashSet<String>>>,
         ) {
             let demand = |lowerer: &mut Lowerer<'_>,
                           target: usize,
@@ -843,6 +889,34 @@ impl Lowerer<'_> {
                     } else {
                         lowerer.literal_property_key(node.argument_expression())
                     };
+                    // In `const f = ns.C.make`, C is a live property read,
+                    // not a lexical class reference. Keep that read intact.
+                    // The declaration will install make on C's property store.
+                    let access = node.parent();
+                    if let Some(key) = &member
+                        && matches!(
+                            access.kind(),
+                            SyntaxKind::PropertyAccessExpression
+                                | SyntaxKind::ElementAccessExpression
+                        )
+                        && access.expression() == node
+                        && !(access.parent().kind() == SyntaxKind::CallExpression
+                            && access.parent().expression() == access)
+                    {
+                        let name = if access.kind() == SyntaxKind::PropertyAccessExpression {
+                            Some(access.name().text().to_string())
+                        } else {
+                            lowerer.literal_property_key(access.argument_expression())
+                        };
+                        if let Some(name) = name {
+                            reads
+                                .entry(target)
+                                .or_default()
+                                .entry(key.clone())
+                                .or_default()
+                                .insert(name);
+                        }
+                    }
                     demand(lowerer, target, member, edges);
                     return;
                 }
@@ -862,7 +936,7 @@ impl Lowerer<'_> {
                 }
             }
             node.for_each_child(&mut |child| {
-                scan(lowerer, child, owner, export, aliases, edges);
+                scan(lowerer, child, owner, export, aliases, edges, reads);
                 false
             });
         }
@@ -874,9 +948,54 @@ impl Lowerer<'_> {
             }
             for statement in instance.file.statements() {
                 if let Some((export, value)) = export_assignment(statement) {
-                    scan(self, value, owner, Some(&export), &aliases, &mut edges);
+                    scan(
+                        self,
+                        value,
+                        owner,
+                        Some(&export),
+                        &aliases,
+                        &mut edges,
+                        &mut member_reads,
+                    );
                 } else {
-                    scan(self, statement, owner, None, &aliases, &mut edges);
+                    scan(
+                        self,
+                        statement,
+                        owner,
+                        None,
+                        &aliases,
+                        &mut edges,
+                        &mut member_reads,
+                    );
+                }
+            }
+        }
+        for (target, reads) in member_reads {
+            let file = self.commonjs.instances[target].file;
+            for statement in file.statements() {
+                let Some((key, value)) = export_assignment(statement) else {
+                    continue;
+                };
+                let Some(names) = reads.get(&key) else {
+                    continue;
+                };
+                if value.kind() != SyntaxKind::Identifier {
+                    continue;
+                }
+                let symbol = self.checker.get_symbol_at_location(value, false);
+                if symbol.0 == 0 {
+                    continue;
+                }
+                let declaration = self.checker.sym(symbol).value_declaration;
+                if !declaration.is_nil()
+                    && declaration.kind() == SyntaxKind::ClassDeclaration
+                    && declaration.parent() == file
+                {
+                    self.commonjs
+                        .static_reads
+                        .entry(declarations::Key::of(declaration))
+                        .or_default()
+                        .extend(names.iter().cloned());
                 }
             }
         }
@@ -1381,6 +1500,9 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn commonjs_value(&mut self, node: Node) -> Result<Option<Expr>, String> {
+        if unbound_esm_require(self.checker, node) {
+            return Ok(Some(self.unbound_require_error(node)));
+        }
         if let Some(module) = self
             .native_require_calls
             .get(&declarations::Key::of(node))

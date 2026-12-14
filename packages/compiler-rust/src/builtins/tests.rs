@@ -33,7 +33,15 @@ fn source_contracts_are_unique_and_bind_only_implemented_operations() {
                     include_str!("../buffer_values_support.rs"),
                     include_str!("../emit/process.rs"),
                     include_str!("../emit/values.rs"),
-                    include_str!("../emit/crypto_sign_support.rs")
+                    include_str!("../emit/buffer_encoding_support.rs"),
+                    include_str!("../emit/crypto_one_shot_support.rs"),
+                    include_str!("../emit/crypto_sign_support.rs"),
+                    include_str!("../emit/hrtime_support.rs"),
+                    include_str!("../emit/system_metrics_support.rs"),
+                    include_str!("../emit/readline_support.rs"),
+                    include_str!("../emit/path_parse_support.rs"),
+                    include_str!("../emit/util_inherits_support.rs"),
+                    include_str!("../emit/zlib_handle_support.rs"),
                 );
                 assert!(
                     helpers.contains(&format!("fn {name}(")),

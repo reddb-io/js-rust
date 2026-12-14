@@ -13,13 +13,14 @@ const testDir = import.meta.dirname;
 test("scr_f64_to_str matches Node String(x) on committed oracle cases", async () => {
   const buildDir = join(testDir, "build");
   await mkdir(buildDir, { recursive: true });
-  const bin = join(buildDir, "test_number");
+  const bin = join(buildDir, process.platform === "win32" ? "test_number.exe" : "test_number");
   await execFileAsync("clang", [
     "-std=c11", "-O2", "-Wall", "-Wextra",
     ...(process.platform === "linux" ? ["-D_GNU_SOURCE"] : []),
     "-o", bin,
     join(testDir, "test_number.c"),
     join(testDir, "../src/scr_number.c"),
+    ...(process.platform === "win32" ? [join(testDir, "../src/scr_win.c"), "-ladvapi32"] : []),
     ...(process.platform === "linux" ? ["-lm"] : []),
   ]);
   const { stderr } = await execFileAsync(bin, [join(testDir, "number-cases.txt")]);

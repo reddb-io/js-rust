@@ -75,8 +75,31 @@ mod tests {
 }
 
 impl Lowerer<'_> {
-    // The current split ABI contains strings only. Accept a capture only when
-    // its enclosing group necessarily participates in every match.
+    // TypeScript gives split() a string[] result even for alternatives with
+    // nonparticipating captures. Preserve these slots through inferred bindings.
+    pub(super) fn split_with_missing_captures(&mut self, source: Node) -> bool {
+        if source.is_nil() || source.kind() != SyntaxKind::CallExpression {
+            return false;
+        }
+        let member = source.expression();
+        if member.kind() != SyntaxKind::PropertyAccessExpression
+            || member.name().text() != "split"
+            || source.arguments().is_empty()
+        {
+            return false;
+        }
+        let receiver = self.checker.get_type_at_location(member.expression());
+        let separator = source.arguments().get(0);
+        let pattern = self.checker.get_type_at_location(separator);
+        self.checker
+            .ty(receiver)
+            .flags
+            .intersects(TypeFlags::STRING_LIKE)
+            && self.is_regex_type(pattern)
+            && !self.regex_split_strings_only(separator)
+    }
+
+    // Use the compact string-only ABI when no group can be absent.
     pub(super) fn regex_split_strings_only(&mut self, node: Node) -> bool {
         self.regex_split_strings_only_inner(node, &mut std::collections::HashSet::new())
     }

@@ -97,7 +97,7 @@ impl Lowerer<'_> {
             || !self.process_member(member.expression(), "stdin")
             || !matches!(
                 member.name().text(),
-                "on" | "removeListener" | "setRawMode" | "resume" | "pause" | "isPaused"
+                "on" | "off" | "removeListener" | "setRawMode" | "resume" | "pause" | "isPaused"
             )
         {
             return Ok(None);

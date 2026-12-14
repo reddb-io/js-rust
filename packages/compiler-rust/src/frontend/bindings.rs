@@ -581,50 +581,80 @@ impl Lowerer<'_> {
             } else if element.initializer().is_nil() {
                 body.push(self.publish_binding(name, value, mutable, module, element)?);
             } else {
-                // Materialize the property exactly once before evaluating its
-                // default. The shared formal-binding path supplies JS's lazy
-                // undefined-only test and preserves earlier binding visibility.
-                let formal = Param {
-                    local_id: format!("v{}", self.locals.len()),
-                    name: name.text().into(),
-                    r#type: value.ty(),
-                };
-                body.push(Stmt::VarDecl {
-                    local_id: formal.local_id.clone(),
-                    init: value,
-                    loc: self.loc(element),
-                });
-                body.extend(self.bind_parameter(Some(element), &formal)?);
-                let symbol = self.symbol(name);
-                if !mutable {
-                    // Default parameters use a mutable incoming slot. A const
-                    // binding needs its own immutable slot after that update.
-                    let incoming = self.bindings.get(&symbol).cloned().ok_or_else(|| {
-                        self.refuse(element, "default binding has no native storage")
-                    })?;
-                    let binding = Local {
-                        id: format!("v{}", self.locals.len()),
-                        name: name.text().into(),
-                        r#type: incoming.r#type.clone(),
-                        mutable: false,
-                        boxed: false,
-                    };
-                    body.push(Stmt::VarDecl {
-                        local_id: binding.id.clone(),
-                        init: self.construction_read(&incoming, element),
-                        loc: self.loc(element),
-                    });
-                    self.locals.push(binding.clone());
-                    self.bindings.insert(symbol, binding);
-                }
-                if formal.r#type == Type::Dyn {
-                    self.var_types.insert(symbol, Type::Dyn);
-                    self.var_defined.remove(&symbol);
-                }
+                body.extend(self.bind_default_element(element, value, mutable)?);
             }
         }
         Ok(body)
     }
+
+    pub(super) fn bind_default_element(
+        &mut self,
+        element: Node,
+        value: Expr,
+        mutable: bool,
+    ) -> Result<Vec<Stmt>, String> {
+        let name = element.name();
+        // Snapshot the property or iterator slot exactly once. The shared parameter path
+        // performs JavaScript's lazy, undefined-only default and exposes prior
+        // bindings to the initializer without exposing later bindings.
+        let formal = Param {
+            local_id: format!("v{}", self.locals.len()),
+            name: name.text().into(),
+            r#type: value.ty(),
+        };
+        let mut body = vec![Stmt::VarDecl {
+            local_id: formal.local_id.clone(),
+            init: value,
+            loc: self.loc(element),
+        }];
+        let symbol = self.symbol(name);
+        let cell = self
+            .bindings
+            .get(&symbol)
+            .filter(|local| {
+                local.boxed
+                    && local.r#type == Type::Dyn
+                    && self.recursive_functions.contains_key(&symbol)
+            })
+            .cloned();
+        body.extend(self.bind_parameter(Some(element), &formal)?);
+        if let Some(cell) = cell {
+            // The default was evaluated against a temporary incoming slot.
+            // Publish its final value in the cell already captured by closures.
+            let incoming = self
+                .bindings
+                .insert(symbol, cell)
+                .ok_or_else(|| self.refuse(element, "default binding has no native storage"))?;
+            let value = self.construction_read(&incoming, element);
+            body.push(self.publish_binding(name, value, mutable, false, element)?);
+        } else if !mutable {
+            let incoming = self
+                .bindings
+                .get(&symbol)
+                .cloned()
+                .ok_or_else(|| self.refuse(element, "default binding has no native storage"))?;
+            let binding = Local {
+                id: format!("v{}", self.locals.len()),
+                name: name.text().into(),
+                r#type: incoming.r#type.clone(),
+                mutable: false,
+                boxed: false,
+            };
+            body.push(Stmt::VarDecl {
+                local_id: binding.id.clone(),
+                init: self.construction_read(&incoming, element),
+                loc: self.loc(element),
+            });
+            self.locals.push(binding.clone());
+            self.bindings.insert(symbol, binding);
+        }
+        if formal.r#type == Type::Dyn {
+            self.var_types.insert(symbol, Type::Dyn);
+            self.var_defined.remove(&symbol);
+        }
+        Ok(body)
+    }
+
     pub(super) fn publish_binding(
         &mut self,
         name: Node,
@@ -646,7 +676,12 @@ impl Lowerer<'_> {
             }
             return Ok(Stmt::Assign {
                 local_id: local.id,
-                value,
+                value: Expr::LibCall {
+                    r#fn: "lexical.initialize".into(),
+                    args: vec![value],
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                },
                 initializes_global: false,
                 loc: self.loc(node),
             });
@@ -681,8 +716,7 @@ impl Lowerer<'_> {
                 if let Some(global) = self.globals.iter_mut().find(|global| global.id == local.id) {
                     global.mutable = true;
                 }
-                if let Some(binding) = self
-                    .module_bindings
+                if let Some(binding) = std::sync::Arc::make_mut(&mut self.module_bindings)
                     .values_mut()
                     .find(|binding| binding.id == local.id)
                 {

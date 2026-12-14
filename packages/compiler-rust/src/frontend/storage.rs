@@ -167,16 +167,17 @@ impl Lowerer<'_> {
                     mutable: false,
                     boxed: false,
                 };
+                let loc = self.loc(node);
                 self.globals.push(ir::Global {
                     id: local.id.clone(),
                     name: local.name.clone(),
                     r#type: local.r#type.clone(),
                     mutable: false,
-                    loc: self.loc(node),
+                    loc,
                 });
-                self.module_bindings.insert(symbol, local.clone());
+                std::sync::Arc::make_mut(&mut self.module_bindings).insert(symbol, local.clone());
                 self.add_default_alias(symbol, symbol, node)?;
-                self.default_exports
+                std::sync::Arc::make_mut(&mut self.default_exports)
                     .insert(declarations::Key::of(node), local);
             }
         }
@@ -371,6 +372,9 @@ impl Lowerer<'_> {
                             && !declaration.initializer().is_nil()
                             && (self.inferred_nonnull_array_element(declaration)
                                 || self.inferred_nonnull_array_removal(declaration)
+                                || self.is_proxy_new(primitives::primitive_source(
+                                    declaration.initializer(),
+                                ))
                                 || self.native_dynamic_result_call(declaration.initializer())
                                 || self.owning_function_result_call(declaration.initializer())
                                 || self.json_stringify_result(declaration.initializer())
@@ -488,6 +492,42 @@ impl Lowerer<'_> {
                                 storage = Ok(widened);
                             }
                         }
+                        if commonjs
+                            && name == declaration.name()
+                            && list.flags().intersects(NodeFlags::CONST)
+                            && declaration.type_().is_nil()
+                            && parameter_abi::is_javascript(declaration)
+                            && !declaration.initializer().is_nil()
+                            && declaration.initializer().kind() == SyntaxKind::ArrayLiteralExpression
+                            && let Ok(Type::Array { elem }) = &storage
+                            && let Type::Union { union_id } = elem.as_ref()
+                            && self.unions[*union_id].arms.len() > 1
+                            && self.unions[*union_id]
+                                .arms
+                                .iter()
+                                .all(|arm| matches!(arm, Type::Array { .. }))
+                            && declaration.initializer().elements().iter().any(|item| {
+                                if item.kind() != SyntaxKind::PropertyAccessExpression
+                                    || item.expression().kind() != SyntaxKind::Identifier
+                                {
+                                    return false;
+                                }
+                                let receiver = self.symbol(item.expression());
+                                self.module_bindings
+                                    .get(&receiver)
+                                    .is_some_and(|binding| binding.r#type == Type::Dyn)
+                            })
+                        {
+                            // CommonJS exports own their arrays. Structural inference can
+                            // drop a narrower array from the union (e.g. string[] beside
+                            // (string | Rule)[]). Keep the original handles in the table
+                            // so a read never requires a tag the producer did not emit.
+                            let ty = Type::Array {
+                                elem: Box::new(Type::Dyn),
+                            };
+                            self.var_types.insert(symbol, ty.clone());
+                            storage = Ok(ty);
+                        }
                         if name == declaration.name()
                             && !declaration.initializer().is_nil()
                             && (self
@@ -543,14 +583,15 @@ impl Lowerer<'_> {
             mutable,
             boxed: false,
         };
+        let loc = self.loc(name);
         self.globals.push(ir::Global {
             id: binding.id.clone(),
             name: binding.name.clone(),
             r#type: binding.r#type.clone(),
             mutable,
-            loc: self.loc(name),
+            loc,
         });
-        self.module_bindings.insert(symbol, binding.clone());
+        std::sync::Arc::make_mut(&mut self.module_bindings).insert(symbol, binding.clone());
         binding
     }
 }

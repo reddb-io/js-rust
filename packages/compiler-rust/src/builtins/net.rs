@@ -16,8 +16,23 @@ pub fn apis() -> Vec<Api> {
         &["tests/fixtures/net-socket/main.ts"],
     );
     socket.access = Access::Construct;
+    let mut block_list = Api::native(
+        "net",
+        "BlockList",
+        Lowering::Direct,
+        vec![Builtin {
+            ir: "net.blockListNew",
+            args: vec![],
+            result: Type::Dyn,
+            implementation: Implementation::Emitter("network"),
+        }],
+        "IPv4 and IPv6 address, range and subnet rules with string inputs",
+        &["tests/corpus/rust-native-net-block-list/main.ts"],
+    );
+    block_list.access = Access::Construct;
     vec![
         socket,
+        block_list,
         Api::native(
             "tls",
             "connect",

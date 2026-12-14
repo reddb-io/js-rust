@@ -33,7 +33,7 @@ void LLVMInitializeWebAssemblyAsmPrinter();
 }
 #endif
 
-namespace js-rust {
+namespace js_rust {
 
 void initializeTargets() {
   static bool Initialized = false;
@@ -123,4 +123,4 @@ std::unique_ptr<TargetMachine> createTargetMachine(StringRef TripleName,
       codeGenLevel(OptLevel)));
 }
 
-} // namespace js-rust
+} // namespace js_rust

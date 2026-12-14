@@ -197,15 +197,28 @@ impl Lowerer<'_> {
                                     .into_iter()
                                     .any(|parameter| self.closure_mentions(parameter, symbol)))
                     });
+                    // In `const [get] = state(() => get())` the callback
+                    // captures the cell before the tuple exists. A factory
+                    // may also run it immediately, while the cell is empty.
+                    let mut captured = false;
+                    let mut eager = false;
+                    self.delayed_mentions(
+                        declaration.initializer(),
+                        symbol,
+                        false,
+                        &mut captured,
+                        &mut eager,
+                    );
+                    let needs_cell = captured_by_hoisted || (captured && !eager);
                     if std::env::var_os("JS_RUST_TRACE_BINDINGS").is_some() {
                         eprintln!(
                             "js-rust: forward destructured candidate name={} symbol={} captured={}",
                             name.text(),
                             symbol,
-                            captured_by_hoisted
+                            needs_cell
                         );
                     }
-                    if !captured_by_hoisted {
+                    if !needs_cell {
                         continue;
                     }
                     let ty = self.storage_type(name)?;
@@ -231,17 +244,54 @@ impl Lowerer<'_> {
                     self.recursive_functions.insert(symbol, ty);
                     body.push(Stmt::VarDecl {
                         local_id: local.id,
-                        init: self.coerce(
-                            Expr::UnitLit {
-                                unit: "undefined",
-                                r#type: Type::Undefined,
-                                loc: self.loc(name),
-                            },
-                            Type::Dyn,
-                            name,
-                        )?,
+                        init: Expr::LibCall {
+                            r#fn: "lexical.empty".into(),
+                            args: vec![],
+                            r#type: Type::Dyn,
+                            loc: self.loc(name),
+                        },
                         loc: self.loc(name),
                     });
+                }
+            }
+        }
+        // A function hoisted for a forward reference can itself capture an
+        // earlier sibling. That sibling must also exist when the hoisted
+        // closure is built; repeat transitively before initializing any cells.
+        let mut local_functions = HashMap::new();
+        let mut required = HashSet::new();
+        for (index, statement) in statements.iter().copied().enumerate() {
+            if statement.kind() != SyntaxKind::FunctionDeclaration
+                || statement.name().kind() != SyntaxKind::Identifier
+            {
+                continue;
+            }
+            let symbol = self.symbol(statement.name());
+            if symbol == 0 || self.bindings.contains_key(&symbol) {
+                continue;
+            }
+            local_functions.insert(symbol, statement);
+            let mut captured = false;
+            let mut eager = false;
+            for earlier in &statements[..index] {
+                self.delayed_mentions(*earlier, symbol, false, &mut captured, &mut eager);
+            }
+            if captured || eager {
+                required.insert(symbol);
+            }
+        }
+        let candidates = local_functions.keys().copied().collect::<HashSet<_>>();
+        let mut pending = required.iter().copied().collect::<Vec<_>>();
+        while let Some(symbol) = pending.pop() {
+            let function = local_functions[&symbol];
+            let mut referenced = HashSet::new();
+            self.referenced_local_functions(function.body(), &candidates, &mut referenced);
+            for parameter in function.parameters() {
+                self.referenced_local_functions(parameter, &candidates, &mut referenced);
+            }
+            for dependency in referenced {
+                if required.insert(dependency) {
+                    pending.push(dependency);
                 }
             }
         }
@@ -266,6 +316,7 @@ impl Lowerer<'_> {
                 for earlier in &statements[..index] {
                     self.delayed_mentions(*earlier, symbol, false, &mut captured, &mut eager);
                 }
+                let forward_reference = captured;
                 if !captured && !eager {
                     captured = statements.iter().any(|function| {
                         function.kind() == SyntaxKind::FunctionDeclaration
@@ -286,6 +337,19 @@ impl Lowerer<'_> {
                 } else {
                     ty
                 };
+                // A later, non-hoisted declaration can capture the typed
+                // handle after initialization. It needs no erased placeholder.
+                // Keep the refusal for genuine forward and transitive uses.
+                if async_context::instance(&ty)
+                    && !forward_reference
+                    && list.flags().intersects(NodeFlags::CONST)
+                    && declaration.initializer().kind() == SyntaxKind::NewExpression
+                    && !required
+                        .iter()
+                        .any(|key| self.closure_mentions(local_functions[key], symbol))
+                {
+                    continue;
+                }
                 if matches!(
                     ty,
                     Type::Void | Type::Undefined | Type::Caught | Type::Classval { .. }
@@ -329,46 +393,6 @@ impl Lowerer<'_> {
                     init,
                     loc: self.loc(declaration),
                 });
-            }
-        }
-        // A function hoisted for a forward reference can itself capture an
-        // earlier sibling. That sibling must also exist when the hoisted
-        // closure is built; repeat transitively before initializing any cells.
-        let mut local_functions = HashMap::new();
-        let mut required = HashSet::new();
-        for (index, statement) in statements.iter().copied().enumerate() {
-            if statement.kind() != SyntaxKind::FunctionDeclaration
-                || statement.name().kind() != SyntaxKind::Identifier
-            {
-                continue;
-            }
-            let symbol = self.symbol(statement.name());
-            if symbol == 0 || self.bindings.contains_key(&symbol) {
-                continue;
-            }
-            local_functions.insert(symbol, statement);
-            let mut captured = false;
-            let mut eager = false;
-            for earlier in &statements[..index] {
-                self.delayed_mentions(*earlier, symbol, false, &mut captured, &mut eager);
-            }
-            if captured || eager {
-                required.insert(symbol);
-            }
-        }
-        let candidates = local_functions.keys().copied().collect::<HashSet<_>>();
-        let mut pending = required.iter().copied().collect::<Vec<_>>();
-        while let Some(symbol) = pending.pop() {
-            let function = local_functions[&symbol];
-            let mut referenced = HashSet::new();
-            self.referenced_local_functions(function.body(), &candidates, &mut referenced);
-            for parameter in function.parameters() {
-                self.referenced_local_functions(parameter, &candidates, &mut referenced);
-            }
-            for dependency in referenced {
-                if required.insert(dependency) {
-                    pending.push(dependency);
-                }
             }
         }
         let mut hoisted = Vec::new();
@@ -619,6 +643,31 @@ impl Lowerer<'_> {
             self.var_types.insert(symbol, widened);
             let value = self.expression(declaration.initializer())?;
             self.coerce(value, Type::Dyn, declaration.initializer())?
+        } else if flags.intersects(NodeFlags::CONST)
+            && declaration.type_().is_nil()
+            && declaration.initializer().kind() == SyntaxKind::CallExpression
+            && !parameter_abi::is_javascript(declaration)
+            && self.declared(declaration).is_none()
+            && let Type::Record { shape_id: checked } = &ty
+            && !self.records[*checked].fields.is_empty()
+            && self.records[*checked].fields.iter().all(|field| {
+                matches!(field.r#type, Type::Func { .. }) && field.name != callables::CALL_FIELD
+            })
+        {
+            // A captured factory result already lives in a dynamic cell.
+            // Store its owning method table. Rebuilding the checked graph's
+            // union tags here would change the callable representation.
+            let call = declaration.initializer();
+            let init = self.expression(call)?;
+            if let Type::Record { shape_id: actual } = init.ty()
+                && self.same_factory_methods(actual, *checked)
+            {
+                self.recursive_functions.insert(symbol, init.ty());
+                self.coerce(init, Type::Dyn, call)?
+            } else {
+                let value = self.coerce(init, ty, call)?;
+                self.coerce(value, Type::Dyn, call)?
+            }
         } else {
             let value = self.expected_expression(declaration.initializer(), ty)?;
             self.coerce(value, Type::Dyn, declaration.initializer())?

@@ -9,6 +9,14 @@ import { STRING_INDEX_METHODS, STR_METHODS } from "../surfaces.js";
 import { coerceStringSearchValue, defaultAfterUndefined, lowerOptionalArgument, lowerPositionArgument, lowerStaticallyUndefinedArgument, lowerStringSearchArgument, positionNumber } from "../optional-arguments.js";
 import { regexCaptureArray } from "../../../ir/regex-captures.js";
 
+// A builtin used as a JS value can lower to a string identity token.
+// Only an actual callback IR operand can be invoked for each match.
+function checkReplacementTemplate(lowerer: Lowerer, node: ts.Expression | undefined, value: IrExpr | undefined): void {
+  if (node && value?.type.kind === "string" && lowerer.checker.getCallSignatures(lowerer.typeOf(node)).length > 0) {
+    lowerer.unsupported("JSR1120", node, "function replacement values (replacements must be string templates)");
+  }
+}
+
 function lowerSplitLimitArg(lowerer: Lowerer, node: ts.Expression | undefined, loc: SrcLoc): IrExpr {
   const defaultValue: IrExpr = { kind: "numLit", value: 4294967295, type: F64, loc };
   return node ? lowerOptionalArgument(lowerer, node, F64, defaultValue) : defaultValue;
@@ -373,12 +381,11 @@ export function lowerRegexMethodCall(lowerer: Lowerer, call: ts.CallExpression,
     if (call.arguments.length > 1 || call.arguments.some(ts.isSpreadElement)) {
       lowerer.noLowering("RegExp.prototype.test with surplus or spread arguments", call);
     }
-    // The statefulness fence, at compile time where the flags are
-    // visible: a literal receiver (possibly parenthesized). Values that
-    // flow through variables hit the same fence at runtime.
+    // Backends without lastIndex reject stateful literals here. Values
+    // that flow through variables hit the same fence at runtime.
     let recv: ts.Expression = access.expression;
     while (ts.isParenthesizedExpression(recv)) recv = recv.expression;
-    if (ts.isRegularExpressionLiteral(recv)) {
+    if (!lowerer.statefulRegex && ts.isRegularExpressionLiteral(recv)) {
       const flags = recv.text.slice(recv.text.lastIndexOf("/") + 1);
       if (flags.includes("g") || flags.includes("y")) {
         lowerer.unsupported("JSR1121", call);
@@ -388,26 +395,22 @@ export function lowerRegexMethodCall(lowerer: Lowerer, call: ts.CallExpression,
     const args = [lowerRegexSubject(lowerer, call.arguments[0], loc)];
     return { kind: "regexIntrinsic", method: "test", receiver, args, type: BOOL, loc };
   }
-  // `re.exec(s)` for non-g/y regexes: spec-identical to `s.match(re)`
-  // (Symbol.match delegates to exec when lastIndex is out of play), so
-  // it lowers to the SAME match intrinsic with the operands swapped —
-  // the honest `string[] | null` slice, nonparticipating captures ""
-  // (match's documented rule). The g/y statefulness fence applies at
-  // compile time on literal receivers, exactly test()'s stance; values
-  // reaching the runtime with those flags abort there.
+  // Rust preserves lastIndex and match metadata through the exec intrinsic.
+  // Backends with only match support can use it for non-stateful regexes.
   if (receiverKind === "regex" && name === "exec") {
     if (call.arguments.length > 1 || call.arguments.some(ts.isSpreadElement)) return null;
     let recv: ts.Expression = access.expression;
     while (ts.isParenthesizedExpression(recv)) recv = recv.expression;
-    if (ts.isRegularExpressionLiteral(recv)) {
+    if (!lowerer.statefulRegex && ts.isRegularExpressionLiteral(recv)) {
       const flags = recv.text.slice(recv.text.lastIndexOf("/") + 1);
       if (flags.includes("g") || flags.includes("y")) {
-        lowerer.unsupported("JSR1121", call);
+        lowerer.unsupported("JSR1121", call, "'.exec()' on a regex with the 'g' or 'y' flag");
       }
     }
     const re = lowerReceiver();
     const subject = lowerRegexSubject(lowerer, call.arguments[0], loc);
     const resultT: IrType = { kind: "union", unionId: lowerer.unions.intern([regexCaptureArray(lowerer.unions), { kind: "nullT" }]) };
+    if (lowerer.statefulRegex) return { kind: "regexIntrinsic", method: "exec", receiver: re, args: [subject], type: resultT, loc };
     // The shared match intrinsic takes the string first; preserve exec's
     // receiver-before-subject evaluation order before swapping operands.
     const saved = lowerer.declareHiddenLocal("%execReceiver", re.type);
@@ -517,6 +520,7 @@ export function lowerRegexMethodCall(lowerer: Lowerer, call: ts.CallExpression,
     const args = name === "split"
       ? [lowerer.lowerExpr(arg0), lowerSplitLimitArg(lowerer, call.arguments[1], loc)]
       : call.arguments.map((a) => lowerer.lowerExpr(a));
+    if (name !== "split") checkReplacementTemplate(lowerer, call.arguments[1], args[1]);
     if (name !== "split" && args[1]?.type.kind !== "string") {
       const callback = args[1];
       if (name === "replace" && callback?.type.kind === "func" && callback.type.params.length === 1 &&
@@ -710,6 +714,9 @@ export function lowerStringMethodCall(lowerer: Lowerer, call: ts.CallExpression,
     return { kind: "call", callee: helper, args: [receiver, ...args], type: entry.result, loc };
   }
   const args = argumentNodes.map((a) => lowerer.lowerExpr(a));
+  if (entry.method === "replace" || entry.method === "replaceAll") {
+    checkReplacementTemplate(lowerer, argumentNodes[1], args[1]);
+  }
   return {
     kind: "strIntrinsic",
     method: entry.method,

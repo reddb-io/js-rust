@@ -342,6 +342,29 @@ impl Lowerer<'_> {
         }
         let checked = self.checker.get_type_at_location(node);
         if let Some(ty @ Type::Map { .. }) = self.type_id(checked) {
+            if matches!(&ty, Type::Map { key, value } if **key == Type::Dyn && **value == Type::Dyn)
+                && let Some(layout @ Type::Map { .. }) =
+                    self.projections.get(&declarations::Key::of(node))
+            {
+                return Some(layout.clone());
+            }
+            // Some generic calls leave new Map(getter()) at Map<any, any>
+            // even though the getter returns a concrete map. Recover that
+            // key/value layout only for an inferred copy constructor.
+            if matches!(&ty, Type::Map { key, value } if **key == Type::Dyn && **value == Type::Dyn)
+                && node.type_arguments().is_empty()
+                && node.arguments().len() == 1
+                && node.arguments().get(0).kind() == SyntaxKind::CallExpression
+                && node.parent().kind() == SyntaxKind::VariableDeclaration
+                && node.parent().type_().is_nil()
+                && node.parent().parent().flags().intersects(NodeFlags::CONST)
+            {
+                // Use the declaration projection for a JS implementation
+                // whose execution checker only sees an erased return value.
+                if let Ok(source @ Type::Map { .. }) = self.ty(node.arguments().get(0)) {
+                    return Some(source);
+                }
+            }
             return Some(ty);
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
@@ -480,7 +503,17 @@ impl Lowerer<'_> {
                     .iter()
                     .all(|arm| matches!(arm, Type::String | Type::F64 | Type::Bigint | Type::Symbol | Type::Bool))
         );
-        let key = if matches!(key, Type::Bigint | Type::Symbol) || primitive_key_union {
+        // Record keys compare by identity, including through a ReadonlyMap
+        // or another structural view. Use the original property store as
+        // the dynamic key, never its fields or a string conversion.
+        let record_key = matches!(&key, Type::Record { shape_id }
+            if !self.records[*shape_id].tuple
+                && !self.callables.contains_key(shape_id)
+                && !self.enum_shape(*shape_id)
+                && self.dynamic_erasure_reason(&key).is_none()
+                && !ir::contains_set(&key, &self.records, &self.unions));
+        let key = if matches!(key, Type::Bigint | Type::Symbol) || primitive_key_union || record_key
+        {
             Type::Dyn
         } else {
             key
@@ -1056,6 +1089,27 @@ impl Lowerer<'_> {
     pub(super) fn dictionary_set(&mut self, node: Node) -> Result<Stmt, String> {
         self.guard_raw_json_write(node)?;
         let member = node.left();
+        // (paths[key] as Record<string, Operation>)[method] = operation
+        // writes one property. It does not read or convert other properties
+        // (e.g. a string description) into Operations. Keep the owning
+        // record, including a missing index's undefined tag, for the write.
+        let mut receiver = member.expression();
+        while receiver.kind() == SyntaxKind::ParenthesizedExpression {
+            receiver = receiver.expression();
+        }
+        if matches!(receiver.kind(), SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression)
+            && let Ok(Type::Record { shape_id }) = self.ty(receiver)
+            && self.records[shape_id].index_value.is_some()
+            && self.records[shape_id].fields.is_empty()
+            && let Ok(Type::Record { shape_id: source }) = self.ty(receiver.expression())
+            && !self.records[source].tuple
+            && self.records[source].index_value.is_none()
+        {
+            let object = self.expression(receiver.expression())?;
+            let object = self.coerce(object, Type::Dyn, receiver.expression())?;
+            let key = self.dynamic_property_key_expression(member.argument_expression())?;
+            return self.dynamic_property_set(node, object, key);
+        }
         let obj = self.expression(member.expression())?;
         let obj = self.narrowed(obj, member.expression())?;
         self.dictionary_set_value(node, obj)
@@ -1127,7 +1181,20 @@ impl Lowerer<'_> {
             || matches!(obj.ty(), Type::Array { elem } if *elem == Type::Dyn)
         {
             if matches!(obj.ty(), Type::Func { .. }) {
-                self.function_member_key(member)?;
+                self.function_member_key(member, false)?;
+                // A typed object key may run user code during ToPropertyKey.
+                // Reject it before a cast can erase its conversion hooks.
+                let argument = member.argument_expression();
+                let source = self.checker.get_type_at_location(primitives::primitive_source(argument));
+                if self.checker.ty(source).flags.intersects(TypeFlags::OBJECT) {
+                    return Err(self.refuse(
+                        argument,
+                        "object keys on functions require a ToPropertyKey conversion",
+                    ));
+                }
+                let key = self.property_key_expression(argument)?;
+                let obj = self.coerce(obj, Type::Dyn, member)?;
+                return self.dynamic_property_set(node, obj, key);
             }
             let obj = self.coerce(obj, Type::Dyn, member)?;
             let key = self.dynamic_property_key_expression(member.argument_expression())?;

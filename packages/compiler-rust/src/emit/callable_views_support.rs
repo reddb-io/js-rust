@@ -114,6 +114,44 @@ fn native_construct_null(constructor: NativeValue) -> NativeValue {
     NativeValue::Object(object)
 }
 
+fn native_callable_get(function: runtime::Gc<NativeCallable>, key: runtime::JsString) -> NativeValue {
+    let special = matches!(key.well_formed_utf8(), Some("name" | "length" | "prototype"));
+    if !special {
+        native_function_data_key(&key);
+    }
+    let own = function.with(|data| {
+        data.properties.as_ref().expect("js-rust: cleared callable properties").with(|data| {
+            data.entries.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
+        })
+    });
+    if let Some(own) = own {
+        return own;
+    }
+    if !special {
+        return NativeValue::Undefined;
+    }
+    // During a CommonJS cycle a consumer may see the exported function
+    // before the declaring module makes its first lexical F.prototype read.
+    // Materialize the same object in the shared store on either path.
+    if let Some((name, length, ordinary)) =
+        function.with(native_callable_target_index).and_then(native_function_metadata)
+    {
+        return match key.well_formed_utf8() {
+            Some("name") => NativeValue::String(runtime::string(name)),
+            Some("length") => NativeValue::Number(length as f64),
+            Some("prototype") if ordinary => native_function_prototype(NativeValue::Callable(function)),
+            _ => NativeValue::Undefined,
+        };
+    }
+    if let Some(original) = function.with(native_callable_original) {
+        return native_value_get(original, key);
+    }
+    if key == "name" {
+        return NativeValue::String(runtime::string(""));
+    }
+    NativeValue::Undefined
+}
+
 fn native_function_prototype(constructor: NativeValue) -> NativeValue {
     let Some(store) = native_function_properties(&constructor) else {
         runtime::throw_type_error("value is not a constructor".into());
@@ -225,8 +263,29 @@ fn native_constructor_result_is_object(value: &NativeValue) -> bool {
 }
 
 fn native_construct_callable(constructor: NativeValue, args: Vec<NativeValue>) -> NativeValue {
+    if matches!(constructor, NativeValue::ObjectConstructor) {
+        return native_ordinary_object_construct(args);
+    }
     if matches!(constructor, NativeValue::RegexConstructor) {
         return native_regex_construct(args, true);
+    }
+    if matches!(constructor, NativeValue::WebConstructor(9)) {
+        // new alias(length), new alias(values) and new alias(buffer, offset, length)
+        // use the same storage and conversions as a direct Uint8Array call.
+        let mut args = args.into_iter();
+        let first = args.next().unwrap_or(NativeValue::Undefined);
+        if let NativeValue::ArrayBuffer(buffer) = first {
+            let offset = match args.next() {
+                None | Some(NativeValue::Undefined) => 0.0,
+                Some(value) => native_compare_number(&value),
+            };
+            let length = match args.next() {
+                None | Some(NativeValue::Undefined) => None,
+                Some(value) => Some(native_compare_number(&value)),
+            };
+            return native_bytes_value(runtime::bytes_typed_view::<u8>(&buffer, offset, length));
+        }
+        return native_bytes_value(native_u8_from_dynamic(first));
     }
     if matches!(constructor, NativeValue::DateConstructor) {
         runtime::throw_error_code("js-rust: constructing through the Date constructor value is not ported".into(), "JSR1031");

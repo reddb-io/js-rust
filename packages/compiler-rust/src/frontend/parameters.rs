@@ -6,6 +6,47 @@ pub(super) fn erased_rest(ty: &Type) -> bool {
         if matches!(params.as_slice(), [Type::Array { elem }] if **elem == Type::Dyn))
 }
 
+impl Lowerer<'_> {
+    /// A single generic rest slot whose elements and result are both
+    /// T | undefined can share the existing dynamic array/call contract.
+    /// Plain T[], constrained generics and tuple spreads have other ABIs.
+    pub(super) fn optional_generic_rest(&mut self, node: Node, params: &[Node]) -> bool {
+        let [param] = params else {
+            return false;
+        };
+        if node.kind() != SyntaxKind::FunctionDeclaration
+            || node.type_parameters().len() != 1
+            || !node.asterisk_token().is_nil()
+            || node.modifier_flags().intersects(ModifierFlags::ASYNC)
+            || param.name().kind() != SyntaxKind::Identifier
+            || param.type_().is_nil()
+            || node.type_().is_nil()
+        {
+            return false;
+        }
+        let parameter = node.type_parameters().into_iter().next().unwrap();
+        if !parameter.constraint().is_nil() {
+            return false;
+        }
+        let parameter_type = self.checker.get_type_at_location(parameter.name());
+        let array = self.checker.get_type_from_type_node_exported(param.type_());
+        if !self.checker.is_array_type(array) {
+            return false;
+        }
+        let element = self.checker.get_element_type_of_array_type(array);
+        let result = self.checker.get_type_from_type_node_exported(node.type_());
+        if element != result || !self.checker.ty(element).flags.intersects(TypeFlags::UNION) {
+            return false;
+        }
+        let arms = self.checker.ty(element).types();
+        arms.len() == 2
+            && arms.contains(&parameter_type)
+            && arms
+                .iter()
+                .any(|id| self.checker.ty(*id).flags.intersects(TypeFlags::UNDEFINED))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -235,6 +276,18 @@ impl Lowerer<'_> {
         if self.data_bindings.contains(&symbol) {
             return Ok(Type::Dyn);
         }
+        // An unchecked public JS callback can receive null or undefined
+        // through an erased member call even when JSDoc only lists a record.
+        // A leading presence check must run before any record projection.
+        if matches!(ty, Type::Record { .. })
+            && symbol != 0
+            && parameter_abi::is_javascript(node)
+            && node.initializer().is_nil()
+            && node.name().kind() == SyntaxKind::Identifier
+            && self.has_record_presence_guard(node, symbol)
+        {
+            return Ok(Type::Dyn);
+        }
         if parameter_abi::is_javascript(node)
             && !node.initializer().is_nil()
             && node.initializer().kind() == SyntaxKind::NullKeyword
@@ -302,7 +355,26 @@ impl Lowerer<'_> {
         })
     }
 
-    /// Whether the parameter's own function assigns `null` to it.
+    fn has_record_presence_guard(&mut self, parameter: Node, symbol: u32) -> bool {
+        let body = parameter.parent().body();
+        if body.is_nil() || body.kind() != SyntaxKind::Block {
+            return false;
+        }
+        let Some(first) = body.statements().into_iter().next() else {
+            return false;
+        };
+        if first.kind() != SyntaxKind::IfStatement {
+            return false;
+        }
+        let mut condition = receivers::reference_node(first.expression());
+        if condition.kind() == SyntaxKind::PrefixUnaryExpression
+            && condition.operator() == SyntaxKind::ExclamationToken
+        {
+            condition = receivers::reference_node(condition.operand());
+        }
+        condition.kind() == SyntaxKind::Identifier && self.symbol(condition) == symbol
+    }
+
     fn parameter_typeof_other(&mut self, parameter: Node, symbol: u32, ty: &Type) -> bool {
         fn visit_tag(lowerer: &mut Lowerer, node: Node, symbol: u32, tag: &str, found: &mut bool) {
             if *found || node.is_nil() {
@@ -435,7 +507,7 @@ impl Lowerer<'_> {
         found
     }
 
-    fn undefined_tag(&self, ty: &Type) -> Option<(usize, usize)> {
+    pub(super) fn undefined_tag(&self, ty: &Type) -> Option<(usize, usize)> {
         let Type::Union { union_id } = ty else {
             return None;
         };

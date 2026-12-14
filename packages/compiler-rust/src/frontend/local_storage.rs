@@ -1209,6 +1209,61 @@ impl Lowerer<'_> {
         })
     }
 
+    pub(super) fn same_factory_methods(&self, actual: usize, checked: usize) -> bool {
+        let source = &self.records[actual];
+        let target = &self.records[checked];
+        !source.tuple
+            && !target.tuple
+            && source.index_value.is_none()
+            && target.index_value.is_none()
+            && source.fields.len() == target.fields.len()
+            && source.fields.iter().zip(&target.fields).all(|(a, b)| {
+                let (
+                    Type::Func {
+                        params: left,
+                        rest: lr,
+                        ret: lret,
+                    },
+                    Type::Func {
+                        params: right,
+                        rest: rr,
+                        ret: rret,
+                    },
+                ) = (&a.r#type, &b.r#type)
+                else {
+                    return false;
+                };
+                a.name == b.name
+                    && a.name != callables::CALL_FIELD
+                    && lr == rr
+                    && (lret == rret || self.same_factory_result_fields(lret, rret))
+                    && left.len() == right.len()
+                    && left.iter().zip(right).all(|(l, r)| {
+                        l == r
+                            || matches!((l, r), (Type::Union { .. }, Type::Union { .. }))
+                            || self.same_factory_result_fields(l, r)
+                    })
+            })
+    }
+
+    // Only used for unannotated const bindings of factory calls. We keep
+    // the producer's actual callable and result ABI throughout, including
+    // nested union tags. No value is cast to the consumer's field types.
+    fn same_factory_result_fields(&self, actual: &Type, checked: &Type) -> bool {
+        let (Type::Record { shape_id: a }, Type::Record { shape_id: b }) = (actual, checked) else {
+            return false;
+        };
+        let (left, right) = (&self.records[*a], &self.records[*b]);
+        !left.tuple
+            && !right.tuple
+            && !self.callables.contains_key(a)
+            && !self.callables.contains_key(b)
+            && left.index_value.is_none()
+            && right.index_value.is_none()
+            && !left.fields.is_empty()
+            && left.fields.iter().map(|f| &f.name).eq(right.fields.iter().map(|f| &f.name))
+    }
+
     pub(super) fn call_record_storage(&self, source: &Type, inferred: &Type) -> bool {
         if !matches!(source, Type::Record { .. }) {
             return false;

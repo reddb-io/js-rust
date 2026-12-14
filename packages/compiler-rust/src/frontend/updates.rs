@@ -293,6 +293,27 @@ impl Lowerer<'_> {
         })
     }
 
+    // The local and class-field paths use string_value for the RHS. It
+    // handles both UTF-8 Buffer text and comma-joined typed array elements,
+    // including strings and bytes arriving as different arms of a union.
+    fn string_assignment_operand(&self, ty: &Type) -> bool {
+        !self.native_type_contains(ty, |ty| {
+            !matches!(
+                ty,
+                Type::String
+                    | Type::Bytes { .. }
+                    | Type::Bigint
+                    | Type::F64
+                    | Type::Bool
+                    | Type::Null
+                    | Type::Undefined
+                    | Type::Void
+                    | Type::Dyn
+                    | Type::Union { .. }
+            )
+        })
+    }
+
     pub(super) fn compound_numeric_operand(
         &mut self,
         value: Expr,
@@ -668,20 +689,7 @@ impl Lowerer<'_> {
             right
         };
         let right_numeric = self.numeric_operand_domain(&right.ty()) || right.ty() == Type::Void;
-        let right_stringable = !self.native_type_contains(&right.ty(), |ty| {
-            !matches!(
-                ty,
-                Type::String
-                    | Type::Bigint
-                    | Type::F64
-                    | Type::Bool
-                    | Type::Null
-                    | Type::Undefined
-                    | Type::Void
-                    | Type::Dyn
-                    | Type::Union { .. }
-            )
-        });
+        let right_stringable = self.string_assignment_operand(&right.ty());
         if (string && !right_stringable) || (!string && !right_numeric) {
             return Err(self.refuse(node, "compound class operand domain is not ported"));
         }
@@ -1185,20 +1193,7 @@ impl Lowerer<'_> {
             right
         };
         let right_numeric = self.numeric_operand_domain(&right.ty()) || right.ty() == Type::Void;
-        let right_stringable = !self.native_type_contains(&right.ty(), |ty| {
-            !matches!(
-                ty,
-                Type::String
-                    | Type::Bigint
-                    | Type::F64
-                    | Type::Bool
-                    | Type::Null
-                    | Type::Undefined
-                    | Type::Void
-                    | Type::Dyn
-                    | Type::Union { .. }
-            )
-        });
+        let right_stringable = self.string_assignment_operand(&right.ty());
         if (string && !right_stringable) || (!string && !right_numeric) {
             return Err(self.refuse(
                 node,
@@ -1817,6 +1812,7 @@ impl Lowerer<'_> {
                         self.refuse(node, "closed record updates require a literal property key")
                     })?;
                     if operand.expression().kind() == SyntaxKind::NonNullExpression
+                        && self.nullable_record(&obj.ty()).is_none()
                         && let Type::Union { union_id } = obj.ty()
                     {
                         let present = self.unions[union_id]
@@ -1893,14 +1889,15 @@ impl Lowerer<'_> {
                             storage,
                         )
                     } else {
-                        let Type::Record { shape_id } = obj.ty() else {
-                            return Err(self.refuse(
-                            node,
-                            &format!(
-                                "update reference requires a closed native record or represented class field; indexed containers are not ported; found {:?}",
-                                obj.ty()
-                            ),
-                        ));
+                        let nullable = self.nullable_record(&obj.ty());
+                        let shape_id = match (obj.ty(), nullable) {
+                            (Type::Record { shape_id }, _) | (_, Some((_, _, shape_id))) => shape_id,
+                            (other, _) => return Err(self.refuse(
+                                node,
+                                &format!(
+                                    "update reference requires a closed native record or represented class field; indexed containers are not ported; found {other:?}"
+                                ),
+                            )),
                         };
                         if self.enum_shape(shape_id)
                             || self.callables.contains_key(&shape_id)
@@ -1921,12 +1918,28 @@ impl Lowerer<'_> {
                         // GetValue and PutValue use the same owning receiver even if
                         // evaluating it mutates another source binding.
                         let obj = self.update_temp(obj, &mut stmts, node);
-                        let value = Expr::RecordGet {
-                            obj: Box::new(obj.clone()),
-                            shape_id: format!("r{shape_id}"),
-                            field: name,
-                            r#type: field.r#type.clone(),
-                            loc: loc.clone(),
+                        let (obj, value) = if let Some((union_id, tag, _)) = nullable {
+                            // An indexed read can still be absent. Check it before
+                            // ToNumeric, then write through the same captured handle.
+                            let value =
+                                self.nullable_record_get_named(operand, obj.clone(), &name)?;
+                            let receiver = Expr::UnionNarrow {
+                                union_id: format!("u{union_id}"),
+                                tag,
+                                value: Box::new(obj),
+                                r#type: Type::Record { shape_id },
+                                loc: loc.clone(),
+                            };
+                            (receiver, value)
+                        } else {
+                            let value = Expr::RecordGet {
+                                obj: Box::new(obj.clone()),
+                                shape_id: format!("r{shape_id}"),
+                                field: name,
+                                r#type: field.r#type.clone(),
+                                loc: loc.clone(),
+                            };
+                            (obj, value)
                         };
                         let storage = field.r#type.clone();
                         (

@@ -10,7 +10,8 @@ test.each(["regex-stateful/main.ts", "npm-static/is-extglob-native/main.ts"])("R
   const entry = join(import.meta.dirname, "../fixtures", program);
   const outDir = mkdtempSync(join(tmpdir(), "js-rust-regex-state-"));
   try {
-    const result = await compile(entry, { backend: "rust", allowEngine: false, npmStatic: "auto", typeAcquisition: { mode: "local" }, outDir, outPath: join(outDir, "program") });
+    const executable = process.platform === "win32" ? "program.exe" : "program";
+    const result = await compile(entry, { backend: "rust", allowEngine: false, npmStatic: "auto", typeAcquisition: { mode: "local" }, outDir, outPath: join(outDir, executable) });
     expect(result.ok, result.ok ? undefined : JSON.stringify(result.diagnostics)).toBe(true);
     if (!result.ok) return;
     expect(result.execution.engine).toBe("none");

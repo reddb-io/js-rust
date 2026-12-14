@@ -295,6 +295,28 @@ impl Lowerer<'_> {
         let stable_facts = self.immutable_var_facts();
         self.var_defined = stable_facts.clone();
         let value = self.condition_value(node.expression())?;
+        // Suspend inside the loop so the first test and every continue
+        // execute the same await. An assignment expression already owns
+        // its temporary and store, including the final falsy value.
+        let mut test = Vec::new();
+        let value = match value {
+            Expr::Await { .. } => self.update_temp(value, &mut test, node.expression()),
+            Expr::Sequence { stmts, result, .. }
+                if stmts.iter().any(|stmt| {
+                    matches!(
+                        stmt,
+                        Stmt::VarDecl {
+                            init: Expr::Await { .. },
+                            ..
+                        }
+                    )
+                }) =>
+            {
+                test = stmts;
+                *result
+            }
+            _ => value,
+        };
         let cond = self.condition(value, node.expression())?;
         if let Some(symbols) = self.guarded_vars(node.expression(), true) {
             self.var_defined.extend(symbols);
@@ -302,6 +324,29 @@ impl Lowerer<'_> {
         let body = self.statement(node.statement())?;
         self.bindings = bindings;
         self.var_defined = stable_facts;
+        let (cond, body) = if test.is_empty() {
+            (cond, body)
+        } else {
+            let loc = self.loc(node.expression());
+            test.push(Stmt::If {
+                cond,
+                then: vec![],
+                else_: Some(vec![Stmt::Break {
+                    target_depth: 0,
+                    loc: loc.clone(),
+                }]),
+                loc: loc.clone(),
+            });
+            test.extend(body);
+            (
+                Expr::BoolLit {
+                    value: true,
+                    r#type: Type::Bool,
+                    loc,
+                },
+                test,
+            )
+        };
         Ok(vec![Stmt::While {
             cond,
             body,

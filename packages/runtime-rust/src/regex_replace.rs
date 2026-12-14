@@ -64,18 +64,7 @@ pub fn regex_replace_captures(
                     .map(|range| string_from_utf16(&units[range.clone()]))
             })
             .collect();
-        let mut groups = Vec::new();
-        for (name, capture) in matched.named_groups() {
-            let text = capture.map(|range| string_from_utf16(&units[range]));
-            // Duplicate names in disjoint alternatives share one property.
-            if let Some((_, value)) = groups.iter_mut().find(|(key, _)| key == name) {
-                if text.is_some() {
-                    *value = text;
-                }
-            } else {
-                groups.push((string(name), text));
-            }
-        }
+        let groups = regex_named_group_values(&units, &matched);
         let value = replacement(RegexReplacementMatch {
             matched: string_from_utf16(&units[range.clone()]),
             captures,

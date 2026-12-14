@@ -1,5 +1,10 @@
 type ChildTrace = Rc<dyn for<'a> Fn(&mut Tracer<'a>)>;
 
+struct ChildSpawnListener {
+    invoke: Rc<dyn Fn()>,
+    trace: ChildTrace,
+}
+
 struct ChildExitListener {
     invoke: Rc<dyn Fn(Option<f64>, Option<JsString>)>,
     trace: ChildTrace,
@@ -8,6 +13,18 @@ struct ChildExitListener {
 struct ChildErrorListener {
     invoke: Rc<dyn Fn(JsError)>,
     trace: ChildTrace,
+}
+
+// Each process owns its JS stream wrappers, including any properties
+// attached by the caller. Keep their GC edges visible across callbacks.
+trait ChildPipeValue: Trace {
+    fn pipe_any(&self) -> &dyn Any;
+}
+
+impl<T: Trace + 'static> ChildPipeValue for T {
+    fn pipe_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 pub struct ChildData {
@@ -24,11 +41,14 @@ pub struct ChildData {
     windows_exit_signal: Option<JsString>,
     settled: bool,
     referenced: bool,
+    pipe_values: [Option<Box<dyn ChildPipeValue>>; 3],
     stdin: Option<JsChildWriter>,
     stdout: Option<JsChildStream>,
     stderr: Option<JsChildStream>,
     ipc: Option<JsChildIpc>,
     pending_exit: Option<(Option<f64>, Option<JsString>)>,
+    // Present only between successful process creation and its spawn tick.
+    spawn_listeners: Option<Vec<ChildSpawnListener>>,
     exit_listeners: Vec<ChildExitListener>,
     close_listeners: Vec<ChildExitListener>,
     error_listeners: Vec<ChildErrorListener>,
@@ -41,6 +61,14 @@ impl Trace for ChildData {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         if let Some(promise) = &self.bun_exited {
             tracer.edge(promise);
+        }
+        for value in self.pipe_values.iter().flatten() {
+            value.trace(tracer);
+        }
+        if let Some(listeners) = &self.spawn_listeners {
+            for listener in listeners {
+                (listener.trace)(tracer);
+            }
         }
         for listener in &self.exit_listeners {
             (listener.trace)(tracer);
@@ -68,6 +96,8 @@ impl Trace for ChildData {
 
 impl ClearEdges for ChildData {
     fn clear_edges(&mut self) {
+        self.pipe_values = [None, None, None];
+        self.spawn_listeners = None;
         self.exit_listeners.clear();
         self.close_listeners.clear();
         self.error_listeners.clear();
@@ -332,12 +362,26 @@ fn child_register(
         stderr,
         ipc: None,
         pending_exit: None,
+        pipe_values: [None, None, None],
+        spawn_listeners: pid.map(|_| Vec::new()),
         exit_listeners: Vec::new(),
         close_listeners: Vec::new(),
         error_listeners: Vec::new(),
         ext: std::collections::HashMap::new(),
     });
     ASYNC_CHILDREN.with(|children| children.borrow_mut().push(child.clone()));
+    if pid.is_some() {
+        // Queue at creation so user ticks queued after spawn() and the first
+        // stream/exit poll see the event already delivered, even on fast exits.
+        let child = child.clone();
+        process_next_tick(Box::new(move || {
+            // Close registration and release the borrow before invoking JS.
+            let listeners = child.with_mut(|child| child.spawn_listeners.take());
+            for listener in listeners.unwrap_or_default() {
+                (listener.invoke)();
+            }
+        }));
+    }
     child
 }
 
@@ -621,6 +665,25 @@ pub fn child_ext_get<T: 'static + Clone>(child: &JsChild, name: &str) -> T {
     }
 }
 
+/// Preserve object identity across typed and dynamic reads of a Node pipe.
+/// Construct the wrapper without holding a borrow of the process handle.
+pub fn child_pipe_value<T: Trace + Clone + 'static>(
+    child: &JsChild,
+    fd: usize,
+    make: impl FnOnce() -> T,
+) -> T {
+    if let Some(value) = child.with(|child| {
+        child.pipe_values[fd]
+            .as_deref()
+            .and_then(|value| value.pipe_any().downcast_ref::<T>().cloned())
+    }) {
+        return value;
+    }
+    let value = make();
+    child.with_mut(|child| child.pipe_values[fd] = Some(Box::new(value.clone())));
+    value
+}
+
 pub fn child_stdin(child: &JsChild) -> Option<JsChildWriter> {
     child.with(|child| child.stdin.clone())
 }
@@ -877,6 +940,17 @@ pub fn process_kill_num(pid: f64, signal: f64) -> bool {
     process_kill_send(pid, &(signal as i32).to_string())
 }
 
+pub fn child_on_spawn(child: &JsChild, callback: Rc<dyn Fn()>, trace: ChildTrace) {
+    child.with_mut(|child| {
+        if let Some(listeners) = &mut child.spawn_listeners {
+            listeners.push(ChildSpawnListener {
+                invoke: callback,
+                trace,
+            });
+        }
+    });
+}
+
 pub fn child_on_exit(
     child: &JsChild,
     callback: Rc<dyn Fn(Option<f64>, Option<JsString>)>,
@@ -1095,5 +1169,114 @@ fn children_finish() {
     let children = ASYNC_CHILDREN.with(|children| std::mem::take(&mut *children.borrow_mut()));
     for child in children {
         child.with_mut(ClearEdges::clear_edges);
+    }
+}
+
+#[cfg(test)]
+mod child_spawn_event_tests {
+    use super::*;
+
+    #[test]
+    fn child_spawn_tick_precedes_data_and_exit_and_closes_registration() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let node = std::env::var("JS_RUST_TEST_NODE").unwrap_or_else(|_| "node".into());
+        let child = child_spawn_options(
+            &string(&node),
+            &array_new(vec![
+                string("-e"),
+                string("process.stdout.write('x'); process.exitCode = 7"),
+            ]),
+            0.0,
+            3.0,
+            0.0,
+            0.0,
+            0.0,
+            false,
+            false,
+            &array_new(Vec::new()),
+            &string(""),
+        );
+        assert!(child_pid(&child).is_some());
+        // A user tick queued before attaching listeners still runs after spawn.
+        let tick = events.clone();
+        let later = child.clone();
+        process_next_tick(Box::new(move || {
+            tick.borrow_mut().push("tick");
+            child_on_spawn(&later, Rc::new(|| panic!("late listener")), Rc::new(|_| {}));
+        }));
+        let first = events.clone();
+        let inside = child.downgrade();
+        let traces = Rc::new(Cell::new(0));
+        let traced = traces.clone();
+        child_on_spawn(
+            &child,
+            Rc::new(move || {
+                first.borrow_mut().push("first");
+                child_on_spawn(
+                    &inside.upgrade().unwrap(),
+                    Rc::new(|| panic!("reentrant listener")),
+                    Rc::new(|_| {}),
+                );
+            }),
+            Rc::new(move |_| traced.set(traced.get() + 1)),
+        );
+        let second = events.clone();
+        child_on_spawn(
+            &child,
+            Rc::new(move || second.borrow_mut().push("second")),
+            Rc::new(|_| {}),
+        );
+        let data = events.clone();
+        child_stream_on_data(
+            &child_stdout(&child).unwrap(),
+            Rc::new(move |_| data.borrow_mut().push("data")),
+            Rc::new(|_| {}),
+            false,
+        );
+        let exit = events.clone();
+        child_on_exit(
+            &child,
+            Rc::new(move |_, _| exit.borrow_mut().push("exit")),
+            Rc::new(|_| {}),
+        );
+        assert!(events.borrow().is_empty());
+        child.with(|child| child.trace(&mut Tracer { visit: &mut |_| {} }));
+        assert_eq!(traces.get(), 1);
+        run_event_loop();
+        let log = events.borrow();
+        assert_eq!(&log[..3], &["first", "second", "tick"]);
+        assert_eq!(log.len(), 5);
+        assert!(log[3..].contains(&"data") && log[3..].contains(&"exit"));
+        assert_eq!(child_exit_code(&child), Some(7.0));
+        assert!(child.with(|child| child.spawn_listeners.is_none()));
+        assert_eq!(Rc::strong_count(&traces), 1);
+        drop(child);
+        finish();
+        assert_eq!(live_heap_objects(), 0);
+    }
+
+    #[test]
+    fn child_spawn_failure_never_queues_or_retains_a_spawn_listener() {
+        let child = child_register(
+            &string("missing"),
+            Err(std::io::ErrorKind::NotFound.into()),
+            false,
+            false,
+            false,
+        );
+        let errors = Rc::new(Cell::new(0));
+        let observed = errors.clone();
+        child_on_error(
+            &child,
+            Rc::new(move |_| observed.set(observed.get() + 1)),
+            Rc::new(|_| {}),
+        );
+        child_on_spawn(&child, Rc::new(|| panic!("failed spawn")), Rc::new(|_| {}));
+        assert!(child.with(|child| child.spawn_listeners.is_none()));
+        run_event_loop();
+        assert_eq!(errors.get(), 1);
+        drop(child);
+        finish();
+        assert_eq!(live_heap_objects(), 0);
     }
 }

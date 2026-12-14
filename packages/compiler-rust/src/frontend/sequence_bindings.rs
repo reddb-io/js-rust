@@ -143,47 +143,7 @@ impl Lowerer<'_> {
             ));
         }
 
-        // Snapshot the iterator slot exactly once. The shared parameter path
-        // performs JavaScript's lazy, undefined-only default and exposes prior
-        // bindings to the initializer without exposing later bindings.
-        let formal = Param {
-            local_id: format!("v{}", self.locals.len()),
-            name: name.text().into(),
-            r#type: value.ty(),
-        };
-        let mut body = vec![Stmt::VarDecl {
-            local_id: formal.local_id.clone(),
-            init: value,
-            loc: self.loc(element),
-        }];
-        body.extend(self.bind_parameter(Some(element), &formal)?);
-        let symbol = self.symbol(name);
-        if !mutable {
-            let incoming = self
-                .bindings
-                .get(&symbol)
-                .cloned()
-                .ok_or_else(|| self.refuse(element, "default binding has no native storage"))?;
-            let binding = Local {
-                id: format!("v{}", self.locals.len()),
-                name: name.text().into(),
-                r#type: incoming.r#type.clone(),
-                mutable: false,
-                boxed: false,
-            };
-            body.push(Stmt::VarDecl {
-                local_id: binding.id.clone(),
-                init: self.construction_read(&incoming, element),
-                loc: self.loc(element),
-            });
-            self.locals.push(binding.clone());
-            self.bindings.insert(symbol, binding);
-        }
-        if formal.r#type == Type::Dyn {
-            self.var_types.insert(symbol, Type::Dyn);
-            self.var_defined.remove(&symbol);
-        }
-        Ok(body)
+        self.bind_default_element(element, value, mutable)
     }
 
     pub(super) fn validate_array_parameter(&self, node: Node) -> Result<(), String> {

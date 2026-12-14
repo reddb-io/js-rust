@@ -467,6 +467,10 @@ impl Lowerer<'_> {
                     );
                 }
                 let object = self.this_expression(field)?;
+                // Installing an own symbol field uses the dynamic receiver.
+                // A base constructor can run on a derived instance, even
+                // when no other module has demanded its descriptors yet.
+                self.materialize_erased_symbol_methods(&object.ty())?;
                 let object = self.coerce(object, Type::Dyn, field)?;
                 let key = self.expression(key)?;
                 let value = if field.initializer().is_nil() {
@@ -478,6 +482,7 @@ impl Lowerer<'_> {
                 } else {
                     self.expression(field.initializer())?
                 };
+                self.materialize_erased_symbol_methods(&value.ty())?;
                 let value = self.coerce(value, Type::Dyn, field)?;
                 body.push(self.checked_dynamic_property_set(field, object, key, value)?);
                 continue;

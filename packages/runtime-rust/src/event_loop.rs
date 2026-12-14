@@ -395,6 +395,30 @@ fn proc_status_value(name: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+#[cfg(windows)]
+pub fn process_cpu_usage() -> (f64, f64) {
+    use winsafe::{FILETIME, HPROCESS, prelude::kernel_Hprocess};
+    let mut user = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    HPROCESS::GetCurrentProcess()
+        .GetProcessTimes(
+            &mut FILETIME::default(),
+            &mut FILETIME::default(),
+            &mut kernel,
+            &mut user,
+        )
+        .expect("GetProcessTimes for the current process");
+    let us = |t: FILETIME| {
+        (((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)) / 10) as f64
+    };
+    (us(user), us(kernel))
+}
+
+#[cfg(not(windows))]
+pub fn process_cpu_usage() -> (f64, f64) {
+    (process_cpu_user(), process_cpu_system())
+}
+
 pub fn process_cpu_user() -> f64 {
     proc_stat_value(11) * 10_000.0
 }

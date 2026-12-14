@@ -238,6 +238,57 @@ impl Lowerer<'_> {
         let args = node.arguments().into_iter().collect::<Vec<_>>();
         let child = self.native_child_receiver(stdin.expression())?;
         match method.name().text().as_ref() {
+            "write" if args.len() == 1 && args[0].kind() != SyntaxKind::SpreadElement => {
+                let data = self.expected_expression(args[0], Type::String)?;
+                Ok(Some(Expr::LibCall {
+                    r#fn: "child.stdinWriteString".into(),
+                    args: vec![child, data],
+                    r#type: Type::Bool,
+                    loc: self.loc(node),
+                }))
+            }
+            "on" | "once"
+                if args.len() == 2
+                    && args[0].kind() == SyntaxKind::StringLiteral
+                    && args[0].text() == "error"
+                    && args[1].kind() != SyntaxKind::SpreadElement =>
+            {
+                let listener = self.expected_expression(args[1], Type::Dyn)?;
+                self.ensure_exception_classes(node)?;
+                let receiver = Expr::LibCall {
+                    r#fn: "child.stdin".into(),
+                    args: vec![child],
+                    r#type: Type::Dyn,
+                    loc: self.loc(stdin),
+                };
+                Ok(Some(Expr::DynInvoke {
+                    recv: Box::new(receiver),
+                    method: method.name().text().into(),
+                    callee_name: method.name().text().into(),
+                    optional: false,
+                    args: vec![self.expected_expression(args[0], Type::Dyn)?, listener],
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                }))
+            }
+            // once returns the stream. Only lower a discarded result until
+            // the stream itself can be passed around as a native value.
+            "once"
+                if args.len() == 2
+                    && args[0].kind() == SyntaxKind::StringLiteral
+                    && args[0].text() == "drain"
+                    && args[1].kind() != SyntaxKind::SpreadElement
+                    && node.parent().kind() == SyntaxKind::ExpressionStatement =>
+            {
+                let listener = self.expected_expression(args[1], Type::Dyn)?;
+                self.ensure_exception_classes(node)?;
+                Ok(Some(Expr::LibCall {
+                    r#fn: "child.stdinOnceDrain".into(),
+                    args: vec![child, listener],
+                    r#type: Type::Void,
+                    loc: self.loc(node),
+                }))
+            }
             "write"
                 if args.len() == 2
                     && args
@@ -377,7 +428,7 @@ impl Lowerer<'_> {
             return Err(self.refuse(
                 node,
                 if exec_file {
-                    "execFileSync requires command, arguments and literal UTF-8 options"
+                    "execFileSync requires command, arguments and literal options"
                 } else {
                     "spawnSync requires command, arguments and literal UTF-8 options"
                 },
@@ -408,7 +459,7 @@ impl Lowerer<'_> {
             return Err(self.refuse(
                 options,
                 if exec_file {
-                    "execFileSync requires literal UTF-8 options"
+                    "execFileSync requires literal options"
                 } else {
                     "spawnSync requires literal UTF-8 options"
                 },
@@ -417,6 +468,7 @@ impl Lowerer<'_> {
         let mut utf8 = false;
         let mut buffer = false;
         let mut stdio_ignored = false;
+        let mut piped = true;
         for property in options.properties() {
             if property.kind() == SyntaxKind::ShorthandPropertyAssignment {
                 if matches!(
@@ -452,7 +504,7 @@ impl Lowerer<'_> {
                     }
                     match value.text().as_ref() {
                         "utf8" | "utf-8" => utf8 = true,
-                        "buffer" if !exec_file => buffer = true,
+                        "buffer" => buffer = true,
                         _ => return Err(self.refuse(value, "spawnSync encoding is not ported")),
                     }
                 }
@@ -471,6 +523,7 @@ impl Lowerer<'_> {
                 }
                 "stdio" => {
                     let value = receivers::reference_node(property.initializer());
+                    piped = value.kind() == SyntaxKind::StringLiteral && value.text() == "pipe";
                     stdio_ignored =
                         value.kind() == SyntaxKind::StringLiteral && value.text() == "ignore";
                 }
@@ -487,7 +540,10 @@ impl Lowerer<'_> {
                 }
             }
         }
-        if !utf8 && !buffer && !stdio_ignored {
+        // Node defaults to Buffer for captured execFileSync output. Keep
+        // non-pipe stdio on its existing path, where stdout can be absent.
+        let exec_bytes = exec_file && !utf8 && piped;
+        if !utf8 && !exec_bytes && (exec_file || !buffer) && !stdio_ignored {
             return Err(self.refuse(
                 options,
                 if exec_file {
@@ -510,14 +566,22 @@ impl Lowerer<'_> {
         let options = self.dynamic_literal(options)?;
         self.ensure_exception_classes(node)?;
         Ok(Some(Expr::LibCall {
-            r#fn: if exec_file {
+            r#fn: if exec_bytes {
+                "cp.execFileSyncBuffer"
+            } else if exec_file {
                 "cp.execFileSyncUtf8"
             } else {
                 "cp.spawnSyncUtf8"
             }
             .into(),
             args: vec![command, arguments, options],
-            r#type: if exec_file { Type::String } else { Type::Dyn },
+            r#type: if exec_bytes {
+                Type::bytes()
+            } else if exec_file {
+                Type::String
+            } else {
+                Type::Dyn
+            },
             loc: self.loc(node),
         }))
     }
@@ -980,7 +1044,7 @@ impl Lowerer<'_> {
             }));
         }
         if matches!(self.ty(receiver), Ok(Type::Child)) {
-            if matches!(name.as_ref(), "stdout" | "stderr") {
+            if matches!(name.as_ref(), "stdin" | "stdout" | "stderr") {
                 let child = self.native_child_receiver(receiver)?;
                 return Ok(Some(Expr::LibCall {
                     r#fn: format!("child.{name}"),

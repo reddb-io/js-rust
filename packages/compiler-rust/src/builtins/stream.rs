@@ -34,7 +34,7 @@ pub(super) fn apis() -> Vec<Api> {
                 },
             ],
             "finished(stream, callback) on a native WHATWG byte stream: the callback runs with this = stream after close, cancel or error, and a cleanup function is returned; Node streams throw JSR1031",
-            &["tests/corpus/rust-native-stream-finished-web/main.mjs"],
+            &["tests/corpus/rust-native-stream-finished-web/main.ts"],
         ),
     ];
     entries.extend([

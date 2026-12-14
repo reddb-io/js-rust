@@ -159,12 +159,48 @@ impl Lowerer<'_> {
             elem: Box::new(self.regex_capture_slot()),
         }
     }
+    // The lib declaration uses a string index signature, but an unmatched
+    // alternative owns an undefined value, just like a numbered capture.
+    pub(super) fn regex_groups_source(&mut self, node: Node) -> bool {
+        let groups = match node.kind() {
+            SyntaxKind::PropertyAccessExpression => node.name().text() == "groups",
+            SyntaxKind::ElementAccessExpression => {
+                self.literal_property_key(node.argument_expression()).as_deref() == Some("groups")
+            }
+            _ => false,
+        };
+        groups && self.regex_capture_receiver(node)
+    }
+
+    pub(super) fn regex_capture_receiver(&mut self, node: Node) -> bool {
+        let source = self.checker.get_type_at_location(node.expression());
+        self.is_regex_capture_type(source)
+            || (self.checker.ty(source).flags.intersects(TypeFlags::UNION)
+                && self.checker.ty(source).types().iter().any(|arm| self.is_regex_capture_type(*arm)))
+    }
+
     pub(super) fn regex_capture_get(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if !matches!(
             node.kind(),
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
         ) {
             return Ok(None);
+        }
+        if !node.flags().intersects(NodeFlags::OPTIONAL_CHAIN)
+            && self.regex_groups_source(node.expression())
+        {
+            let receiver = self.expression(node.expression())?;
+            let receiver = self.coerce(receiver, Type::Dyn, node)?;
+            let key = if node.kind() == SyntaxKind::PropertyAccessExpression {
+                Expr::StrLit {
+                    value: node.name().text().into(),
+                    r#type: Type::String,
+                    loc: self.loc(node),
+                }
+            } else {
+                self.dynamic_read_key_expression(node.argument_expression())?
+            };
+            return Ok(Some(self.dynamic_get(node, receiver, key)));
         }
         let source_type = self.checker.get_type_at_location(node.expression());
         if !self.is_regex_capture_type(source_type) {
@@ -203,10 +239,11 @@ impl Lowerer<'_> {
             "input" if optional_metadata => self.undefined_storage_type(Type::String, node)?,
             "index" => Type::F64,
             "input" => Type::String,
-            "groups" | "indices" => {
+            "groups" => Type::Dyn,
+            "indices" => {
                 return Err(self.refuse(
                     node,
-                    "RegExp result group objects and indices are not ported",
+                    "RegExp result indices are not ported",
                 ));
             }
             _ => return Ok(None),

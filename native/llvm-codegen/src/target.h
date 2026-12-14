@@ -9,7 +9,7 @@ namespace llvm {
 class TargetMachine;
 }
 
-namespace js-rust {
+namespace js_rust {
 
 inline constexpr llvm::StringLiteral ProtocolVersion = "1";
 inline constexpr llvm::StringLiteral LlvmVersion = "22.1.8";
@@ -38,4 +38,4 @@ std::unique_ptr<llvm::TargetMachine>
 createTargetMachine(llvm::StringRef Triple, llvm::StringRef OptLevel,
                     std::string &Error);
 
-} // namespace js-rust
+} // namespace js_rust

@@ -68,7 +68,8 @@ async function compileAndRun(
   // Pinned: the uncaught-STDERR line shape (SEMANTICS.md divergence 11) is
   // pinned against the C reference; the LLVM lane's uncaught epilogue is
   // llvm-differential's parity job, not this suite's.
-  const result = await compile(file, { outPath: join(outDir, name), outDir, sanitize, backend: "c", dynamic });
+  const executable = process.platform === "win32" ? name + ".exe" : name;
+  const result = await compile(file, { outPath: join(outDir, executable), outDir, sanitize, backend: "c", dynamic });
   if (!result.ok) {
     throw new Error(
       "errors program failed to compile:\n" +

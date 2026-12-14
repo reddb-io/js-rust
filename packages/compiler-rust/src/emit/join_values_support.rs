@@ -107,10 +107,21 @@ fn native_join_element_string(value: NativeValue) -> runtime::JsString {
     if native_value_is_array(&value) {
         return native_value_string(native_array_to_string(value));
     }
-    match &value {
-        NativeValue::Object(_) | NativeValue::Record(_, _) | NativeValue::Proxy(_) => (),
-        _ => return native_value_string(value),
+    match value {
+        NativeValue::Object(_) | NativeValue::Record(_, _) | NativeValue::Proxy(_) => {
+            native_ordinary_to_string(value)
+        }
+        _ => native_value_string(value),
     }
+}
+
+// Both template substitutions and join use ToPrimitive with the string hint.
+// Look up hooks through the prototype chain with the original receiver.
+fn native_ordinary_to_string(value: NativeValue) -> runtime::JsString {
+    native_value_string(native_ordinary_string_primitive(value))
+}
+
+fn native_ordinary_string_primitive(value: NativeValue) -> NativeValue {
     let primitive = |candidate: &NativeValue| {
         matches!(
             candidate,
@@ -142,7 +153,7 @@ fn native_join_element_string(value: NativeValue) -> runtime::JsString {
         if !primitive(&result) {
             runtime::throw_type_error("Cannot convert object to primitive value".into());
         }
-        return native_value_string(result);
+        return result;
     }
     for name in ["toString", "valueOf"] {
         let key = runtime::string(name);
@@ -151,7 +162,7 @@ fn native_join_element_string(value: NativeValue) -> runtime::JsString {
         if native_value_is_function(&method) {
             let result = native_value_call_with_this(method, value.clone(), Vec::new(), name);
             if primitive(&result) {
-                return native_value_string(result);
+                return result;
             }
         }
     }

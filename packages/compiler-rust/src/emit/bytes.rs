@@ -94,6 +94,7 @@ pub(super) fn expression(
                 // Node-exact checks: value range, integer offset and bounds
                 // (ERR_OUT_OF_RANGE / ERR_BUFFER_OUT_OF_BOUNDS), truncation.
                 "writeUIntBE" => "runtime::bytes_write_num_var(&bytes, \"ube\", arg0, arg1, arg2)".into(),
+                "writeUIntLE" => "runtime::bytes_write_num_var(&bytes, \"ule\", arg0, arg1, arg2)".into(),
                 "writeBigUInt64BE" => "runtime::bigint_buffer_write(&bytes, &arg0, arg1, false, false)".into(),
                 "writeBigUInt64LE" => "runtime::bigint_buffer_write(&bytes, &arg0, arg1, false, true)".into(),
                 "writeBigInt64BE" => "runtime::bigint_buffer_write(&bytes, &arg0, arg1, true, false)".into(),
@@ -103,6 +104,7 @@ pub(super) fn expression(
                 "readBigInt64BE" => "runtime::bigint_buffer_read(&bytes, arg0, true, false)".into(),
                 "readBigInt64LE" => "runtime::bigint_buffer_read(&bytes, arg0, true, true)".into(),
                 "readUIntBE" => "runtime::bytes_read_num_var(&bytes, \"ube\", arg0, arg1)".into(),
+                "readUIntLE" => "runtime::bytes_read_num_var(&bytes, \"ule\", arg0, arg1)".into(),
                 "fillNum" => format!(
                     "runtime::bytes_fill_num(&bytes, arg0, {}, {}, {})",
                     args.len() - 1,

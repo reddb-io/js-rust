@@ -8,10 +8,10 @@
     "tiers": {
       "static": {
         "replace-refusal": 49,
-        "verify-gap": 2571,
+        "verify-gap": 2570,
         "audit-partial": 591,
-        "classify": 3,
-        "implement": 81
+        "implement": 82,
+        "classify": 3
       },
       "dynamic": {
         "audit-partial": 755,
@@ -38333,10 +38333,10 @@
       "tiers": {
         "static": {
           "status": "not-implemented",
-          "action": "verify-gap",
-          "verification": "registry-gap",
-          "confidence": "low",
-          "source": "compiler-unmatched:fs",
+          "action": "implement",
+          "verification": "declared-gap",
+          "confidence": "medium",
+          "source": "compiler-feature:fs.fs.ftruncateSync",
           "tests": []
         },
         "dynamic": {

@@ -27,6 +27,17 @@ typedef intptr_t ssize_t;
 #endif
 #ifdef _WIN32
 #include <time.h> /* time_t / struct tm for the gmtime_r shim */
+#if defined(_MSC_VER) && !defined(CLOCK_REALTIME)
+/* The UCRT supplies struct timespec, but lacks the POSIX clock API.
+ * MinGW supplies its own declarations and 32/64-bit dispatch. */
+typedef int clockid_t;
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 1
+#define CLOCK_REALTIME_COARSE 5
+int clock_gettime(clockid_t clock_id, struct timespec *tp);
+int nanosleep(const struct timespec *request, struct timespec *remain);
+#define SCR_UCRT_CLOCK_SHIMS 1
+#endif
 char *stpcpy(char *dst, const char *src);
 void arc4random_buf(void *buf, size_t n);
 struct tm *gmtime_r(const time_t *t, struct tm *out);

@@ -1410,6 +1410,18 @@ impl Lowerer<'_> {
     }
 
     fn optional_member_type(&mut self, node: Node, receiver: &Type) -> Result<Type, String> {
+        if matches!(receiver, Type::Map { .. } | Type::Set { .. }) {
+            let size = match node.kind() {
+                SyntaxKind::PropertyAccessExpression => node.name().text() == "size",
+                SyntaxKind::ElementAccessExpression => {
+                    self.literal_property_key(node.argument_expression()).as_deref() == Some("size")
+                }
+                _ => false,
+            };
+            if size {
+                return Ok(Type::F64);
+            }
+        }
         if *receiver == Type::Stats {
             let name = if node.kind() == SyntaxKind::PropertyAccessExpression {
                 Some(node.name().text().to_owned())
@@ -1443,6 +1455,17 @@ impl Lowerer<'_> {
             };
             if name.as_deref() == Some("length") {
                 return Ok(Type::F64);
+            }
+            if matches!(name.as_deref(), Some("groups" | "index" | "input"))
+                && self.regex_capture_receiver(node)
+            {
+                // String.match with a global regexp can return an array
+                // without metadata even when the receiver is non-null.
+                return match name.as_deref() {
+                    Some("index") => self.undefined_storage_type(Type::F64, node),
+                    Some("input") => self.undefined_storage_type(Type::String, node),
+                    _ => Ok(Type::Dyn),
+                };
             }
             if node.kind() == SyntaxKind::ElementAccessExpression {
                 let key = self
@@ -1495,6 +1518,10 @@ impl Lowerer<'_> {
             if let Some(ty) = self.ensure_contract_field(class_name, &field, node)? {
                 return Ok(ty);
             }
+            if let Some((owner, getter)) = self.classes.getter_candidate(class_name, &field) {
+                let signature = self.request_accessor(owner, &field, false, getter)?;
+                return Ok(signature.return_type);
+            }
             if self.classes.subclass(class_name, "%Error") {
                 // Error subclasses retain arbitrary own properties in the
                 // shared dynamic bag. Optional reads must observe that same
@@ -1532,6 +1559,25 @@ impl Lowerer<'_> {
     }
 
     fn optional_member(&mut self, node: Node, receiver: Expr) -> Result<Expr, String> {
+        if receiver.ty() == Type::Child && node.kind() == SyntaxKind::PropertyAccessExpression {
+            let member = node.name().text();
+            let result = match member.as_ref() {
+                "stdin" | "stdout" | "stderr" => Some(Type::Dyn),
+                "pid" => self.intern_union(vec![Type::F64, Type::Undefined]),
+                "exitCode" => self.intern_union(vec![Type::F64, Type::Null]),
+                "signalCode" => self.intern_union(vec![Type::String, Type::Null]),
+                "killed" => Some(Type::Bool),
+                _ => None,
+            };
+            if let Some(r#type) = result {
+                return Ok(Expr::LibCall {
+                    r#fn: format!("child.{member}"),
+                    args: vec![receiver],
+                    r#type,
+                    loc: self.loc(node),
+                });
+            }
+        }
         let method_symbol = if node.kind() == SyntaxKind::PropertyAccessExpression {
             self.symbol(node.name())
         } else {
@@ -1601,6 +1647,14 @@ impl Lowerer<'_> {
             return self.string_index(node, receiver);
         }
         let result_type = self.optional_member_type(node, &receiver.ty())?;
+        // The only supported collection data member is size. Read the
+        // original handle inside the present branch, without boxing a Set
+        // or evaluating a receiver expression for a second time.
+        match receiver.ty() {
+            Type::Map { .. } => return self.map_intrinsic(node, receiver, "size", vec![]),
+            Type::Set { .. } => return self.set_intrinsic(node, receiver, "size", vec![]),
+            _ => {}
+        }
         let key = self.optional_key(node)?;
         if matches!(receiver.ty(), Type::Array { .. }) {
             let receiver = self.coerce(receiver, Type::Dyn, node)?;
@@ -1633,10 +1687,16 @@ impl Lowerer<'_> {
                     loc: self.loc(node),
                 });
             }
-            if self.field_type(&class_name, &field).is_none()
-                && self.classes.subclass(&class_name, "%Error")
-            {
-                return Ok(self.dynamic_get(node, self.coerce(receiver, Type::Dyn, node)?, key));
+            if self.field_type(&class_name, &field).is_none() {
+                // Evaluate the getter once, inside the non-null branch.
+                // Reuse normal class dispatch so overrides see the receiver.
+                if let Some(value) = self.accessor_call(node, receiver.clone(), &field, None)? {
+                    return Ok(value);
+                }
+                if self.classes.subclass(&class_name, "%Error") {
+                    return Ok(self.dynamic_get(node, self.coerce(receiver, Type::Dyn, node)?, key));
+                }
+                return Err(self.refuse(node, "optional class member has no readable descriptor"));
             }
             return Ok(Expr::FieldGet {
                 obj: Box::new(receiver),

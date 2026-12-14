@@ -37,7 +37,9 @@ fn reconcile_dynamic_call_arguments(
                         actual,
                         Type::Bytes { .. }
                             | Type::Array { .. }
+                            | Type::Object { .. }
                             | Type::Record { .. }
+                            | Type::Union { .. }
                             | Type::F64
                             | Type::String
                             | Type::Bool
@@ -236,6 +238,8 @@ pub struct Diagnostics {
     entry: String,
     project: Option<String>,
     scope: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    selected_files: Vec<String>,
     analyzed_units: usize,
     available_units: usize,
     start_unit: usize,
@@ -268,21 +272,22 @@ pub fn lower(
     }
 }
 
+#[derive(Default)]
+pub struct DiagnosticOptions {
+    pub max_units: usize,
+    pub linked: bool,
+    pub with_declarations: bool,
+    pub start_unit: usize,
+    pub files: Vec<String>,
+}
+
 pub fn diagnose(
     input: &Path,
     work: &Path,
     project: Option<&Path>,
-    max_units: usize,
-    linked: bool,
-    start_unit: usize,
+    options: DiagnosticOptions,
 ) -> Result<Diagnostics, String> {
-    match lower_internal(
-        input,
-        work,
-        project,
-        Some((max_units, linked, start_unit)),
-        false,
-    )? {
+    match lower_internal(input, work, project, Some(options), false)? {
         Outcome::Diagnostics(report) => Ok(report),
         Outcome::Module(_) => unreachable!("diagnostic lowering never produces a module"),
     }
@@ -292,7 +297,7 @@ fn lower_internal(
     input: &Path,
     work: &Path,
     project: Option<&Path>,
-    diagnostic: Option<(usize, bool, usize)>,
+    diagnostic: Option<DiagnosticOptions>,
     allow_semantic_errors: bool,
 ) -> Result<Outcome, String> {
     if input.to_str().is_none() {
@@ -356,10 +361,9 @@ fn lower_internal(
             // and declaration reachable through max-depth node_modules. It is
             // required to emit authoritative IR, but it used to make a
             // diagnostic page pay the monolithic cost before probing even one
-            // unit. The execution view still supplies all linked JS bodies;
-            // isolated diagnostics intentionally accept weaker ABI hints and
-            // already label resulting failures as potentially secondary.
-            if diagnostic.is_some() {
+            // unit. Offer the build's declaration view explicitly when the
+            // weaker JS inference merges distinct tuple slots or overloads.
+            if diagnostic.as_ref().is_some_and(|d| !d.with_declarations) {
                 return Ok(None);
             }
             let roots = program::source_files()
@@ -402,13 +406,13 @@ fn lower_internal(
         let linked = catalog.map(|catalog| catalog.link(checker));
         let mut lowerer = Lowerer::new(checker, source.clone(), console_prelude);
         if let Some(linked) = linked {
-            lowerer.records = linked.records;
-            lowerer.unions = linked.unions;
+            lowerer.records = linked.records.into();
+            lowerer.unions = linked.unions.into();
             lowerer.callables = linked.callables;
-            lowerer.declarations = linked.hints;
+            lowerer.declarations = linked.hints.into();
             lowerer.projections = std::sync::Arc::new(linked.projections);
             lowerer.literal_choices = linked.literal_choices;
-            lowerer.namespace_aliases = linked.namespace_aliases;
+            lowerer.namespace_aliases = linked.namespace_aliases.into();
             lowerer.install_standard_function_facades();
             lowerer.register_referenced_builtin_classes(file);
         }
@@ -423,8 +427,14 @@ fn lower_internal(
         let mut planning_diagnostics = plan.planning_diagnostics.clone();
         lowerer.missing_dynamic_imports = plan.missing_dynamic_imports.clone();
         lowerer.unported_lazy_imports = plan.unported_lazy_imports.clone();
+        lowerer.namespace_values.evaluated_sources = std::sync::Arc::new(
+            plan.execution_order
+                .iter()
+                .map(|module| source_file_info(*module).file_name.to_string())
+                .collect(),
+        );
         for (index, module) in plan.lazy_modules.iter().enumerate() {
-            lowerer.lazy_modules.insert(
+            std::sync::Arc::make_mut(&mut lowerer.lazy_modules).insert(
                 source_file_info(*module).file_name.to_string(),
                 format!("%lazy_module_{index}"),
             );
@@ -530,7 +540,7 @@ fn lower_internal(
                 }
             }
         }
-        let linked_diagnostics = diagnostic.is_some_and(|(_, linked, _)| linked);
+        let linked_diagnostics = diagnostic.as_ref().is_some_and(|options| options.linked);
         if diagnostic.is_none() || linked_diagnostics {
             crate::trace_phase("frontend inventories", || {
                 let commonjs_files =
@@ -596,7 +606,14 @@ fn lower_internal(
             body.extend(lowerer.asset_prelude());
             body.extend(lowerer.hoist_module_vars(&plan.modules)?);
         }
-        if let Some((max_units, linked, start_unit)) = diagnostic {
+        if let Some(DiagnosticOptions {
+            max_units,
+            linked,
+            with_declarations,
+            start_unit,
+            files,
+        }) = diagnostic
+        {
             let await_sites = plan
                 .graph_files
                 .iter()
@@ -640,6 +657,24 @@ fn lower_internal(
             for module in lowerer.commonjs_files() {
                 if !diagnostic_modules.contains(&module) {
                     diagnostic_modules.push(module);
+                }
+            }
+            // Filter only the roots of probes. Keep inventories, dependencies
+            // and planning diagnostics for the entire project. Page the result
+            // in graph order, even if a requested path was supplied twice.
+            let mut selected_files = Vec::new();
+            if !files.is_empty() {
+                diagnostic_modules.retain(|module| {
+                    let path = source_file_info(*module).file_name.to_string();
+                    if files.contains(&path) {
+                        selected_files.push(path);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if let Some(path) = files.iter().find(|path| !selected_files.contains(path)) {
+                    return Err(format!("JSRN0001: --file is not a linked module: {path}"));
                 }
             }
             for module in &diagnostic_modules {
@@ -809,12 +844,13 @@ fn lower_internal(
                 } else {
                     "Diagnostic-only statement recovery rolls back failed lowering mutations and continues at the next statement; later errors may be secondary to missing bindings. Independent statement and function probes share the checked project but not lowering state; prior initializers are not executed. Uncalled functions are included. Semantic TypeScript errors and recoverable module-planning failures are reported but do not stop probes. Dependency declaration catalogs and global layout inventories are skipped, and isolated checker panics become unit diagnostics, so failures may reflect missing ABI hints, prerequisites or generic inference; success is not a valid IR, Rust, or executable certificate. CommonJS module initializers are probed in their own module context; uncalled CommonJS exports may remain undemanded. Normal build remains authoritative."
                 },
+                selected_files,
                 analyzed_units: units.len(),
                 available_units,
                 start_unit,
                 skipped_commonjs_modules,
                 truncated: start_unit.saturating_add(units.len()) < available_units,
-                declaration_catalog_skipped: execution.is_some(),
+                declaration_catalog_skipped: execution.is_some() && !with_declarations,
                 global_inventories_skipped: !linked,
                 typescript_diagnostics,
                 planning_diagnostics,
@@ -845,7 +881,20 @@ fn lower_internal(
                 args.len() == 1
                     && primitives::primitive_source(args[0]).kind() == SyntaxKind::AwaitExpression
             });
-        let only_entry_suspends = entry_candidate
+        // An entry may await several effects in order, including before an
+        // empty export that only marks the file as a module. Exclude nested
+        // awaits, for-await, await-using and asynchronous dependencies.
+        let direct_awaits = file
+            .statements()
+            .into_iter()
+            .filter(|statement| {
+                statement.kind() == SyntaxKind::ExpressionStatement
+                    && statement.expression().kind() == SyntaxKind::AwaitExpression
+            })
+            .count();
+        let all_direct =
+            direct_awaits > 0 && direct_awaits == module_graph::top_level_await_sites(file).len();
+        let only_entry_suspends = (entry_candidate || all_direct)
             && plan.graph_files.iter().all(|module| {
                 *module == file || module_graph::top_level_await_sites(*module).is_empty()
             });
@@ -893,6 +942,19 @@ fn lower_internal(
                     .iter()
                     .take(statements.len() - usize::from(terminal.is_some()))
                 {
+                    if *module == file
+                        && only_entry_suspends
+                        && all_direct
+                        && statement.kind() == SyntaxKind::ExpressionStatement
+                        && statement.expression().kind() == SyntaxKind::AwaitExpression
+                    {
+                        body.push(Stmt::Expression {
+                            expr: lowerer.terminal_await(statement.expression(), &Type::Void)?,
+                            loc: lowerer.loc(*statement),
+                        });
+                        async_entry = true;
+                        continue;
+                    }
                     body.extend(lowerer.statement(*statement)?);
                 }
                 if let Some(statement) = terminal {
@@ -964,8 +1026,18 @@ fn lower_internal(
                 end: file.end(),
             },
         }];
-        for module in &plan.lazy_modules {
+        let trace_lazy = std::env::var_os("JS_RUST_TRACE_FUNCTIONS").is_some();
+        for (position, module) in plan.lazy_modules.iter().enumerate() {
             lowerer.file = source_file_info(*module).file_name.to_string();
+            if trace_lazy {
+                eprintln!(
+                    "js-rust: lowering lazy module {}/{} {} (+{} ms)",
+                    position + 1,
+                    plan.lazy_modules.len(),
+                    lowerer.file,
+                    crate::trace_elapsed_ms()
+                );
+            }
             lowerer.locals.clear();
             lowerer.bindings.clear();
             lowerer.var_defined.clear();
@@ -1200,10 +1272,10 @@ fn lower_internal(
                     signature.node.end()
                 );
             }
-            if let Some(js_name) = super::function_properties::js_function_name(signature.node) {
+            if let Some(metadata) = super::function_properties::metadata(signature.node) {
                 lowerer
                     .function_names
-                    .insert(signature.name.clone(), js_name);
+                    .insert(signature.name.clone(), metadata);
             }
             let function = lowerer
                 .lower_function(signature)
@@ -1322,6 +1394,9 @@ fn lower_internal(
         // remain refused by the ordinary erasure boundary.
         reconcile_dynamic_call_arguments(&mut functions, |actual| {
             !matches!(actual, Type::Record { shape_id } if lowerer.callables.contains_key(shape_id))
+                && !(matches!(actual, Type::Union { .. }) && lowerer.native_type_contains(actual, |ty| {
+                    matches!(ty, Type::Record { shape_id } if lowerer.callables.contains_key(shape_id))
+                }))
                 && lowerer.dynamic_erasure_reason(actual).is_none()
         });
         reconcile_closure_signatures(&mut functions, |actual| {
@@ -1344,18 +1419,83 @@ fn lower_internal(
             source_modules,
             entry: "__main".into(),
             functions,
-            records: lowerer.records,
-            unions: lowerer.unions,
-            globals: lowerer.globals,
+            records: lowerer.records.into_inner(),
+            unions: lowerer.unions.into_inner(),
+            globals: lowerer.globals.into_inner(),
             function_names: lowerer.function_names,
             classes: lowerer
                 .classes
+                .into_inner()
                 .layouts
                 .into_iter()
                 .flatten()
-                .chain(lowerer.namespace_values.layouts)
+                .chain(lowerer.namespace_values.into_inner().layouts)
                 .collect(),
         }))
+    })
+}
+
+// The pinned checker pads an empty initializer with optional properties
+// before assigning a contextual method signature. It can report TS7031
+// during padding even when the final binding has the exact property type.
+// Require both sides of that contract, including the resolved binding.
+fn contextually_typed_default(diagnostic: &source_frontend::core::Diagnostic) -> bool {
+    if diagnostic.code != 7031 || diagnostic.file.is_nil() {
+        return false;
+    }
+    fn binding_at(node: Node, pos: i32) -> Option<Node> {
+        if pos < node.pos() || pos >= node.end() {
+            return None;
+        }
+        if node.kind() == SyntaxKind::BindingElement {
+            return Some(node);
+        }
+        let mut found = None;
+        node.for_each_child(&mut |child: Node| {
+            found = binding_at(child, pos);
+            found.is_some()
+        });
+        found
+    }
+    let Some(binding) = binding_at(diagnostic.file, diagnostic.pos) else {
+        return false;
+    };
+    let pattern = binding.parent();
+    let parameter = pattern.parent();
+    if binding.name().kind() != SyntaxKind::Identifier
+        || !binding.property_name().is_nil()
+        || !binding.initializer().is_nil()
+        || !binding.dot_dot_dot_token().is_nil()
+        || get_token_pos_of_node(binding.name(), diagnostic.file, false) != diagnostic.pos
+        || binding.name().end() != diagnostic.end
+        || pattern.kind() != SyntaxKind::ObjectBindingPattern
+        || parameter.kind() != SyntaxKind::Parameter
+        || !parameter.type_().is_nil()
+        || parameter.initializer().is_nil()
+        || parameter.initializer().kind() != SyntaxKind::ObjectLiteralExpression
+        || !parameter.initializer().properties().is_empty()
+        || parameter.parent().kind() != SyntaxKind::MethodDeclaration
+        || parameter.parent().parent().kind() != SyntaxKind::ObjectLiteralExpression
+    {
+        return false;
+    }
+    program::with_type_checker_for_file(diagnostic.file, move |checker| {
+        let context = checker.get_contextually_typed_parameter_type(parameter);
+        if context.is_nil() {
+            return false;
+        }
+        let properties = checker.get_properties_of_type(context).to_vec();
+        let Some(property) = properties.into_iter().find(|&property| {
+            let symbol = checker.sym(property);
+            symbol.flags.intersects(SymbolFlags::OPTIONAL)
+                && symbol.name.as_ref() == binding.name().text()
+        }) else {
+            return false;
+        };
+        let actual = checker.get_type_at_location(binding.name());
+        actual.is_some()
+            && !checker.ty(actual).flags.intersects(TypeFlags::ANY | TypeFlags::UNKNOWN)
+            && actual == checker.get_type_of_symbol(property)
     })
 }
 
@@ -1378,6 +1518,7 @@ pub(super) fn check_program(allow_semantic_errors: bool) -> Result<Vec<String>, 
     // lowering so one consumer type error cannot hide compiler coverage gaps.
     let semantic = program::get_semantic_diagnostics(Node::NIL)
         .iter()
+        .filter(|diagnostic| !contextually_typed_default(diagnostic))
         .map(program::format_diagnostic)
         .collect::<Vec<_>>();
     if !allow_semantic_errors && !semantic.is_empty() {
@@ -1467,6 +1608,10 @@ mod dynamic_call_reconciliation_tests {
                         loc: loc(),
                     },
                     Stmt::Expression {
+                        expr: call("dynamic", variable("optional", Type::Union { union_id: 1 })),
+                        loc: loc(),
+                    },
+                    Stmt::Expression {
                         expr: nested,
                         loc: loc(),
                     },
@@ -1492,7 +1637,7 @@ mod dynamic_call_reconciliation_tests {
         let can_erase = |ty: &Type| !matches!(ty, Type::Record { shape_id: 7 });
         assert_eq!(
             reconcile_dynamic_call_arguments(&mut functions, can_erase),
-            3
+            4
         );
         assert_eq!(
             reconcile_dynamic_call_arguments(&mut functions, can_erase),
@@ -1516,7 +1661,7 @@ mod dynamic_call_reconciliation_tests {
                 }
             }
         });
-        assert_eq!(boxed, 3);
+        assert_eq!(boxed, 4);
         assert_eq!(blocked_or_fixed, 2);
     }
 

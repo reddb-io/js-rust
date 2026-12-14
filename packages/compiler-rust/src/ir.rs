@@ -374,11 +374,16 @@ pub struct Module {
     pub globals: Vec<Global>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<Class>,
-    /// JavaScript `name` of function values, keyed by IR function name
-    /// (declared names and names inferred from the binding a function
-    /// expression initializes). Native-only metadata; not part of the wire IR.
+    /// Native-only function metadata keyed by IR name, outside the wire IR.
     #[serde(skip)]
-    pub function_names: std::collections::BTreeMap<String, String>,
+    pub function_names: std::collections::BTreeMap<String, FunctionMetadata>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FunctionMetadata {
+    pub name: String,
+    pub length: usize,
+    pub ordinary_prototype: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1330,15 +1335,22 @@ pub fn validate(module: &Module) -> Result<(), String> {
 
 impl Module {
     pub fn method(&self, class: &str, name: &str) -> Option<&Function> {
-        let mut class = self.class(class)?;
+        self.resolve_method(class, name, |key| self.class(key), |key| self.functions.iter().find(|f| f.name == key))
+    }
+
+    pub(crate) fn resolve_method<'a>(
+        &'a self,
+        class: &str,
+        name: &str,
+        find_class: impl Fn(&str) -> Option<&'a Class>,
+        find_function: impl Fn(&str) -> Option<&'a Function>,
+    ) -> Option<&'a Function> {
+        let mut class = find_class(class)?;
         for _ in 0..=self.classes.len() {
             if class.methods.iter().any(|method| method == name) {
-                return self
-                    .functions
-                    .iter()
-                    .find(|f| f.name == format!("%{}.{name}", class.name));
+                return find_function(&format!("%{}.{name}", class.name));
             }
-            class = self.class(class.base.as_deref()?)?;
+            class = find_class(class.base.as_deref()?)?;
         }
         None
     }
@@ -2556,13 +2568,13 @@ fn validate_function(
                                 && args[0].ty() == Type::F64
                                 && *r#type == Type::Bigint
                         }
-                        "writeUIntBE" => {
+                        "writeUIntBE" | "writeUIntLE" => {
                             receiver.ty() == Type::bytes()
                                 && args.len() == 3
                                 && args.iter().all(|a| a.ty() == Type::F64)
                                 && *r#type == Type::F64
                         }
-                        "readUIntBE" => {
+                        "readUIntBE" | "readUIntLE" => {
                             receiver.ty() == Type::bytes()
                                 && args.len() == 2
                                 && args.iter().all(|a| a.ty() == Type::F64)
@@ -2636,10 +2648,10 @@ fn validate_function(
                         && args.len() == 2
                         && args[0].ty() == Type::Regex
                         && args[1].ty() == Type::F64
-                        && *r#type
+                        && (*r#type
                             == (Type::Array {
                                 elem: Box::new(Type::String),
-                            })
+                            }) || regex_captures::capture_array_layout(module, r#type).is_some())
                 } else if matches!(method.as_str(), "replace" | "replaceAll") {
                     receiver.ty() == Type::String
                         && args.len() == 2
@@ -3042,6 +3054,9 @@ fn validate_function(
                             && args[1].ty() == Type::String
                             && matches!(r#type, Type::Object { class_name } if class_name == "%AggregateError")
                             && builtin(r#type.clone())
+                    }
+                    "error.stack" => {
+                        args.len() == 1 && args[0].ty() == Type::Dyn && *r#type == Type::Dyn
                     }
                     "error.captureStackTrace" => {
                         (args.len() == 1 || args.len() == 2) && *r#type == Type::Void
@@ -4064,6 +4079,7 @@ fn validate_function(
                     r#fn.as_str(),
                     "searchParams.newValue"
                         | "searchParams.parseValue"
+                        | "searchParams.fromRecord"
                         | "searchParams.keysArray"
                         | "searchParams.valuesArray"
                         | "searchParams.entriesArray"
@@ -4073,6 +4089,9 @@ fn validate_function(
                     }
                     return if (*r#type == Type::Dyn
                         && ((r#fn == "searchParams.newValue" && args.is_empty())
+                            || (r#fn == "searchParams.fromRecord"
+                                && args.len() == 1
+                                && args[0].ty() == Type::Dyn)
                             || (r#fn == "searchParams.parseValue"
                                 && args.len() == 1
                                 && args[0].ty() == Type::String)))
@@ -4262,7 +4281,7 @@ fn validate_function(
                         ))
                     };
                 }
-                if matches!(r#fn.as_str(), "als.new" | "als.get" | "als.run") {
+                if matches!(r#fn.as_str(), "als.new" | "als.get" | "als.run" | "als.enterWith") {
                     for arg in args {
                         expr(arg, locals, initialized, functions, module)?;
                     }
@@ -4270,6 +4289,12 @@ fn validate_function(
                         "als.new" => args.is_empty() && *r#type == Type::F64,
                         "als.get" => {
                             args.len() == 1 && args[0].ty() == Type::F64 && *r#type == Type::Dyn
+                        }
+                        "als.enterWith" => {
+                            args.len() == 2
+                                && args[0].ty() == Type::F64
+                                && args[1].ty() == Type::Dyn
+                                && *r#type == Type::Void
                         }
                         "als.run" => {
                             args.len() == 4
@@ -4446,19 +4471,22 @@ fn validate_function(
                         Err("invalid native Proxy construction".into())
                     };
                 }
-                if r#fn == "dyn.reflectGet" || r#fn == "dyn.reflectSet" {
+                if matches!(
+                    r#fn.as_str(),
+                    "dyn.reflectGet" | "dyn.reflectSet" | "dyn.reflectHas"
+                ) {
                     for arg in args {
                         expr(arg, locals, initialized, functions, module)?;
                     }
-                    let valid = if r#fn == "dyn.reflectGet" {
-                        args.len() == 3 && *r#type == Type::Dyn
-                    } else {
-                        args.len() == 4 && *r#type == Type::Bool
+                    let valid = match r#fn.as_str() {
+                        "dyn.reflectGet" => args.len() == 3 && *r#type == Type::Dyn,
+                        "dyn.reflectHas" => args.len() == 2 && *r#type == Type::Bool,
+                        _ => args.len() == 4 && *r#type == Type::Bool,
                     };
                     return if valid && args.iter().all(|arg| arg.ty() == Type::Dyn) {
                         Ok(())
                     } else {
-                        Err("invalid native Reflect.get/set operation".into())
+                        Err("invalid native Reflect.get/set/has operation".into())
                     };
                 }
                 if r#fn == "dyn.reflectApply" {
@@ -4800,8 +4828,7 @@ fn validate_function(
                             if matches!(*elem, Type::Array { .. } | Type::Dyn)
                                 || matches!(*elem, Type::Record { shape_id }
                                     if module.records.get(shape_id).is_some_and(|record| record.tuple && record.fields.len() == 2)))
-                            || matches!(args[0].ty(), Type::Map { key, .. }
-                                if *key == Type::String))
+                            || matches!(args[0].ty(), Type::Map { .. } | Type::Dyn))
                         && *r#type == Type::Dyn;
                     return if valid {
                         Ok(())
@@ -5411,6 +5438,7 @@ fn validate_function(
                     | "global.urlConstructor"
                     | "global.messagePortConstructor"
                     | "global.responseConstructor"
+                    | "global.requestConstructor"
                     | "global.headersConstructor"
                     | "global.formDataConstructor"
                     | "global.uint8ArrayConstructor"
@@ -7187,7 +7215,7 @@ mod tests {
     fn async_context_library_calls_preserve_handle_and_value_contracts() {
         let mut module = callable_module();
         let loc = module.functions[0].loc.clone();
-        for operation in ["als.new", "als.get", "als.run"] {
+        for operation in ["als.new", "als.get", "als.run", "als.enterWith"] {
             for defect in ["none", "arity", "result", "handle"] {
                 if operation == "als.new" && defect == "handle" {
                     continue;
@@ -7206,6 +7234,7 @@ mod tests {
                 let mut args = match operation {
                     "als.new" => vec![],
                     "als.get" => vec![number()],
+                    "als.enterWith" => vec![number(), dynamic()],
                     _ => vec![number(), dynamic(), dynamic(), dynamic()],
                 };
                 if defect == "arity" {
@@ -7216,6 +7245,8 @@ mod tests {
                 }
                 let result = if operation == "als.new" {
                     Type::F64
+                } else if operation == "als.enterWith" {
+                    Type::Void
                 } else {
                     Type::Dyn
                 };
@@ -11820,7 +11851,7 @@ mod tests {
             .prefix("js_rust_dataview_")
             .tempdir()
             .unwrap();
-        let binary = crate::compile(&rust, &partition, work.path(), true, false).unwrap();
+        let binary = crate::compile(rust, Some(partition), work.path(), true, false).unwrap();
         let native = std::process::Command::new(binary).output().unwrap();
         let node = std::process::Command::new("node")
             .args(["-e", &script])

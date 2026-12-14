@@ -2,7 +2,62 @@
 use super::*;
 use source_frontend::prelude::SignatureKind;
 
+mod static_copies;
+
 impl Lowerer<'_> {
+    // Namespace calls may omit the receiver only if every possible target
+    // ignores it. The native stack capture helper takes arguments only.
+    fn receiver_free_initializer(&mut self, value: Node) -> bool {
+        let value = receivers::reference_node(value);
+        match value.kind() {
+            SyntaxKind::ArrowFunction => true,
+            SyntaxKind::ConditionalExpression => {
+                self.receiver_free_initializer(value.when_true())
+                    && self.receiver_free_initializer(value.when_false())
+            }
+            SyntaxKind::PropertyAccessExpression => {
+                self.error_capture_stack_trace_member(value) || self.receiver_free_static_copy(value)
+            }
+            SyntaxKind::CallExpression => {
+                // An immutable factory like `const make = x => y => ...`
+                // always returns a lexical arrow. Do not infer this from
+                // a callable signature or from an arbitrary factory body.
+                let callee = receivers::reference_node(value.expression());
+                let name = match callee.kind() {
+                    SyntaxKind::Identifier => callee,
+                    // ESM namespace exports are live bindings. Exclude
+                    // ordinary properties, which callers can overwrite.
+                    SyntaxKind::PropertyAccessExpression
+                        if self.module_namespace(callee.expression()) =>
+                    {
+                        callee.name()
+                    }
+                    _ => return false,
+                };
+                let symbol = self.symbol(name);
+                if symbol == 0 {
+                    return false;
+                }
+                let factory = self
+                    .checker
+                    .sym(source_frontend::prelude::SymbolId(symbol))
+                    .value_declaration;
+                if factory.is_nil()
+                    || factory.kind() != SyntaxKind::VariableDeclaration
+                    || !factory.parent().flags().intersects(NodeFlags::CONST)
+                    || factory.initializer().is_nil()
+                {
+                    return false;
+                }
+                let arrow = receivers::reference_node(factory.initializer());
+                arrow.kind() == SyntaxKind::ArrowFunction
+                    && !arrow.modifier_flags().intersects(ModifierFlags::ASYNC)
+                    && receivers::reference_node(arrow.body()).kind() == SyntaxKind::ArrowFunction
+            }
+            _ => false,
+        }
+    }
+
     fn fixed_rest_parameter_unsafe_use(&mut self, callback: Node, symbols: &[u32]) -> bool {
         fn aliases(lowerer: &mut Lowerer<'_>, node: Node, symbols: &mut Vec<u32>) {
             let pair =
@@ -134,7 +189,14 @@ impl Lowerer<'_> {
                 }
                 SyntaxKind::PropertyAssignment => escapes(lowerer, node.initializer(), symbols),
                 SyntaxKind::ShorthandPropertyAssignment => {
-                    symbols.contains(&lowerer.symbol(node.name()))
+                    // A shorthand copies the same value as an explicit
+                    // property assignment. Inspect the value binding, not
+                    // the contextual type of the new object property.
+                    let name = node.name();
+                    symbols.contains(&lowerer.symbol(name)) && {
+                        let checked = lowerer.checker.get_type_at_location(name);
+                        !primitive_type(lowerer, checked)
+                    }
                 }
                 // Methods and accessors capture the parameter by closure.
                 SyntaxKind::MethodDeclaration
@@ -721,7 +783,9 @@ impl Lowerer<'_> {
         } else {
             self.symbol(declaration.name())
         };
-        let mut ret = if self.absence_returns.contains(&symbol)
+        let mut ret = if ret == Type::Bool && self.returns_dynamic_operand(declaration) {
+            Type::Dyn
+        } else if self.absence_returns.contains(&symbol)
             && matches!(ret, Type::F64 | Type::String | Type::Bool)
         {
             self.undefined_storage_type(ret, declaration).ok()?
@@ -1056,12 +1120,8 @@ impl Lowerer<'_> {
         // creation (Babel's `_createClass(Constructor)` reads
         // `Constructor.prototype` through an erased parameter); arrows, async
         // functions and methods have none, and generators own a different one.
-        if !matches!(
-            node.kind(),
-            SyntaxKind::FunctionExpression | SyntaxKind::FunctionDeclaration
-        ) || !parameter_abi::is_javascript(node)
-            || !node.asterisk_token().is_nil()
-            || node.modifier_flags().intersects(ModifierFlags::ASYNC)
+        if !function_properties::ordinary_prototype(node)
+            || !parameter_abi::is_javascript(node)
             || !matches!(value.ty(), Type::Func { .. })
         {
             return Ok(value);
@@ -1234,9 +1294,11 @@ impl Lowerer<'_> {
         }
         let is_async = node.modifier_flags().intersects(ModifierFlags::ASYNC);
         if parameter_abi::is_javascript(node)
-            && (self.function_may_return_absent(node) || self.function_absence_kinds(node).0)
             && let Type::Func { params, ret, rest } = &implementation_requested
             && !matches!(**ret, Type::Dyn | Type::Void | Type::Undefined)
+            && (self.function_may_return_absent(node)
+                || self.function_absence_kinds(node).0
+                || (**ret == Type::Bool && self.returns_dynamic_operand(node)))
         {
             // Unchecked JavaScript may install a callback into a narrower
             // JSDoc slot while still returning `undefined` by falling through.
@@ -1504,11 +1566,17 @@ impl Lowerer<'_> {
             }
             let mut symbols = Vec::new();
             for parameter in &parameters {
-                // An `unknown`/`any` formal binds the owning dynamic value
-                // itself, so aliases observe the same object; only typed
-                // views unpacked from the transport vector can diverge.
+                // Dynamic formals bind the owning value. Scalar arrays also
+                // retain their live backing store when passed to typed code.
+                // Keep checking record views, including records inside arrays.
                 if parameter.name().kind() == SyntaxKind::Identifier
-                    && self.ty(parameter.name()).ok() == Some(Type::Dyn)
+                    && match self.ty(parameter.name()) {
+                        Ok(Type::Dyn | Type::String | Type::F64 | Type::Bool | Type::Bigint) => true,
+                        Ok(Type::Array { elem }) => {
+                            matches!(*elem, Type::String | Type::Bool | Type::F64)
+                        }
+                        _ => false,
+                    }
                 {
                     continue;
                 }
@@ -1553,15 +1621,16 @@ impl Lowerer<'_> {
         }
         let name = format!("lambda{}", self.next_closure);
         self.next_closure += 1;
-        if let Some(js_name) = function_properties::js_function_name(node) {
+        if let Some(metadata) = function_properties::metadata(node) {
             if std::env::var_os("JS_RUST_TRACE_FUNCTION_NAMES").is_some() {
                 eprintln!(
-                    "js-rust: closure {name} {:?} parent {:?} named {js_name:?}",
+                    "js-rust: closure {name} {:?} parent {:?} named {:?}",
                     node.kind(),
-                    node.parent().kind()
+                    node.parent().kind(),
+                    metadata.name
                 );
             }
-            self.function_names.insert(name.clone(), js_name);
+            self.function_names.insert(name.clone(), metadata);
         }
         let saved_locals = std::mem::take(&mut self.locals);
         let saved_bindings = std::mem::take(&mut self.bindings);
@@ -2091,11 +2160,7 @@ impl Lowerer<'_> {
         {
             let receiver = self.expression(target.expression())?;
             let receiver = self.coerce(receiver, Type::Dyn, target.expression())?;
-            let mut args = Vec::new();
-            for argument in node.arguments() {
-                let value = self.expression(argument)?;
-                args.push(self.coerce(value, Type::Dyn, argument)?);
-            }
+            let args = self.dynamic_call_arguments(node)?;
             let method = target.name().text().to_string();
             return Ok(Expr::DynInvoke {
                 recv: Box::new(receiver),
@@ -2139,9 +2204,7 @@ impl Lowerer<'_> {
         let ambient_fetch =
             target.kind() == SyntaxKind::Identifier && target.text() == "fetch" && {
                 let symbol = self.symbol(target);
-                !self.bindings.contains_key(&symbol)
-                    && !self.module_bindings.contains_key(&symbol)
-                    && !self.outer.iter().any(|scope| scope.contains_key(&symbol))
+                self.ambient_reference(symbol)
             };
         let contextual = if target.kind() == SyntaxKind::Identifier
             && !ambient_fetch
@@ -2313,12 +2376,10 @@ impl Lowerer<'_> {
                 !declaration.is_nil()
                     && ((declaration.kind() == SyntaxKind::FunctionDeclaration
                         && !receivers::reads_this(declaration))
-                        // `export const isJWK = (key) => ...` called as
-                        // `jwk.isJWK(key)` (jose): an arrow's `this` is
-                        // lexical, never the namespace receiver.
                         || (declaration.kind() == SyntaxKind::VariableDeclaration
-                            && receivers::reference_node(declaration.initializer()).kind()
-                                == SyntaxKind::ArrowFunction))
+                            && declaration.parent().flags().intersects(NodeFlags::CONST)
+                            && !declaration.initializer().is_nil()
+                            && self.receiver_free_initializer(declaration.initializer())))
             };
             let boundary = if (self.module_namespace(member.expression())
                 || self.namespace_value_type(source).is_some())

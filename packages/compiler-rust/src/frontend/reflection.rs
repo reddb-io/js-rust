@@ -275,7 +275,13 @@ impl Lowerer<'_> {
             || member.expression().kind() != SyntaxKind::Identifier
             || !matches!(
                 member.name().text(),
-                "apply" | "get" | "set" | "ownKeys" | "getOwnPropertyDescriptor" | "deleteProperty"
+                "apply"
+                    | "get"
+                    | "set"
+                    | "has"
+                    | "ownKeys"
+                    | "getOwnPropertyDescriptor"
+                    | "deleteProperty"
             )
             || !self.primitive_symbol(receiver_symbol, "Reflect", None)
         {
@@ -283,6 +289,28 @@ impl Lowerer<'_> {
         }
         let name = member.name().text();
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
+        if name == "has" {
+            if !matches!(arguments.as_slice(), [target, key]
+                if target.kind() != SyntaxKind::SpreadElement
+                    && key.kind() != SyntaxKind::SpreadElement)
+            {
+                return Err(self.refuse(node, "Reflect.has requires a target and property key"));
+            }
+            // Read the owning value before applying any structural view.
+            // A Proxy has the type of its target in TypeScript, but the
+            // membership operation must still dispatch to its handler.
+            let target = self.condition_value(primitives::primitive_source(arguments[0]))?;
+            let target = self.primitive_capture(target, arguments[0])?;
+            let target = self.coerce(target, Type::Dyn, arguments[0])?;
+            let key = self.dynamic_read_key_expression(arguments[1])?;
+            let key = self.coerce(key, Type::Dyn, arguments[1])?;
+            return Ok(Some(Expr::LibCall {
+                r#fn: "dyn.reflectHas".into(),
+                args: vec![target, key],
+                r#type: Type::Bool,
+                loc: self.loc(node),
+            }));
+        }
         if name == "deleteProperty" {
             if !matches!(arguments.as_slice(), [target, key]
                 if target.kind() != SyntaxKind::SpreadElement
@@ -738,9 +766,13 @@ impl Lowerer<'_> {
             // standard `name` rewrite used by class factories belong on the
             // same dynamic descriptor path as ordinary functions.
             Type::Dyn | Type::Object { .. } | Type::Classval { .. } => None,
-            // Ordinary JavaScript functions own a property store too
-            // (readable-stream defines `Symbol.hasInstance` on Writable).
-            Type::Func { .. } if parameter_abi::is_javascript(node) => None,
+            // A symbol descriptor belongs to the function's own property
+            // store even when the TypeScript signature declares no fields.
+            Type::Func { .. }
+                if parameter_abi::is_javascript(node) || self.represented_symbol_value(args[1]) =>
+            {
+                None
+            }
             Type::Array { .. } if self.array_excluded_by_guard(node, args[0]) => None,
             // `var _a` holding a class (grpc-js's compiled decorators define
             // `Symbol.metadata` on it) is a class-or-undefined slot.
@@ -1435,10 +1467,16 @@ impl Lowerer<'_> {
         let value = self.expression(args[0])?;
         let unit = matches!(value.ty(), Type::Null | Type::Undefined);
         let value = self.primitive_capture(value, args[0])?;
-        if !self.reflected_record(&value.ty()) && !unit {
+        // The same native key store that supports Object.keys handles
+        // tuple indices and the array length. A nullish union member is
+        // checked by native_value_has_own at the point of the call.
+        if !self.reflected_record(&value.ty()) && !self.reflected_keys(&value.ty()) && !unit {
             return Err(self.refuse(
                 args[0],
-                "hasOwnProperty.call requires a represented data record",
+                &format!(
+                    "hasOwnProperty.call requires a represented data record, got {:?}",
+                    value.ty()
+                ),
             ));
         }
         let value = self.coerce(value, Type::Dyn, args[0])?;
@@ -1471,8 +1509,7 @@ impl Lowerer<'_> {
             || symbol.declarations.is_empty()
             || !symbol.declarations.iter().all(|decl| {
                 let file = source_file_info(get_source_file_of_node(*decl));
-                crate::project::standard_lib_name(&file.file_name)
-                    == Some("lib.es5.d.ts")
+                crate::project::standard_lib_name(&file.file_name) == Some("lib.es5.d.ts")
             })
         {
             return Ok(None);
@@ -1491,7 +1528,15 @@ impl Lowerer<'_> {
             ));
         }
         let value = if let Some(arg) = args.first() {
-            self.expression(*arg)?
+            let value = self.expression(*arg)?;
+            // A module namespace handle carries identity but has no record
+            // fields. Enumerate the same stable exports as computed reads.
+            if arg.kind() == SyntaxKind::Identifier && self.namespace_capsule(&value.ty()) {
+                self.namespace_erased_value(value.ty(), *arg)?
+                    .unwrap_or(value)
+            } else {
+                value
+            }
         } else {
             Expr::UnitLit {
                 unit: "undefined",
@@ -1507,7 +1552,17 @@ impl Lowerer<'_> {
         }) {
             return Err(self.refuse(node, "own-key reflection requires a closed data record"));
         }
-        let value = self.coerce(value, Type::Dyn, node)?;
+        // Reading own keys never exposes the constructor as an erased
+        // callable. Read its actual property store, including descriptors.
+        let value = if matches!(value.ty(), Type::Classval { .. }) {
+            Expr::DynFrom {
+                value: Box::new(value),
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            }
+        } else {
+            self.coerce(value, Type::Dyn, node)?
+        };
         if name == "hasOwn" {
             let key = self.lower_reflected_property_key(args[1])?;
             return Ok(Some(Expr::LibCall {
@@ -1682,6 +1737,7 @@ impl Lowerer<'_> {
     fn reflected_keys(&self, ty: &Type) -> bool {
         match ty {
             Type::Dyn
+            | Type::Classval { .. }
             | Type::F64
             | Type::Bool
             | Type::String

@@ -207,9 +207,12 @@ fn async_plannable(function: &Function) -> bool {
         || async_cfg::plan(function).is_some_and(|plan| async_cfg::count(&plan) == awaits)
 }
 
+const ENTRY_INITIALIZER_CHUNK: usize = 64;
+
 pub(crate) struct RustEmission {
     pub source: String,
     pub function_ranges: Vec<RustFunctionRange>,
+    pub frame_ranges: Vec<Option<std::ops::Range<usize>>>,
     pub function_body_bytes: std::collections::BTreeMap<String, usize>,
     pub section_bytes: std::collections::BTreeMap<String, usize>,
     pub abi_and_root_bytes: usize,
@@ -238,6 +241,12 @@ pub fn rust(module: &Module) -> Result<String, String> {
 }
 
 pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String> {
+    rust_owned(module.clone())
+}
+
+// Binary emission has already serialized the original IR and planned
+// ownership. Normalize the same allocation instead of cloning a large IR.
+pub(crate) fn rust_owned(mut normalized: Module) -> Result<RustEmission, String> {
     let tracing = std::env::var("JS_RUST_TRACE_PHASES").is_ok_and(|value| value == "1");
     let mut stamp = std::time::Instant::now();
     let mut mark = |name: &str| {
@@ -249,7 +258,6 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
         }
         stamp = std::time::Instant::now();
     };
-    let mut normalized = module.clone();
     generators::normalize(&mut normalized);
     async_normalize::normalize(&mut normalized);
     mark("normalization");
@@ -265,6 +273,7 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
     }
     mark("dead local elimination");
     async_finally::rewrite_unplannable(&mut normalized, async_plannable);
+    mark("async finally rewriting");
     if let Some(path) = std::env::var_os("JS_RUST_TRACE_NORMALIZED_IR") {
         let json = serde_json::to_vec_pretty(&normalized).map_err(|error| error.to_string())?;
         std::fs::write(path, json).map_err(|error| error.to_string())?;
@@ -369,10 +378,13 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
         section_bytes.insert(name.to_owned(), end.saturating_sub(section_start));
         section_start = end;
     };
+    // Deep async chains nest the closure types of promise segments during
+    // rustc monomorphization. This limit only affects compilation.
     let mut output = String::from(
-        "// js-rust native IR v13; engine: none\n#![forbid(unsafe_code)]\n#![allow(warnings)]\n",
+        "// js-rust native IR v13; engine: none\n#![forbid(unsafe_code)]\n#![allow(warnings)]\n#![recursion_limit = \"512\"]\n",
     );
     output.push_str(include_str!("program_support.rs"));
+    let mut frame_ranges = vec![None; module.functions.len()];
     finish_section("preamble", output.len());
     if uses_runtime(module) {
         output.push_str("\nuse js_rust_runtime as runtime;\nuse runtime::JsStringSource;\n");
@@ -406,6 +418,7 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
             if function.generator.is_some() {
                 continue;
             }
+            let start = output.len();
             if let Some(plan) = simple_await_local(function) {
                 emit_await_frame(index, function, &plan, module, &mut output);
             }
@@ -426,6 +439,9 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
             }
             if let Some(plan) = protected_catch_await(function) {
                 emit_protected_catch_frame(index, function, &plan, module, &mut output);
+            }
+            if output.len() > start {
+                frame_ranges[index] = Some(start..output.len());
             }
         }
         child_process::definitions(module, &mut output);
@@ -456,7 +472,6 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
             })
             .count()
     });
-    const ENTRY_INITIALIZER_CHUNK: usize = 64;
     if entry_initializer_count >= ENTRY_INITIALIZER_CHUNK * 2 {
         let function = entry.expect("entry initializer count requires an entry function");
         for (chunk_index, chunk) in function.body[..entry_initializer_count]
@@ -475,8 +490,18 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
     finish_section("entry initializers", output.len());
     let mut function_body_bytes = std::collections::BTreeMap::<String, usize>::new();
     let mut function_ranges = Vec::with_capacity(module.functions.len());
+    let mut progress = std::time::Instant::now();
     for (function_index, function) in module.functions.iter().enumerate() {
         let function_start = output.len();
+        if tracing && (function.generator.is_some() || progress.elapsed().as_secs() >= 10) {
+            eprintln!(
+                "js-rust: emitting function {function_index}/{} at {function_start} bytes, {} in {}",
+                module.functions.len(),
+                function.name,
+                function.loc.file
+            );
+            progress = std::time::Instant::now();
+        }
         let mut await_count = 0;
         function.visit_expressions(&mut |value| {
             await_count += usize::from(matches!(value, Expr::Await { .. }));
@@ -629,8 +654,12 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
                 protected_exit::start(function_index, &plan, function, module, &mut output);
             } else if let Some(plan) = protected_linear {
                 protected_linear::start(function_index, &plan, function, module, &mut output);
-            } else if let Some(plan) = structured_async {
-                async_cfg::start(function_index, &plan, function, module, &mut output);
+            } else if let Some(mut plan) = structured_async {
+                let outlined = if function.name == module.entry
+                    && entry_initializer_count >= ENTRY_INITIALIZER_CHUNK * 2 {
+                    entry_initializer_count
+                } else { 0 };
+                async_cfg::start(function_index, &mut plan, function, module, &mut output, outlined);
             } else if let Some(plan) = protected_two {
                 let first = expr(plan.first, function, module);
                 let fallback = expr(plan.fallback, function, module);
@@ -688,6 +717,7 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
         });
     }
     finish_section("function bodies", output.len());
+    mark("function bodies");
     if uses_runtime(module) {
         let full_lifecycle = needs_full_lifecycle(module);
         let clear_listeners =
@@ -749,6 +779,10 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
     }
     finish_section("root", output.len());
     let (output, adapter_pruning) = values::prune_unused_adapters(output);
+    for range in frame_ranges.iter_mut().flatten() {
+        range.start -= adapter_pruning.removed_bytes;
+        range.end -= adapter_pruning.removed_bytes;
+    }
     for range in &mut function_ranges {
         range.start = range
             .start
@@ -773,6 +807,7 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
         abi_and_root_bytes: output.len().saturating_sub(body_bytes),
         source: output,
         function_ranges,
+        frame_ranges,
         function_body_bytes,
         section_bytes,
         adapter_definitions: adapter_pruning.discovered,
@@ -3019,6 +3054,15 @@ fn statement_with_flow(
                 ));
                 return;
             }
+            if classes::lazy_constructor_capture(function, local_id, module)
+                && matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "class.captureSet")
+            {
+                // captureSet writes through the live binding. Keep the
+                // constructor's descriptor so later reads observe writes
+                // made through other closures as well.
+                writeln!(output, "let _ = {};", expr(value, function, module)).unwrap();
+                return;
+            }
             if function.locals.iter().any(|l| l.id == *local_id && l.boxed) {
                 if let Expr::LibCall { r#fn, args, .. } = value
                     && r#fn == "lexical.initialize"
@@ -3341,6 +3385,7 @@ mod tests {
             }],
         };
         let source = rust(&module).unwrap();
+        assert!(source.contains("#![recursion_limit = \"512\"]"));
         assert!(source.contains("let root_outcome:"));
         assert!(source.contains("runtime::promise_then(root"));
         assert!(source.contains("runtime::run_event_loop_with_uncaught_handler"));
@@ -3418,6 +3463,11 @@ mod tests {
         let second = entry.find("native_entry_initializers_1();").unwrap();
         let third = entry.find("native_entry_initializers_2();").unwrap();
         assert!(first < second && second < third);
-        assert!(!entry.contains("GLOBAL_128.with"));
+        assert_eq!(source.matches("thread_local! { static GLOBAL_").count(), 1);
+        assert!(source.contains("native_global_write(&GLOBAL_0, 128, "));
+        assert!(!entry.contains("native_global_write("));
+        let last = source.find("native_global_clear(&GLOBAL_0, 128);").unwrap();
+        let first = source.find("native_global_clear(&GLOBAL_0, 0);").unwrap();
+        assert!(last < first);
     }
 }

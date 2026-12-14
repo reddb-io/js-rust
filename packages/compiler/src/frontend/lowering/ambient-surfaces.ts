@@ -111,6 +111,22 @@ export const AMBIENT_SURFACE_FNS: readonly AmbientSurfaceRow[] = [
   { id: "stdlib.date.getMilliseconds", kind: "stdlib", name: "Date.prototype.getMilliseconds", fns: ["date.getMilliseconds"] },
   { id: "stdlib.date.getUTCMilliseconds", kind: "stdlib", name: "Date.prototype.getUTCMilliseconds", fns: ["date.getUTCMilliseconds"] },
   { id: "stdlib.date.getTimezoneOffset", kind: "stdlib", name: "Date.prototype.getTimezoneOffset", fns: ["date.getTimezoneOffset"] },
+  // Native descriptor operations outside the TypeScript dispatch table.
+  // A flag read can occur independently of a call to openSync.
+  {
+    id: "node-builtin.fs.constants.openFlags",
+    kind: "node-builtin",
+    name: "fs.constants.O_*",
+    fns: ["fs.openFlagConstant"],
+    note: "Rust runtime reads of target-specific file open flags. Flags folded to literals at compile time leave no runtime read.",
+  },
+  {
+    id: "node-builtin.fs.ftruncateSync",
+    kind: "node-builtin",
+    name: "fs.ftruncateSync",
+    fns: ["fs.ftruncateSync"],
+    note: "Rust native truncation of a runtime-owned file descriptor with an optional numeric length",
+  },
   // ── perf_hooks (lowerPerfHooksCall): the monotonic clock.
   {
     id: "node-builtin.perf_hooks.performance.now",

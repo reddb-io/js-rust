@@ -8,6 +8,7 @@ trait ArrayView<T: ArrayElement>: Trace {
     fn is_template_frozen(&self) -> bool;
     fn regex_metadata(&self) -> Option<(f64, JsString)>;
     fn regex_groups(&self) -> Option<Vec<(JsString, usize)>>;
+    fn regex_group_values(&self) -> Option<RegexGroupValues>;
     fn len(&self) -> f64;
     fn state(&self, index: f64) -> f64;
     fn next_present(&self, start: f64) -> f64;
@@ -49,6 +50,7 @@ impl<S: ArrayElement, T: ArrayElement> ArrayView<T> for MappedArray<S, T> {
     fn is_template_frozen(&self) -> bool { array_is_template_frozen(&self.source) }
     fn regex_metadata(&self) -> Option<(f64, JsString)> { array_regex_metadata(&self.source) }
     fn regex_groups(&self) -> Option<Vec<(JsString, usize)>> { array_regex_groups(&self.source) }
+    fn regex_group_values(&self) -> Option<RegexGroupValues> { array_regex_group_values(&self.source) }
     fn len(&self) -> f64 { array_len(&self.source) }
     fn state(&self, index: f64) -> f64 { array_state(&self.source, index) }
     fn next_present(&self, start: f64) -> f64 { array_next_present(&self.source, start) }
@@ -123,8 +125,23 @@ pub fn array_mapped_source<S: ArrayElement, T: ArrayElement>(array: &JsArray<T>)
 // for regex metadata, and typed/dynamic projections share its identity.
 fn array_set_regex_metadata<T: ArrayElement>(
     array: &JsArray<T>, index: f64, input: JsString, groups: Vec<(JsString, usize)>,
+    named: Vec<(JsString, Option<JsString>)>,
 ) {
-    array.with_mut(|data| data.auxiliary = Some(Rc::new(ArrayAux::RegexMatch { index, input, groups })));
+    array.with_mut(|data| data.auxiliary = Some(Rc::new(ArrayAux::RegexMatch { index, input, groups, named })));
+}
+
+pub type RegexGroupValues = (WeakKey, Vec<(JsString, Option<JsString>)>);
+
+// Keep the values from the match even if a numbered slot is overwritten before
+// the first groups read. Mapped arrays use the original row as the cache key.
+pub fn array_regex_group_values<T: ArrayElement>(array: &JsArray<T>) -> Option<RegexGroupValues> {
+    array.with(|data| match &data.view {
+        Some(view) => view.regex_group_values(),
+        None => match data.auxiliary.as_deref() {
+            Some(ArrayAux::RegexMatch { named, .. }) => Some((WeakKey::new(array), named.clone())),
+            _ => None,
+        },
+    })
 }
 
 pub fn array_regex_metadata<T: ArrayElement>(array: &JsArray<T>) -> Option<(f64, JsString)> {

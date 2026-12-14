@@ -27,6 +27,19 @@ pub(super) fn apis() -> Vec<Api> {
             "Zero-argument cwd call; no function-value adapter",
             &["tests/corpus/rust-native-platform/paths.ts"],
         ),
+        Api::native(
+            "process",
+            "chdir",
+            Lowering::Direct,
+            vec![call!(
+                "process.chdir",
+                [String],
+                Type::Void,
+                "process_chdir"
+            )],
+            "Direct calls with a string path change the working directory and throw a catchable error on failure. Only name, message and code are represented for filesystem errors.",
+            &["tests/corpus/rust-native-process-chdir/main.cjs"],
+        ),
     ];
     entries.push(Api::native(
         "process",
@@ -35,6 +48,14 @@ pub(super) fn apis() -> Vec<Api> {
         vec![call!("process.getuid", [], Type::F64, "process_getuid")],
         "Zero-argument native Unix user id call; the function property is undefined for Windows targets so ordinary presence guards retain Node semantics",
         &["tests/corpus/5291-process-getuid.ts"],
+    ));
+    entries.push(Api::native(
+        "process",
+        "getgid",
+        Lowering::Direct,
+        vec![call!("process.getgid", [], Type::F64, "process_getgid")],
+        "Zero-argument Unix group id call. Windows exposes an undefined function property.",
+        &["tests/corpus/rust-native-stats-helper/main.cjs"],
     ));
     entries.push(Api::native(
         "process",
@@ -64,6 +85,19 @@ pub(super) fn apis() -> Vec<Api> {
         vec![call!("process.versionsNode", [], String, "process_versions_node")],
         "process.versions.node reads the target Node version; any other use of process.versions throws JSR1031",
         &["tests/corpus/rust-native-process-versions/main.cjs"],
+    ));
+    entries.push(Api::native(
+        "process",
+        "cpuUsage",
+        Lowering::Direct,
+        vec![Builtin {
+            ir: "process.cpuUsage",
+            args: vec![],
+            result: Type::Dyn,
+            implementation: Implementation::NativeHelper("native_process_cpu_usage"),
+        }],
+        "Current process user and system time in microseconds on Windows and procfs hosts. The previous-snapshot overload is unsupported",
+        &["tests/corpus/rust-native-system-metrics/main.ts"],
     ));
     entries.push(Api::native(
         "process",
@@ -321,9 +355,5 @@ pub(super) fn apis() -> Vec<Api> {
             &["tests/corpus/rust-native-process-writes/contracts.ts", "tests/corpus/rust-native-process-writes/callbacks.ts", "tests/corpus/rust-native-process-writes/order.ts"],
         ));
     }
-    entries.extend([
-        Api::runtime_only("process", "chdir", Access::Call, &["process_chdir"],
-            "Runtime chdir exists; native argument validation and process error fields still need parity tests"),
-    ]);
     entries
 }

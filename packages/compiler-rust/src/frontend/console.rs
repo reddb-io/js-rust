@@ -405,16 +405,31 @@ impl Lowerer<'_> {
                 );
             }
         };
-        if arms.iter().any(|ty| {
-            !matches!(
+        let primitive = |ty: &Type| {
+            matches!(
                 ty,
                 Type::F64 | Type::Bigint | Type::String | Type::Bool | Type::Null | Type::Undefined
             )
-        }) {
-            if self.dynamic_erasure_reason(&value.ty()).is_none() {
+        };
+        if !arms.iter().all(primitive) {
+            if self.dynamic_erasure_reason(&value.ty()).is_some() {
+                return Err(
+                    self.refuse(node, "non-primitive console argument values are not ported")
+                );
+            }
+            // A primitive read can retain its aggregate union after a guard.
+            // Only reject object formatting if that tag is selected.
+            if !arms.iter().any(primitive)
+                || arms.iter().any(|arm| {
+                    !primitive(arm)
+                        && !matches!(
+                            arm,
+                            Type::Record { .. } | Type::Array { .. } | Type::Map { .. }
+                        )
+                })
+            {
                 return Ok(self.unported_console_aggregate(value, node));
             }
-            return Err(self.refuse(node, "non-primitive console argument values are not ported"));
         }
         let Type::Union { union_id } = value.ty() else {
             unreachable!()
@@ -447,6 +462,11 @@ impl Lowerer<'_> {
                 },
                 Type::String => read,
                 Type::Bigint => self.bigint_operation("bigint.inspect", vec![read], node),
+                Type::Record { .. } | Type::Array { .. } | Type::Map { .. } => Expr::DynCheck {
+                    value: Box::new(self.unported_console_aggregate(read, node)),
+                    r#type: Type::String,
+                    loc: helper.loc(),
+                },
                 Type::F64 => {
                     // Console displays -0; String(-0) deliberately does not.
                     let zero = Expr::Bin {

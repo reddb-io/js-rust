@@ -154,7 +154,7 @@ impl Lowerer<'_> {
             .dynamic_method_candidates_for_type(source, "then", &self.unions);
         for method in methods {
             let parameter_count = receivers::parameters(method).len();
-            self.declarations.insert(
+            std::sync::Arc::make_mut(&mut self.declarations).insert(
                 declarations::Key::of(method),
                 declarations::Hint {
                     rest: false,
@@ -527,7 +527,7 @@ impl Lowerer<'_> {
                 })
                 .collect::<Vec<_>>();
             if params.iter().all(Option::is_some) {
-                self.declarations.insert(
+                std::sync::Arc::make_mut(&mut self.declarations).insert(
                     declarations::Key::of(node),
                     declarations::Hint {
                         rest: node
@@ -561,7 +561,7 @@ impl Lowerer<'_> {
                 return self.request_method_without_contract(owner, name, node);
             };
             let parameter_count = params.len();
-            self.declarations.insert(
+            std::sync::Arc::make_mut(&mut self.declarations).insert(
                 declarations::Key::of(node),
                 declarations::Hint {
                     rest,
@@ -718,9 +718,9 @@ impl Lowerer<'_> {
         }
         self.classes.methods.insert(key, signature.clone());
         self.classes.method_queue.push_back(signature.clone());
+        let node = self.classes.definitions[owner].node;
         let layout = self.classes.layouts[owner].as_mut().unwrap();
         layout.methods.push(name.into());
-        let node = self.classes.definitions[owner].node;
         layout.methods.sort_by_key(|name| {
             node.members()
                 .into_iter()
@@ -1569,13 +1569,17 @@ impl Lowerer<'_> {
                     // same Promise have the same caller-visible ABI. Each
                     // implementation still executes with its own throw and
                     // scheduling semantics in the virtual dispatch arm.
-                    let matching_promise_results =
-                        matches!(signature.return_type, Type::Promise { .. })
-                            && other.return_type == signature.return_type
+                    // A dynamic base slot also preserves a Promise returned
+                    // by an async implementation. VirtualCall boxes the live
+                    // promise and does not await or unwrap it at dispatch.
+                    let compatible_promise_result =
+                        matches!(other.return_type, Type::Promise { .. })
+                            && (other.return_type == signature.return_type
+                                || signature.return_type == Type::Dyn)
                             && other.generator.is_none()
                             && signature.generator.is_none();
                     let callable_kind_differs = (other.is_async != signature.is_async
-                        && !matching_promise_results)
+                        && !compatible_promise_result)
                         || other.generator.is_some() != signature.generator.is_some();
                     if other.return_type == Type::Void {
                         void_implementations_proven &= method_returns_only_undefined(node);

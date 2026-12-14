@@ -38658,8 +38658,8 @@
       },
       "static": {
         "status": "not-implemented",
-        "detail": "No static compiler lowering is registered for this API yet.",
-        "verification": "registry-gap"
+        "detail": "The shared TypeScript frontend lacks this operation. The native Rust compiler supports ftruncateSync on file descriptors opened by its runtime, with an optional integer length.",
+        "verification": "declared-gap"
       },
       "dynamic": {
         "status": "not-implemented",

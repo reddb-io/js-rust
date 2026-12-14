@@ -240,7 +240,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String
         ir_version: crate::ir::VERSION,
         engine: "none",
         fallback: false,
-        scope: "Independent original-project entry probes; each validates IR and Rust source generation without Cargo or application execution. Each failed probe retains its first refusal. Unused exported bodies are not checked unless demanded by an explicit adapter. This is neither a complete gap count nor a binary/build certificate. Shared upstream refusals are deduplicated, not bypassed.",
+        scope: "Independent probes validate and serialize IR only. They do not emit Rust, build binaries or execute applications. A failed probe can stop at its first refusal. Unused exported bodies are checked only when demanded. Shared upstream refusals are deduplicated across entries.",
         jobs,
         elapsed_ms: start.elapsed().as_millis(),
         ir_accepted: count("ir-accepted"),

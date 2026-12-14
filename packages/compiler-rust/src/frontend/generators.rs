@@ -119,6 +119,39 @@ impl Lowerer<'_> {
         })
     }
 
+    pub(super) fn standard_async_iterator_type(&self, id: TypeId) -> bool {
+        let symbol = self.checker.ty(id).symbol();
+        if symbol.0 == 0 {
+            return false;
+        }
+        let symbol = self.checker.sym(symbol);
+        matches!(
+            symbol.name.as_ref(),
+            "AsyncIterator" | "AsyncIterableIterator" | "AsyncIteratorObject"
+        ) && symbol.declarations.iter().any(|node| {
+            crate::project::standard_lib_name(
+                &source_file_info(source_frontend::prelude::get_source_file_of_node(*node))
+                    .file_name,
+            )
+            .is_some()
+        })
+    }
+
+    pub(super) fn async_iterator_resume(&mut self, node: Node) -> bool {
+        let call = primitives::primitive_source(node);
+        if call.kind() != SyntaxKind::CallExpression {
+            return false;
+        }
+        let member = primitives::primitive_source(call.expression());
+        if member.kind() != SyntaxKind::PropertyAccessExpression
+            || !matches!(member.name().text().as_ref(), "next" | "return" | "throw")
+        {
+            return false;
+        }
+        let owner = self.checker.get_type_at_location(member.expression());
+        self.standard_async_iterator_type(owner)
+    }
+
     pub(super) fn generator_call(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if node.kind() != SyntaxKind::CallExpression {
             return Ok(None);
@@ -161,7 +194,7 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let operation = member.name().text();
-        if !matches!(operation.as_ref(), "next" | "return") {
+        if !matches!(operation.as_ref(), "next" | "return" | "throw") {
             return Ok(None);
         }
         // Do not lower an arbitrary `.next()` receiver before proving that its
@@ -185,7 +218,17 @@ impl Lowerer<'_> {
         if !erased_receiver && !matches!(checker_receiver, Ok(Type::Generator { .. })) {
             return Ok(None);
         }
+        if operation == "throw" && !matches!(checker_receiver, Ok(Type::Generator { r#async: false, .. })) {
+            return Ok(None);
+        }
         let generator = self.expression(member.expression())?;
+        // The dynamic generator protocol forwards thrown values through
+        // the suspended frame's handlers, including non-Error payloads.
+        let generator = if operation == "throw" {
+            self.coerce(generator, Type::Dyn, member.expression())?
+        } else {
+            generator
+        };
         if generator.ty() == Type::Dyn {
             // Protocol calls such as `value?.[Symbol.iterator]?.()` own an
             // erased native iterator even when JSDoc/checker declarations
@@ -215,6 +258,9 @@ impl Lowerer<'_> {
                 r#type: Type::Dyn,
                 loc: self.loc(node),
             };
+            if self.async_iterator_resume(node) {
+                return Ok(Some(result));
+            }
             let target = self.ty(node)?;
             return Ok(Some(self.coerce(result, target, node)?));
         }
@@ -369,7 +415,13 @@ impl Lowerer<'_> {
             r#async: asynchronous,
             yield_type: Box::new(channel(self, args[0], Type::Void)?),
             return_type: Box::new(channel(self, args[1], Type::Void)?),
-            next_type: Box::new(channel(self, args[2], Type::Undefined)?),
+            // Generator.next accepts an empty argument list even with an
+            // explicit TNext. Preserve undefined, including on later resumes,
+            // instead of fabricating a scalar to start the generator.
+            next_type: Box::new(match channel(self, args[2], Type::Undefined)? {
+                Type::Undefined => Type::Undefined,
+                _ => Type::Dyn,
+            }),
         })
     }
 }

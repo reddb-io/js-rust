@@ -123,10 +123,19 @@ pub(super) fn expression(
                 ),
                 "split" => {
                     let limit = expr(&args[1], function, module);
-                    format!(
-                        "{{ let subject = {receiver}; let regex = {}; let limit = {limit}; runtime::regex_split(&subject, &regex, limit) }}",
-                        arg.unwrap()
-                    )
+                    let split = if let Some(layout) =
+                        crate::ir::regex_captures::capture_array_layout(module, &value.ty())
+                    {
+                        let crate::ir::regex_captures::MatchAllLayout {
+                            capture,
+                            string_tag,
+                            undefined_tag,
+                        } = layout;
+                        format!("runtime::regex_split_into(&subject, &regex, limit, |piece| match piece {{ Some(text) => U{capture}::V{string_tag}(text), None => U{capture}::V{undefined_tag}(()), }})")
+                    } else {
+                        "runtime::regex_split(&subject, &regex, limit)".to_owned()
+                    };
+                    format!("{{ let subject = {receiver}; let regex = {}; let limit = {limit}; {split} }}", arg.unwrap())
                 }
                 "replace" | "replaceAll" => {
                     let replacement = expr(&args[1], function, module);

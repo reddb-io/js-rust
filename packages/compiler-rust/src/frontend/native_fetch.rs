@@ -204,26 +204,36 @@ impl Lowerer<'_> {
             loc: self.loc(node),
         }))
     }
-    pub(super) fn response_new(&mut self, node: Node) -> Result<Option<Expr>, String> {
+    pub(super) fn fetch_constructor(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if node.kind() != SyntaxKind::NewExpression
             || node.expression().kind() != SyntaxKind::Identifier
-            || node.expression().text() != "Response"
+            || !matches!(node.expression().text(), "Request" | "Response")
         {
             return Ok(None);
         }
+        let request = node.expression().text() == "Request";
+        let symbol = self.symbol(node.expression());
         let result = self.checker.get_type_at_location(node);
-        if !self.standard_fetch_value_type(result) {
+        if self.bindings.contains_key(&symbol)
+            || self.module_bindings.contains_key(&symbol)
+            || self.outer.iter().any(|scope| scope.contains_key(&symbol))
+            || !self.standard_fetch_value_type(result)
+        {
             return Ok(None);
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
-        if arguments.len() > 2
+        if (request && arguments.is_empty()) || arguments.len() > 2
             || arguments
                 .iter()
                 .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
         {
             return Err(self.refuse(
                 node,
-                "Response construction accepts a body and an optional init object",
+                if request {
+                    "Request construction requires an input and an optional init object"
+                } else {
+                    "Response construction accepts a body and an optional init object"
+                },
             ));
         }
         let body = if let Some(body) = arguments.first() {
@@ -253,7 +263,7 @@ impl Lowerer<'_> {
             )?
         };
         Ok(Some(Expr::LibCall {
-            r#fn: "fetch.responseNew".into(),
+            r#fn: if request { "fetch.requestNew" } else { "fetch.responseNew" }.into(),
             args: vec![body, init],
             r#type: Type::Dyn,
             loc: self.loc(node),
@@ -277,9 +287,7 @@ impl Lowerer<'_> {
             return false;
         };
         let symbol = self.symbol(binding);
-        !self.bindings.contains_key(&symbol)
-            && !self.module_bindings.contains_key(&symbol)
-            && !self.outer.iter().any(|scope| scope.contains_key(&symbol))
+        self.ambient_reference(symbol)
     }
 
     pub(super) fn standard_fetch_value_type(&self, id: TypeId) -> bool {
@@ -287,7 +295,7 @@ impl Lowerer<'_> {
         if symbol.0 == 0
             || !matches!(
                 self.checker.sym(symbol).name.as_ref(),
-                "Response" | "Headers" | "RequestInit" | "AbortController" | "AbortSignal"
+                "Request" | "Response" | "Headers" | "RequestInit" | "AbortController" | "AbortSignal"
             )
         {
             return false;
@@ -315,5 +323,44 @@ impl Lowerer<'_> {
         symbol.0 != 0
             && self.checker.sym(symbol).name.as_ref() == "Headers"
             && self.standard_fetch_value_type(id)
+    }
+
+    /// Resolving a package's JavaScript instead of its declaration can
+    /// erase the type of Response.headers. Only restore the brand for a
+    /// known fetch owner or an immutable binding to the awaited builtin.
+    pub(super) fn fetch_headers_owner(&mut self, node: Node) -> bool {
+        if node.kind() != SyntaxKind::PropertyAccessExpression || node.name().text() != "headers" {
+            return false;
+        }
+        let owner = primitives::primitive_source(node.expression());
+        let id = self.checker.get_type_at_location(owner);
+        let symbol = self.checker.ty(id).symbol();
+        if self.standard_fetch_value_type(id)
+            && matches!(self.checker.sym(symbol).name.as_ref(), "Request" | "Response")
+        {
+            return true;
+        }
+        let value = if owner.kind() == SyntaxKind::Identifier {
+            let symbol = self.symbol(owner);
+            if symbol == 0 {
+                return false;
+            }
+            let decl = self
+                .checker
+                .sym(source_frontend::prelude::SymbolId(symbol))
+                .value_declaration;
+            if decl.is_nil()
+                || decl.kind() != SyntaxKind::VariableDeclaration
+                || !decl.parent().flags().intersects(NodeFlags::CONSTANT)
+                || decl.initializer().is_nil()
+            {
+                return false;
+            }
+            primitives::primitive_source(decl.initializer())
+        } else {
+            owner
+        };
+        value.kind() == SyntaxKind::AwaitExpression
+            && self.ambient_fetch_call(primitives::primitive_source(value.expression()))
     }
 }

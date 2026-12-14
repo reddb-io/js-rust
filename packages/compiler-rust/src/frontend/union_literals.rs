@@ -28,7 +28,24 @@ impl Lowerer<'_> {
                 choices.push(ty);
             }
         }
-        if choices.len() == 1 {
+        // An empty dictionary has no entries to convert. If every
+        // assignable record is a plain index signature, the first checked
+        // alternative can own the same empty JS property store. Do not
+        // guess a layout for populated or discriminated objects.
+        if choices.len() == 1
+            || (!choices.is_empty()
+                && node.properties().is_empty()
+                && choices.iter().all(|choice| {
+                    let Type::Record { shape_id } = choice else {
+                        return false;
+                    };
+                    let record = &self.records[*shape_id];
+                    !record.tuple
+                        && record.fields.is_empty()
+                        && record.index_value.is_some()
+                        && !self.callables.contains_key(shape_id)
+                }))
+        {
             Some(choices.remove(0))
         } else {
             inferred.filter(|ty| matches!(ty, Type::Record { .. }))

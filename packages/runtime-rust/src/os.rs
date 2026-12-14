@@ -162,6 +162,152 @@ pub fn os_release() -> JsString {
     value.map_or_else(empty_string, |value| string(&value))
 }
 
+/// Logical processor times in milliseconds, in the order used by node:os.
+pub struct OsCpuRow {
+    pub model: JsString,
+    pub speed: f64,
+    pub times: [f64; 5],
+}
+
+#[cfg(windows)]
+pub fn os_cpus() -> Vec<OsCpuRow> {
+    use std::os::windows::process::CommandExt;
+    // GetSystemTimes only exposes machine totals. CIM exposes one set of
+    // cumulative 100 ns counters per logical CPU. Use a fixed query with
+    // no user arguments and no profile or interactive window.
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return Vec::new();
+    };
+    let program =
+        std::path::Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let query = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$info = Get-CimInstance Win32_Processor | Select-Object -First 1
+Get-CimInstance Win32_PerfRawData_PerfOS_Processor |
+    Where-Object { $_.Name -match '^[0-9]+$' } |
+    Sort-Object { [int]$_.Name } |
+    ForEach-Object {
+        @($_.PercentUserTime, $_.PercentPrivilegedTime, $_.PercentIdleTime, $_.PercentInterruptTime, $info.CurrentClockSpeed, $info.Name) -join "`t"
+    }
+"#;
+    let Ok(output) = std::process::Command::new(program)
+        .creation_flags(0x08000000)
+        .args(["-NoProfile", "-NonInteractive", "-Command", query])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(6, '\t');
+            let mut ms = || Some((fields.next()?.parse::<u64>().ok()? / 10_000) as f64);
+            let user = ms()?;
+            let sys = ms()?;
+            let idle = ms()?;
+            let irq = ms()?;
+            Some(OsCpuRow {
+                speed: fields.next()?.parse().ok()?,
+                model: string(fields.next()?.trim()),
+                times: [user, 0.0, sys, idle, irq],
+            })
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn os_cpus() -> Vec<OsCpuRow> {
+    let details = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let mut metadata = HashMap::new();
+    for cpu in details.split("\n\n") {
+        let fields = cpu
+            .lines()
+            .filter_map(|s| s.split_once(':'))
+            .map(|(key, value)| (key.trim(), value.trim()))
+            .collect::<HashMap<_, _>>();
+        if let Some(id) = fields.get("processor") {
+            let model = fields
+                .get("model name")
+                .or_else(|| fields.get("Processor"))
+                .copied()
+                .unwrap_or("unknown");
+            let speed = fields
+                .get("cpu MHz")
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or_default();
+            metadata.insert(*id, (model, speed));
+        }
+    }
+    let hz = os_command_output("getconf", &["CLK_TCK"])
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|hz| *hz > 0)
+        .unwrap_or(100);
+    std::fs::read_to_string("/proc/stat")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let id = fields.next()?.strip_prefix("cpu")?;
+            id.parse::<usize>().ok()?;
+            let mut ms = || Some((fields.next()?.parse::<u64>().ok()? * 1000 / hz) as f64);
+            let (user, nice, sys, idle) = (ms()?, ms()?, ms()?, ms()?);
+            let _iowait = ms()?;
+            let irq = ms()?;
+            let (model, speed) = metadata.get(id).copied().unwrap_or(("unknown", 0.0));
+            Some(OsCpuRow {
+                model: string(model),
+                speed: speed.trunc(),
+                times: [user, nice, sys, idle, irq],
+            })
+        })
+        .collect()
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+pub fn os_cpus() -> Vec<OsCpuRow> {
+    Vec::new()
+}
+
+pub fn os_freemem() -> f64 {
+    #[cfg(windows)]
+    {
+        let mut status = winsafe::MEMORYSTATUSEX::default();
+        winsafe::GlobalMemoryStatusEx(&mut status).map_or(0.0, |_| status.ullAvailPhys as f64)
+    }
+    #[cfg(not(windows))]
+    {
+        if cfg!(target_os = "macos") {
+            let vm = os_command_output("vm_stat", &[]).unwrap_or_default();
+            let page = vm
+                .split_once("page size of ")
+                .and_then(|(_, s)| s.split_whitespace().next()?.parse::<f64>().ok());
+            let free = vm.lines().find_map(|line| {
+                line.strip_prefix("Pages free:")?
+                    .trim()
+                    .trim_end_matches('.')
+                    .parse::<f64>()
+                    .ok()
+            });
+            return page.zip(free).map_or(0.0, |(size, count)| size * count);
+        }
+        std::fs::read_to_string("/proc/meminfo")
+            .unwrap_or_default()
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("MemFree:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<f64>()
+                    .ok()
+            })
+            .map_or(0.0, |kb| kb * 1024.0)
+    }
+}
+
 pub fn os_totalmem() -> f64 {
     if cfg!(target_os = "linux") || cfg!(target_os = "android") {
         return std::fs::read_to_string("/proc/meminfo")

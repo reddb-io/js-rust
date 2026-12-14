@@ -468,27 +468,45 @@ impl Lowerer<'_> {
         })
     }
 
-    pub(super) fn net_socket_new(&mut self, node: Node) -> Result<Option<Expr>, String> {
+    pub(super) fn net_block_list_type(&self, id: TypeId) -> bool {
+        let symbol = self.checker.ty(id).symbol();
+        symbol.0 != 0
+            && self.checker.sym(symbol).name.as_ref() == "BlockList"
+            && self.checker.sym(symbol).declarations.iter().any(|decl| {
+                !decl.is_nil()
+                    && source_file_info(get_source_file_of_node(*decl))
+                        .file_name
+                        .replace('\\', "/")
+                        .ends_with("/@types/node/net.d.ts")
+            })
+    }
+
+    pub(super) fn net_constructor(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let constructor = receivers::reference_node(node.expression());
-        let socket = if constructor.kind() == SyntaxKind::Identifier {
+        let member = if constructor.kind() == SyntaxKind::Identifier {
             let symbol = self.native_symbol(constructor);
             self.native_functions
                 .get(&symbol)
-                .is_some_and(|(module, member)| *module == "net" && member == "Socket")
+                .filter(|(module, _)| *module == "net")
+                .map(|(_, member)| member.as_str())
+        } else if constructor.kind() == SyntaxKind::PropertyAccessExpression
+            && self.native_namespace(constructor.expression()) == Some("net")
+        {
+            Some(constructor.name().text())
         } else {
-            constructor.kind() == SyntaxKind::PropertyAccessExpression
-                && constructor.name().text() == "Socket"
-                && self.native_namespace(constructor.expression()) == Some("net")
+            None
         };
-        if !socket {
-            return Ok(None);
-        }
+        let operation = match member {
+            Some("Socket") => "net.socketNew",
+            Some("BlockList") => "net.blockListNew",
+            _ => return Ok(None),
+        };
         if !node.arguments().is_empty() {
-            return Err(self.refuse(node, "native net.Socket constructor options are not ported"));
+            return Err(self.refuse(node, &format!("native net.{} constructor options are not ported", member.unwrap())));
         }
         self.ensure_exception_classes(node)?;
         Ok(Some(Expr::LibCall {
-            r#fn: "net.socketNew".into(),
+            r#fn: operation.into(),
             args: vec![],
             r#type: Type::Dyn,
             loc: self.loc(node),

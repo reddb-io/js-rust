@@ -373,6 +373,28 @@ fn native_class_has_method(class: NativeClass, name: &str) -> bool { let mut cur
     }
 }
 
+/// Capture the original construction site before the Error escapes. Positions
+/// in the source IR are byte offsets. JS columns count UTF-16 code units.
+fn capture_site(loc: &crate::ir::Loc, function: &Function, module: &Emission<'_>) -> String {
+    if !module.capture_errors {
+        return String::new();
+    }
+    let Ok(source) = std::fs::read_to_string(&loc.file) else { return String::new() };
+    let Ok(start) = usize::try_from(loc.start) else { return String::new() };
+    let Some(rest) = source.get(start..) else { return String::new() };
+    let offset = source.len() - rest.trim_start().len();
+    let before = &source[..offset];
+    let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
+    let column = before.rsplit('\n').next().unwrap_or("").encode_utf16().count() + 1;
+    let name = source.get(function.loc.start.max(0) as usize..)
+        .and_then(|text| text.trim_start().split_once("function "))
+        .filter(|(prefix, _)| prefix.len() < 24 && !prefix.contains(['{', ';']))
+        .and_then(|(_, rest)| rest.split(['(', '<', ' ']).next())
+        .filter(|name| !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$')))
+        .unwrap_or("");
+    format!("{{ let _site = runtime::source_stack_push({:?}, {name:?}, {:?}, {line}, {column}); runtime::error_capture_stack_gc(&object, None); }}", function.name, loc.file)
+}
+
 pub(super) fn expression(
     value: &Expr,
     function: &Function,
@@ -457,7 +479,9 @@ pub(super) fn expression(
                     if let Expr::VarRef { local_id, .. } = source {
                         if let Some(global) = module.global(local_id) {
                             if global.mutable {
-                                let assigned = values::checked_value(&capture.ty(), "value", module);
+                                // Reads may be narrowed at the capture site. A write
+                                // must reconstruct the owning slot's full union tag.
+                                let assigned = values::checked_value(&global.r#type, "value", module);
                                 let write = storage::set_expression(module, global, &assigned);
                                 return format!("NativeClassCapture::Mutable(std::rc::Rc::new(move || {boxed}), std::rc::Rc::new(move |value| {write}))");
                             }
@@ -793,8 +817,9 @@ pub(super) fn expression(
             )
         }
         Expr::LibCall {
-            r#fn, args, r#type, ..
+            r#fn, args, r#type, loc
         } if r#fn == "error.new" => {
+            let capture = capture_site(loc, function, module);
             let Type::Object { class_name } = r#type else {
                 unreachable!("IR validated")
             };
@@ -803,7 +828,7 @@ pub(super) fn expression(
                 format!("let options = {}; if native_value_test(&options, \"object\") && native_value_has_own(options.clone(), runtime::string(\"cause\")) {{ let cause = native_value_get(options, runtime::string(\"cause\")); object.with_mut(|object| js_data_set(&mut object.error.as_mut().expect(\"validated Error receiver\").own, runtime::string(\"cause\"), cause)); }}", expr(options, function, module))
             }).unwrap_or_default();
             format!(
-                "{{ let message = {}; let object = instance_allocate_{index}(NativeClass({index})); object.with_mut(|object| object.error.as_mut().expect(\"validated Error receiver\").message = NativeValue::String(message)); {options} object }}",
+                "{{ let message = {}; let object = instance_allocate_{index}(NativeClass({index})); object.with_mut(|object| object.error.as_mut().expect(\"validated Error receiver\").message = NativeValue::String(message)); {options} {capture} object }}",
                 expr(&args[0], function, module),
             )
         }
@@ -844,12 +869,13 @@ pub(super) fn expression(
                 expr(&args[1], function, module),
             )
         }
-        Expr::LibCall { r#fn, args, .. } if r#fn == "error.ctor" => {
+        Expr::LibCall { r#fn, args, loc, .. } if r#fn == "error.ctor" => {
+            let capture = capture_site(loc, function, module);
             let options = args.get(2).map(|options| {
                 format!("let options = {}; if native_value_test(&options, \"object\") && native_value_has_own(options.clone(), runtime::string(\"cause\")) {{ let cause = native_value_get(options, runtime::string(\"cause\")); object.with_mut(|object| js_data_set(&mut object.error.as_mut().expect(\"validated Error receiver\").own, runtime::string(\"cause\"), cause)); }}", expr(options, function, module))
             }).unwrap_or_default();
             format!(
-                "{{ let object = {}; let message = {}; object.with_mut(|object| object.error.as_mut().expect(\"validated Error receiver\").message = NativeValue::String(message)); {options} }}",
+                "{{ let object = {}; let message = {}; object.with_mut(|object| object.error.as_mut().expect(\"validated Error receiver\").message = NativeValue::String(message)); {options} {capture} }}",
                 expr(&args[0], function, module),
                 expr(&args[1], function, module)
             )
@@ -861,6 +887,12 @@ pub(super) fn expression(
                 .unwrap_or_default();
             format!(
                 "{{ let _target = {}; {constructor} }}",
+                expr(&args[0], function, module)
+            )
+        }
+        Expr::LibCall { r#fn, args, .. } if r#fn == "error.stack" => {
+            format!(
+                "match {} {{ NativeValue::Instance(object) => NativeValue::String(runtime::error_stack_gc(&object, || error_string(object.clone()))), _ => runtime::throw_type_error(\"Error.stack requires an Error receiver\".into()) }}",
                 expr(&args[0], function, module)
             )
         }

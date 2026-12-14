@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod builtins;
+mod crates;
 mod emit;
 mod frontend;
 mod ir;
@@ -10,7 +11,7 @@ mod survey;
 
 use std::{
     fs,
-    io::Write,
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
@@ -40,7 +41,11 @@ fn execute() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let command = args
         .next()
-        .ok_or("usage: js-rust build|inspect|diagnose <file.ts|file.js> [--project <tsconfig>] --out <path>; js-rust build <file> [--release] --out <binary>; js-rust build <file> --emit chunks|chunk-abi [--chunk-bytes N] --out <plan.json>; js-rust survey <manifest.json> --out <report.json>; js-rust builtins")?;
+        .ok_or("usage: js-rust build|inspect|diagnose <file.ts|file.js> [--project <tsconfig>] --out <path>; js-rust build <file> [--release] [--crate-bytes N] --out <binary>; js-rust build <file> --emit chunks|chunk-abi [--chunk-bytes N] --out <plan.json>; js-rust survey <manifest.json> --out <report.json>; js-rust builtins")?;
+    // Private producer for a staged crate build. Only the parent can run
+    // Cargo and publish a binary to the requested destination.
+    let producer = command == "__stage-crates";
+    let command = if producer { "build".into() } else { command };
     if command == "survey" {
         return survey::run(args);
     }
@@ -81,9 +86,12 @@ fn execute() -> Result<(), String> {
     let mut max_units = 100usize;
     let mut start_unit = 0usize;
     let mut linked = false;
+    let mut with_declarations = false;
+    let mut diagnostic_files = Vec::new();
     let mut release = false;
     let mut allow_semantic_errors = false;
     let mut chunk_bytes = 4 * 1024 * 1024usize;
+    let mut crate_bytes = None;
     while let Some(arg) = args.next() {
         if arg == "--emit" {
             if command != "build" {
@@ -102,6 +110,13 @@ fn execute() -> Result<(), String> {
             out = Some(PathBuf::from(
                 args.next().ok_or("JSRN0001: missing --out value")?,
             ));
+        } else if arg == "--crate-bytes" && command == "build" {
+            crate_bytes = Some(
+                args.next()
+                    .and_then(|arg| arg.to_str()?.parse::<usize>().ok())
+                    .filter(|size| *size > 0)
+                    .ok_or("JSRN0001: --crate-bytes expects a positive integer")?,
+            );
         } else if arg == "--chunk-bytes" && command == "build" {
             chunk_bytes = args
                 .next()
@@ -124,6 +139,14 @@ fn execute() -> Result<(), String> {
             max_units = usize::MAX;
         } else if arg == "--linked" && command == "diagnose" {
             linked = true;
+        } else if arg == "--with-declarations" && command == "diagnose" {
+            with_declarations = true;
+            linked = true;
+        } else if arg == "--file" && command == "diagnose" {
+            let path = args.next().ok_or("JSRN0001: missing --file value")?;
+            let file = fs::canonicalize(path).map_err(|e| format!("JSRN0001: --file: {e}"))?;
+            diagnostic_files.push(frontend::path_for_frontend(&file));
+            linked = true;
         } else if arg == "--start-unit" && command == "diagnose" {
             start_unit = args
                 .next()
@@ -141,6 +164,12 @@ fn execute() -> Result<(), String> {
     }
     if release && kind != "bin" {
         return Err("JSRN0001: --release requires binary emission".into());
+    }
+    if producer && crate_bytes.is_none() {
+        return Err("JSRN0001: missing crate budget".into());
+    }
+    if crate_bytes.is_some() && kind != "bin" {
+        return Err("JSRN0001: --crate-bytes requires binary emission".into());
     }
     let out = out.ok_or("JSRN0001: --out is required")?;
     let out = if out.is_absolute() {
@@ -186,16 +215,22 @@ fn execute() -> Result<(), String> {
             if !old.is_some_and(|value| {
                 value["kind"] == "isolated-lowering-diagnostics" && value["schemaVersion"] == 1
             }) {
-                return Err("JSRN0001: diagnose only replaces an existing diagnostic report".into());
+                return Err(
+                    "JSRN0001: diagnose only replaces an existing diagnostic report".into(),
+                );
             }
         }
         let report = frontend::diagnose(
             &input,
             work.path(),
             project.as_deref(),
-            max_units,
-            linked,
-            start_unit,
+            frontend::DiagnosticOptions {
+                max_units,
+                linked,
+                with_declarations,
+                start_unit,
+                files: diagnostic_files,
+            },
         )?;
         atomic_write(
             &out,
@@ -230,7 +265,7 @@ fn execute() -> Result<(), String> {
         // unsupported surfaces, otherwise large projects regress to the
         // first-error-at-a-time workflow this plan is intended to replace.
         let diagnostics = trace_phase("frontend module planning", || {
-            frontend::diagnose(&input, work.path(), project.as_deref(), 0, false, 0)
+            frontend::diagnose(&input, work.path(), project.as_deref(), Default::default())
         })?;
         let plan = trace_phase("chunk planning", || {
             emit::chunks::plan_sources(&diagnostics.source_modules, chunk_bytes)
@@ -251,6 +286,42 @@ fn execute() -> Result<(), String> {
                 "totalWeight": plan.total_weight
             })
         );
+        return Ok(());
+    }
+    let report = |(ir_path, rust_path, binary_path): Artifacts| {
+        println!(
+            "{}",
+            serde_json::json!({ "compiler": "rust", "backend": "rust", "engine": "none", "externalFfi": false,
+        "frontendRevision": frontend::REVISION, "irVersion": ir::VERSION,
+        "project": project, "profile": if release { "release" } else { "dev" },
+        "irPath": ir_path, "rustPath": rust_path, "binaryPath": binary_path,
+        "semanticDiagnosticsAccepted": allow_semantic_errors })
+        );
+    };
+    if let Some(limit) = crate_bytes.filter(|_| !producer) {
+        // Keep unpublished sidecars on the destination volume. When the
+        // producer exits the OS reclaims the whole frontend heap before
+        // partitioning and rustc, even with a non-trimming allocator.
+        let scratch = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+        let base = scratch.path().join("stage.exe");
+        let summary = crates::Stage::translate(&base)?;
+        let ir = tempfile::TempPath::try_from_path(base.with_extension("ir.json"))
+            .map_err(|e| e.to_string())?;
+        let rs = tempfile::TempPath::try_from_path(base.with_extension("rs"))
+            .map_err(|e| e.to_string())?;
+        let source = fs::read_to_string(&rs).map_err(|e| e.to_string())?;
+        let binary = trace_phase("Cargo", || {
+            crates::compile(
+                source,
+                summary.ranges,
+                &input,
+                work.path(),
+                summary.uses_runtime,
+                release,
+                limit,
+            )
+        })?;
+        report(publish_binary(&out, &binary, ir, rs)?);
         return Ok(());
     }
     let module = trace_phase("frontend", || {
@@ -331,75 +402,93 @@ fn execute() -> Result<(), String> {
         );
         return Ok(());
     }
-    let json = trace_phase("IR serialization", || {
-        serde_json::to_vec_pretty(&module).map_err(|e| e.to_string())
-    })?;
-    let rust = if kind == "ir" {
-        None
-    } else {
-        Some(trace_phase("Rust emission", || {
-            emit::rust_with_metrics(&module).map_err(|e| format!("JSRN9001: {e}"))
-        })?)
+    let stage_ir = || trace_phase("IR serialization", || stage_json(parent, &module));
+    let emit_rust = |module| {
+        trace_phase("Rust emission", || {
+            emit::rust_owned(module).map_err(|e| format!("JSRN9001: {e}"))
+        })
     };
     let (ir_path, rust_path, binary_path) = match kind.as_str() {
         "ir" => {
-            atomic_write(&out, &json)?;
+            stage_ir()?.persist(&out).map_err(|e| e.to_string())?;
             (Some(out.clone()), None, None)
         }
         "rust" => {
-            let rust = rust.as_ref().expect("Rust emission requested");
+            let rust = emit_rust(module)?;
             atomic_write(&out, rust.source.as_bytes())?;
             (None, Some(out.clone()), None)
         }
         _ => {
-            let rust = rust.as_ref().expect("binary emission requires Rust");
             let ir_path = out.with_extension("ir.json");
             let rust_path = out.with_extension("rs");
-            let partition = emit::chunks::plan_abi(&module, chunk_bytes)
-                .map_err(|error| format!("JSRN9001: {error}"))?
-                .partition;
-            // Compile before publishing any artifacts. A failed build leaves
-            // previous successful outputs intact.
-            let binary = trace_phase("Cargo", || {
-                compile(
-                    rust,
-                    &partition,
-                    work.path(),
-                    emit::uses_runtime(&module),
-                    release,
+            let ir_file = stage_ir()?;
+            let partition = if crate_bytes.is_some()
+                || std::env::var("JS_RUST_NATIVE_RUST_MODULES").is_ok_and(|v| v == "1")
+            {
+                Some(
+                    emit::chunks::plan_abi(&module, chunk_bytes)
+                        .map_err(|error| format!("JSRN9001: {error}"))?
+                        .partition,
                 )
+            } else {
+                None
+            };
+            let uses_runtime = emit::uses_runtime(&module);
+            let rust = emit_rust(module)?;
+            let rust_file = stage_bytes(parent, rust.source.as_bytes())?;
+            if producer {
+                let summary = crates::Stage::new(
+                    &rust,
+                    partition.as_ref().expect("planned partition"),
+                    uses_runtime,
+                )?;
+                ir_file.persist(&ir_path).map_err(|e| e.to_string())?;
+                rust_file.persist(&rust_path).map_err(|e| e.to_string())?;
+                serde_json::to_writer(std::io::stdout().lock(), &summary)
+                    .map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+            let binary = trace_phase("Cargo", || {
+                compile(rust, partition, work.path(), uses_runtime, release)
             })?;
-            let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-            fs::copy(&binary, staged.path()).map_err(|e| e.to_string())?;
-            staged.flush().map_err(|e| e.to_string())?;
-            fs::set_permissions(
-                staged.path(),
-                fs::metadata(&binary)
-                    .map_err(|e| e.to_string())?
-                    .permissions(),
-            )
-            .map_err(|e| e.to_string())?;
-            atomic_write(&ir_path, &json)?;
-            atomic_write(&rust_path, rust.source.as_bytes())?;
-            staged.persist(&out).map_err(|e| e.to_string())?;
-            (Some(ir_path), Some(rust_path), Some(out.clone()))
+            publish_binary(
+                &out,
+                &binary,
+                ir_file.into_temp_path(),
+                rust_file.into_temp_path(),
+            )?
         }
     };
-    println!(
-        "{}",
-        serde_json::json!({ "compiler": "rust", "backend": "rust", "engine": "none", "externalFfi": false,
-        "frontendRevision": frontend::REVISION, "irVersion": ir::VERSION,
-        "project": project, "profile": if release { "release" } else { "dev" },
-        "irPath": ir_path, "rustPath": rust_path, "binaryPath": binary_path,
-        "semanticDiagnosticsAccepted": allow_semantic_errors })
-    );
+    report((ir_path, rust_path, binary_path));
     Ok(())
+}
+
+type Artifacts = (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>);
+
+fn publish_binary(
+    out: &Path,
+    binary: &Path,
+    ir_file: tempfile::TempPath,
+    rust_file: tempfile::TempPath,
+) -> Result<Artifacts, String> {
+    let parent = out.parent().ok_or("output has no parent")?;
+    let ir_path = out.with_extension("ir.json");
+    let rust_path = out.with_extension("rs");
+    let staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    fs::copy(binary, staged.path()).map_err(|e| e.to_string())?;
+    ir_file.persist(&ir_path).map_err(|e| e.to_string())?;
+    rust_file.persist(&rust_path).map_err(|e| e.to_string())?;
+    staged.persist(out).map_err(|e| e.to_string())?;
+    Ok((Some(ir_path), Some(rust_path), Some(out.into())))
 }
 
 /// Milliseconds since the first trace query in this process.
 fn trace_elapsed_ms() -> u128 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis()
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis()
 }
 
 fn trace_phase<T>(name: &str, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -417,10 +506,29 @@ fn trace_phase<T>(name: &str, work: impl FnOnce() -> Result<T, String>) -> Resul
     result
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or("output has no parent")?)
-        .map_err(|e| e.to_string())?;
+// Large programs can have hundreds of MiB of pretty-printed IR. Stream it
+// to an unpublished file so it never overlaps rustc's working set in RAM.
+fn stage_json(
+    parent: &Path,
+    value: &impl serde::Serialize,
+) -> Result<tempfile::NamedTempFile, String> {
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    {
+        let mut writer = BufWriter::new(&mut file);
+        serde_json::to_writer_pretty(&mut writer, value).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+    }
+    Ok(file)
+}
+
+fn stage_bytes(parent: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     file.write_all(bytes).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let file = stage_bytes(path.parent().ok_or("output has no parent")?, bytes)?;
     file.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -518,22 +626,27 @@ fn split_rust_source(
 }
 
 fn compile(
-    emission: &emit::RustEmission,
-    partition: &emit::chunks::ChunkPlan,
+    emission: emit::RustEmission,
+    partition: Option<emit::chunks::ChunkPlan>,
     work: &Path,
     uses_runtime: bool,
     release: bool,
 ) -> Result<PathBuf, String> {
     let source = &emission.source;
     fs::create_dir(work.join("src")).map_err(|e| e.to_string())?;
-    let (root_source, modules) =
-        if std::env::var("JS_RUST_NATIVE_RUST_MODULES").is_ok_and(|value| value == "1") {
-            split_rust_source(source, &emission.function_ranges, partition)?
-        } else {
-            (source.clone(), Vec::new())
-        };
-    fs::write(work.join("src/main.rs"), root_source).map_err(|e| e.to_string())?;
-    for module in &modules {
+    let sqlite = source.contains("runtime::sqlite_");
+    let main = work.join("src/main.rs");
+    let modules = if let Some(plan) = partition {
+        let (root, modules) = split_rust_source(source, &emission.function_ranges, &plan)?;
+        fs::write(main, root).map_err(|e| e.to_string())?;
+        modules
+    } else {
+        fs::write(main, source).map_err(|e| e.to_string())?;
+        Vec::new()
+    };
+    drop(emission);
+    let module_count = modules.len();
+    for module in modules {
         fs::write(
             work.join("src").join(format!("{}.rs", module.name)),
             &module.source,
@@ -543,7 +656,7 @@ fn compile(
     if std::env::var("JS_RUST_TRACE_PHASES").is_ok_and(|value| value == "1") {
         eprintln!(
             "js-rust: Cargo source uses {} generated function module(s)",
-            modules.len()
+            module_count
         );
     }
     // Unique package names let parallel builds share dependency artifacts
@@ -563,7 +676,7 @@ fn compile(
     );
     if uses_runtime {
         let runtime = fs::canonicalize(&runtime_root).map_err(|e| e.to_string())?;
-        let features = if source.contains("runtime::sqlite_") {
+        let features = if sqlite {
             ", features = [\"sqlite\"]"
         } else {
             ""
@@ -657,6 +770,27 @@ fn compile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_sidecar_preserves_pretty_json_and_publishes_only_on_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.ir.json");
+        fs::write(&path, "old").unwrap();
+        let value = serde_json::json!({"modules": ["a", "β"], "body": "abc".repeat(8192)});
+        let staged = stage_json(dir.path(), &value).unwrap();
+        let temp_path = staged.path().to_owned();
+        drop(staged);
+        assert!(!temp_path.exists());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        stage_json(dir.path(), &value)
+            .unwrap()
+            .persist(&path)
+            .unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            serde_json::to_vec_pretty(&value).unwrap()
+        );
+    }
 
     #[test]
     fn physical_modules_keep_root_support_and_group_function_owners() {

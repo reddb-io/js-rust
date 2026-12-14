@@ -173,7 +173,7 @@ pub(super) fn direct_records(module: &Module) -> std::collections::HashSet<usize
         // must keep a common property store and object identity.
         Expr::LibCall {
             r#fn, args, r#type, ..
-        } if r#fn.starts_with("record.") => {
+        } if r#fn.starts_with("record.") || r#fn == "array.view" => {
             make_shared(r#type);
             for arg in args {
                 make_shared(&arg.ty());
@@ -191,6 +191,14 @@ pub(super) fn direct_records(module: &Module) -> std::collections::HashSet<usize
         // identity-preserving representation; a direct struct cannot adopt
         // that object's storage without a copy.
         Expr::DynCheck { r#type, .. } => make_shared(r#type),
+        // A Promise<unknown> can resume into a typed record without an
+        // explicit DynCheck in the IR, e.g. await request.json() as Payload.
+        // Its projected fields must use the original object's property store.
+        Expr::Await { value, r#type, .. }
+            if matches!(value.ty(), Type::Promise { inner } if *inner == Type::Dyn) =>
+        {
+            make_shared(r#type)
+        }
         // A callable forwarded through Dyn boxes its concrete parameter and
         // result ABI before the target view checks them. Records nested in
         // that source function therefore need the identity-preserving shared
@@ -314,7 +322,7 @@ fn native_record_property<K: runtime::JsStringSource + ?Sized>(object: &runtime:
         .map(|(_, value)| value.clone())).unwrap_or_else(|| {
             native_instance_prototype(object)
                 .map(|prototype| native_value_get(prototype, key.clone()))
-                .unwrap_or_else(|| native_value_missing(key.well_formed_utf8().unwrap_or("")))
+                .unwrap_or_else(|| native_ordinary_object_missing(object, &key))
         })
 }
 // A typed RecordGet knows the declaration slot at compile time. Read that

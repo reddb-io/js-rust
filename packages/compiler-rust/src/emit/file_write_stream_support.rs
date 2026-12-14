@@ -9,7 +9,10 @@ fn native_file_write_stream_value(path: runtime::JsString, options: NativeValue)
     {
         runtime::throw_error_code("js-rust: createWriteStream currently requires flags: 'w'".into(), "JSR1031");
     }
-    let writer = runtime::file_writer_new(&path);
+    native_writer_value(runtime::file_writer_new(&path))
+}
+
+fn native_writer_value(writer: runtime::JsChildWriter) -> NativeValue {
     NativeValue::Object(runtime::Gc::new(NativeMap {
         null_prototype: false,
         symbol_properties: None,

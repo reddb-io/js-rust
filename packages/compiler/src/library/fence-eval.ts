@@ -161,7 +161,17 @@ function fenceTaxonomy(): FenceTaxonomy {
       builtinFns.set(`${builtinRootId(mod)}.${member}`, [...fns]);
       for (const f of fns) root.add(f);
     }
-    if (root.size > 0) builtinRoots.set(builtinRootId(mod), [...root]);
+    if (root.size > 0) {
+      const id = builtinRootId(mod);
+      // A module fence also covers its dedicated lowerings, such as the
+      // native filesystem flag reads that have no dispatch table entry.
+      for (const row of AMBIENT_SURFACE_FNS) {
+        if (row.id.startsWith(`${id}.`)) {
+          for (const fn of row.fns) root.add(fn);
+        }
+      }
+      builtinRoots.set(id, [...root]);
+    }
   }
   for (const [mod, members] of Object.entries(BUILTIN_MODULE_CONSTS)) {
     for (const member of Object.keys(members!)) foldedIds.add(`${builtinRootId(mod)}.${member}`);

@@ -19,6 +19,41 @@ fn native_http_server_value(server: runtime::JsNetServer) -> NativeValue {
     }))
 }
 
+fn native_https_server(options: NativeValue, callback: NativeValue) -> NativeValue {
+    fn pem(value: NativeValue, name: &str) -> runtime::JsString {
+        if let NativeValue::String(text) = value {
+            return text;
+        }
+        if let Some(bytes) = native_value_bytes(&value) {
+            return runtime::bytes_to_string_checked(&bytes, &runtime::string("utf8"));
+        }
+        runtime::throw_error_code(format!("js-rust: https.createServer requires a PEM {name}"), "JSR1031")
+    }
+    if !matches!(options, NativeValue::Record(..) | NativeValue::Object(_)) {
+        runtime::throw_error_code("js-rust: https.createServer requires TLS options".into(), "JSR1031");
+    }
+    for key in native_value_own_keys(&options) {
+        if !matches!(key.well_formed_utf8(), Some("cert" | "key" | "ca"))
+            && !matches!(native_value_get(options.clone(), key.clone()), NativeValue::Undefined)
+        {
+            runtime::throw_error_code(format!("js-rust: https.createServer option '{key}' is not ported"), "JSR1031");
+        }
+    }
+    let cert = pem(native_value_get(options.clone(), runtime::string("cert")), "certificate");
+    let key = pem(native_value_get(options.clone(), runtime::string("key")), "private key");
+    // This server never requests a client certificate. A trust anchor
+    // supplied alongside the server credentials has no peer to verify.
+    let ca = native_value_get(options, runtime::string("ca"));
+    if !matches!(ca, NativeValue::Undefined) {
+        let _ = pem(ca, "CA certificate");
+    }
+    let server = runtime::https_server_new(&cert, &key);
+    if !matches!(callback, NativeValue::Undefined) {
+        native_net_server_listener(&server, &runtime::string("request"), callback, false);
+    }
+    native_http_server_value(server)
+}
+
 /// `server.listen([port][, host][, backlog][, callback])` on a TCP port.
 fn native_http_server_listen(server: &runtime::JsNetServer, args: &[NativeValue]) {
     let callback = args.iter().rev().find(|value| native_value_is_function(value)).cloned();

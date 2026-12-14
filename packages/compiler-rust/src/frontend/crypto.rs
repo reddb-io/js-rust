@@ -779,11 +779,11 @@ impl Lowerer<'_> {
         if !matches!(
             encoding_node.kind(),
             SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
-        ) || !matches!(encoding_node.text(), "hex" | "base64")
+        ) || !matches!(encoding_node.text(), "hex" | "base64" | "base64url")
         {
             return Err(self.refuse(
                 digest_args[0],
-                "native hash digest requires literal hex or base64 encoding",
+                "native hash digest requires literal hex, base64 or base64url encoding",
             ));
         }
 

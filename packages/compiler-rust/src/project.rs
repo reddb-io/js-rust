@@ -190,6 +190,53 @@ fn project_native_library(config: &Path) -> Option<String> {
     None
 }
 
+/// TypeScript 6 stopped including every visible @types package by default.
+/// Read the nearest installed compiler without executing project code. An
+/// absent or unreadable version keeps the historical discovery behavior.
+fn implicit_type_packages(config: &Path) -> Vec<String> {
+    let manifest = config.parent().and_then(|parent| {
+        parent
+            .ancestors()
+            .map(|dir| dir.join("node_modules/typescript/package.json"))
+            .find(|path| path.is_file())
+    });
+    let major = manifest
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|json| json.get("version")?.as_str()?.split_once('.')?.0.parse::<u32>().ok());
+    if major.is_some_and(|version| version >= 6) {
+        Vec::new()
+    } else {
+        vec!["*".into()]
+    }
+}
+
+#[cfg(test)]
+mod implicit_types_tests {
+    use super::*;
+
+    #[test]
+    fn nearest_installed_typescript_controls_ambient_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let nested = temp.path().join("app");
+        let config = nested.join("tsconfig.json");
+        let install = |root: &Path, version: &str| {
+            let package = root.join("node_modules/typescript");
+            std::fs::create_dir_all(&package).unwrap();
+            let manifest = serde_json::json!({"version": version});
+            std::fs::write(package.join("package.json"), manifest.to_string()).unwrap();
+        };
+        install(temp.path(), "5.9.3");
+        assert_eq!(implicit_type_packages(&config), ["*"]);
+        install(&nested, "6.0.3");
+        assert!(implicit_type_packages(&config).is_empty());
+        install(&nested, "6.1.0-beta");
+        assert!(implicit_type_packages(&config).is_empty());
+        install(&nested, "invalid");
+        assert_eq!(implicit_type_packages(&config), ["*"]);
+    }
+}
+
 pub struct Loaded {
     pub options: ProgramOptions,
     pub checked: &'static source_frontend::core::GoProgram,
@@ -208,12 +255,21 @@ pub fn load(input: &Path, work: &Path, project: Option<&Path>) -> Result<Loaded,
         // Compatible with global Console declarations brought in by type references.
         std::fs::write(&prelude, "interface Console { log(...values: unknown[]): void; info(...values: unknown[]): void; debug(...values: unknown[]): void; warn(...values: unknown[]): void; error(...values: unknown[]): void; }\ndeclare var console: Console;\n").map_err(|e| e.to_string())?;
         let config = work.join("tsconfig.json");
-        let json = serde_json::json!({ "compilerOptions": {
+        let mut json = serde_json::json!({ "compilerOptions": {
             "target": "es2022", "lib": ["es2022"], "strict": true, "types": [],
-            "noEmit": true, "allowJs": true, "checkJs": true,
+            "noEmit": true, "allowJs": true,
             "module": "esnext", "moduleResolution": "bundler", "allowImportingTsExtensions": true,
             "verbatimModuleSyntax": true,
         }, "files": [source, path_for_frontend(&prelude)] });
+        // Omit checkJs for standalone JavaScript. The checker then applies
+        // plain JS diagnostics per file and honors @ts-check. Keep strict
+        // (including noImplicitAny) for any TypeScript in the same graph.
+        if !matches!(
+            input.extension().and_then(|ext| ext.to_str()),
+            Some("js" | "mjs" | "cjs")
+        ) {
+            json["compilerOptions"]["checkJs"] = true.into();
+        }
         std::fs::write(
             &config,
             serde_json::to_vec(&json).map_err(|e| e.to_string())?,
@@ -264,11 +320,11 @@ pub fn load(input: &Path, work: &Path, project: Option<&Path>) -> Result<Loaded,
     let mut config =
         config.ok_or_else(|| "JSRN0001: project configuration could not be loaded".to_string())?;
     // The native frontend models TypeScript's implicit `node_modules/@types`
-    // lookup with a `*` entry.  A missing `types` option means the implicit
-    // lookup is enabled; an explicit empty array still disables it.
+    // lookup with a `*` entry. Explicit lists, including inherited empty
+    // arrays, take precedence over the installed compiler's default.
     let compiler = Rc::make_mut(&mut config.parsed_config.compiler_options);
     if compiler.types.is_none() {
-        compiler.types = Some(vec!["*".into()]);
+        compiler.types = Some(implicit_type_packages(&config_path));
     }
     let mut roots = vec![source];
     // Keep ambient project declarations, while excluding unrelated executable roots/tests.
@@ -293,7 +349,7 @@ pub fn load(input: &Path, work: &Path, project: Option<&Path>) -> Result<Loaded,
     }
     let _ = PROJECT_LIBRARY.set(library_path.clone());
     let host = new_cached_fs_compiler_host(&cwd, fs, &library_path, None, None, None);
-    let options = ProgramOptions {
+    let mut options = ProgramOptions {
         host,
         config: Rc::new(config),
         use_source_of_project_reference: false,
@@ -304,6 +360,26 @@ pub fn load(input: &Path, work: &Path, project: Option<&Path>) -> Result<Loaded,
         skip_module_resolution: false,
     };
     let program = version(options.clone());
+    // With implicit ambient packages disabled, an imported declaration may
+    // still explicitly reference Node. Runtime JS resolution drops the .d.ts
+    // that brought in those globals. Retain the exact Node declaration root
+    // from the checked program for both implementation and contract views.
+    if options.config.parsed_config.compiler_options.types.as_ref().is_some_and(Vec::is_empty) {
+        let _scope = source_frontend::core::enter_program(Some(program));
+        let mut roots = options.config.parsed_config.file_names.clone();
+        let before = roots.len();
+        for file in program::source_files() {
+            let name = source_file_info(file).file_name.to_string();
+            if name.replace('\\', "/").ends_with("/@types/node/index.d.ts") {
+                roots.push(name);
+            }
+        }
+        if roots.len() != before {
+            roots.sort();
+            roots.dedup();
+            options.config = Rc::new(options.config.with_file_names(roots));
+        }
+    }
     Ok(Loaded {
         options,
         checked: program,

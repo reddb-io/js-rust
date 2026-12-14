@@ -160,6 +160,7 @@ impl Lowerer<'_> {
                 token: None,
                 captures: Vec::new(),
             });
+            let loc = self.loc(site);
             self.classes.layouts.push(Some(ir::Class {
                 name: weak_maps::CLASS.into(),
                 js_name: "WeakMap".into(),
@@ -171,7 +172,7 @@ impl Lowerer<'_> {
                 symbol_methods: vec![],
                 symbol_brand: None,
                 method_names: vec!["get".into(), "set".into(), "has".into(), "delete".into()],
-                loc: self.loc(site),
+                loc,
             }));
             index
         };

@@ -119,6 +119,8 @@ describe("Rust AddressSanitizer build orchestration", () => {
 
   test("separates instrumented runtime artifacts from the plain runtime cache", async () => {
     await fixture(async directory => {
+      const ambient = join(directory, "ambient");
+      vi.stubEnv("CARGO_BUILD_BUILD_DIR", ambient);
       const options = { sourcePath: join(directory, "program.rs"), outPath: join(directory, "program"), optimization: "dev" as const };
       await compileRust(options);
       await compileRust({ ...options, sanitize: true });
@@ -126,6 +128,8 @@ describe("Rust AddressSanitizer build orchestration", () => {
       const targets = cargo.map(([, args]) => args[args.indexOf("--target-dir") + 1]);
       expect(targets).toHaveLength(2);
       expect(targets[0]).not.toBe(targets[1]);
+      expect(cargo.map(([, , options]) => options.env.CARGO_BUILD_BUILD_DIR)).toEqual(targets);
+      expect(process.env.CARGO_BUILD_BUILD_DIR).toBe(ambient);
       expect(cargo[0]?.[0]).toBe("cargo");
     });
   });

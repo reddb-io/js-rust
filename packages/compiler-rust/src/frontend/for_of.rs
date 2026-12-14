@@ -29,10 +29,7 @@ fn binary(op: &str, left: Expr, right: Expr, loc: &Loc) -> Expr {
 
 fn iteration_requires_close(body: &[Stmt], nested_break_targets: usize) -> bool {
     body.iter().any(|stmt| match stmt {
-        // Throws, including failures from arbitrary expressions in the loop
-        // body, are closed by the synthetic protected region below. Returns
-        // Returns need their pending completion preserved explicitly. Breaks
-        // are rewritten with their close sequence before this check runs.
+        // A return from any nested loop still leaves the containing function.
         Stmt::Return { .. } => true,
         Stmt::While { body, .. } | Stmt::GeneratorForOf { body, .. } => {
             iteration_requires_close(body, nested_break_targets + 1)
@@ -1213,11 +1210,8 @@ impl Lowerer<'_> {
             );
             (awaited, done, item)
         };
-        // AsyncIteratorClose runs after the body has produced a throw, but
-        // before that error escapes. PromiseResolve also handles an optional
-        // missing `return` method without inventing a synchronous special
-        // case. A failed close replaces the original error, as JavaScript
-        // requires.
+        // The iterator's return method is optional. A failed close rejects a
+        // pending return or break, but a body exception takes precedence.
         let close_call = Expr::DynInvoke {
             recv: Box::new(read(&iterator, &loc)),
             method: if web_stream { "cancel" } else { "return" }.into(),
@@ -1259,16 +1253,17 @@ impl Lowerer<'_> {
                 loc: loc.clone(),
             }
         };
-        let mut break_close = vec![Stmt::Assign {
+        let set_active = |value| Stmt::Assign {
             local_id: active.id.clone(),
             value: Expr::BoolLit {
-                value: false,
+                value,
                 r#type: Type::Bool,
                 loc: loc.clone(),
             },
             initializes_global: false,
             loc: loc.clone(),
-        }];
+        };
+        let mut break_close = vec![set_active(false)];
         break_close.push(close.clone());
         if web_stream {
             break_close.push(Stmt::Expression {
@@ -1284,12 +1279,15 @@ impl Lowerer<'_> {
                 loc: loc.clone(),
             });
         }
-        close_iteration_breaks(&mut source_body, 0, &break_close);
-        if iteration_requires_close(&source_body, 0) {
+        let returning = iteration_requires_close(&source_body, 0);
+        if returning && self.generator.is_some() {
             return Err(self.refuse(
                 node,
-                "for-await return completion requires AsyncIteratorClose lowering",
+                "for-await return in async generators requires generator finalization",
             ));
+        }
+        if !returning {
+            close_iteration_breaks(&mut source_body, 0, &break_close);
         }
         let mut present = vec![Stmt::VarDecl {
             local_id: binding.id,
@@ -1299,9 +1297,22 @@ impl Lowerer<'_> {
         present.append(&mut binding_body);
         present.extend(source_body);
         let caught = self.iteration_local("async iterator body error", Type::Caught, false);
+        // Generator continuations require an exception slot even for a
+        // discarded close error. Keep it separate from the pending body
+        // exception that will be rethrown after the awaited close.
+        let close_error = self.iteration_local("async iterator close error", Type::Caught, false);
         let mut catch_body = vec![Stmt::If {
             cond: read(&active, &loc),
-            then: vec![close],
+            then: vec![
+                set_active(false),
+                Stmt::TryCatch {
+                    try_body: vec![close],
+                    catch_body: Some(vec![]),
+                    catch_local_id: Some(close_error.id),
+                    finally_body: None,
+                    loc: loc.clone(),
+                },
+            ],
             else_: None,
             loc: loc.clone(),
         }];
@@ -1334,16 +1345,7 @@ impl Lowerer<'_> {
             finally_body: None,
             loc: loc.clone(),
         }];
-        let mut complete = vec![Stmt::Assign {
-            local_id: active.id.clone(),
-            value: Expr::BoolLit {
-                value: false,
-                r#type: Type::Bool,
-                loc: loc.clone(),
-            },
-            initializes_global: false,
-            loc: loc.clone(),
-        }];
+        let mut complete = vec![set_active(false)];
         if web_stream {
             complete.push(Stmt::Expression {
                 expr: Expr::DynInvoke {
@@ -1358,7 +1360,7 @@ impl Lowerer<'_> {
                 loc: loc.clone(),
             });
         }
-        let loop_body = vec![
+        let mut loop_body = vec![
             Stmt::VarDecl {
                 local_id: step.id,
                 init: awaited,
@@ -1367,10 +1369,43 @@ impl Lowerer<'_> {
             Stmt::If {
                 cond: done,
                 then: complete,
-                else_: Some(present),
+                else_: Some(if returning {
+                    let mut body = vec![set_active(true)];
+                    body.extend(present);
+                    body
+                } else {
+                    present
+                }),
                 loc: loc.clone(),
             },
         ];
+        // A failed next() and normal exhaustion do not close the iterator.
+        // Mark only the body as active. The enclosing finalizer sees the
+        // evaluated return value after any user finalizers, even on break.
+        if returning {
+            loop_body.insert(0, set_active(false));
+        }
+        let iteration = Stmt::While {
+            cond: read(&active, &loc),
+            body: loop_body,
+            loc: loc.clone(),
+        };
+        let iteration = if returning {
+            Stmt::TryCatch {
+                try_body: vec![iteration],
+                catch_body: None,
+                catch_local_id: None,
+                finally_body: Some(vec![Stmt::If {
+                    cond: read(&active, &loc),
+                    then: break_close,
+                    else_: None,
+                    loc: loc.clone(),
+                }]),
+                loc: loc.clone(),
+            }
+        } else {
+            iteration
+        };
         Ok(vec![Stmt::Block {
             body: vec![
                 Stmt::VarDecl {
@@ -1406,11 +1441,7 @@ impl Lowerer<'_> {
                     },
                     loc: loc.clone(),
                 },
-                Stmt::While {
-                    cond: read(&active, &loc),
-                    body: loop_body,
-                    loc: loc.clone(),
-                },
+                iteration,
             ],
             loc,
         }])

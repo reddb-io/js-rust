@@ -383,8 +383,8 @@ pub(super) fn rewrite_unplannable(module: &mut Module, plannable: impl Fn(&Funct
         let function = &module.functions[index];
         if !function.is_async
             || function.generator.is_some()
-            || plannable(function)
             || !contains_finally(&function.body)
+            || plannable(function)
         {
             continue;
         }

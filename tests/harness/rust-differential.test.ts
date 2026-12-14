@@ -64,6 +64,7 @@ process.env["JS_RUST_TEST_ENV"] = "from-harness";
  * immediately, same as the other lanes. */
 const STDIN_FIXTURES: Record<string, string> = {
   "2794-readline-async-iterator.mjs": "alpha\r\n\nomega",
+  "rust-native-stdin-keypress/main.ts": "aA1 á\t\r\n\x7f\x03\x1b[A\x1b[1;5D\x1bx\x1b",
 };
 
 interface RunResult {
@@ -304,7 +305,7 @@ describe.skipIf(sanitize && !rustSanitize)(`rust${rustSanitize ? " ASan" : ""} d
       expect(res.backend).toBe("rust");
       if (/^\/\/ @no-engine\s*$/m.test(readFileSync(file, "utf8"))) expect(res.execution.engine).toBe("none");
 
-      const stdin = STDIN_FIXTURES[rel] ?? "";
+      const stdin = STDIN_FIXTURES[rel.replaceAll("\\", "/")] ?? "";
       const [rust, node] = await Promise.all([
         runBinary(res.binaryPath, [], stdin),
         runBinary(oracle.executable, nodeOracleArgs(file, oracle.executable), stdin),

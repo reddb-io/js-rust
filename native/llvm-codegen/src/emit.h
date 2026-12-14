@@ -3,7 +3,7 @@
 #include <optional>
 #include <string>
 
-namespace js-rust {
+namespace js_rust {
 
 struct EmitOptions {
   std::string Input;
@@ -19,4 +19,4 @@ struct EmitOptions {
 std::optional<EmitOptions> parseEmitOptions(int Argc, char **Argv);
 int emit(const EmitOptions &Options);
 
-} // namespace js-rust
+} // namespace js_rust

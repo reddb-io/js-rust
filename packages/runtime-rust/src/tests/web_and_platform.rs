@@ -411,10 +411,10 @@
     #[test]
     fn string_case_conversion_handles_ascii() {
         let value = string("JsRust 42");
-        assert_eq!(string_to_lower_case(&value).as_ref(), "js-rust 42");
-        assert_eq!(string_to_upper_case(&value).as_ref(), "JS_RUST 42");
-        assert!(string_includes(&value, &string("iptC"), 0.0));
-        assert!(!string_includes(&value, &string("iptc"), 0.0));
+        assert_eq!(string_to_lower_case(&value).as_ref(), "jsrust 42");
+        assert_eq!(string_to_upper_case(&value).as_ref(), "JSRUST 42");
+        assert!(string_includes(&value, &string("sRus"), 0.0));
+        assert!(!string_includes(&value, &string("srus"), 0.0));
     }
 
     #[test]
@@ -665,6 +665,21 @@
             );
         }
         assert_eq!(live_heap_objects(), baseline);
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "linux"))]
+    fn platform_metrics_report_physical_bytes_and_monotonic_process_time() {
+        let free = os_freemem();
+        assert!(free > 0.0 && free <= os_totalmem());
+        let before = process_cpu_usage();
+        for row in os_cpus() {
+            assert!(!row.model.is_empty());
+            assert!(row.speed.is_finite() && row.speed >= 0.0);
+            assert!(row.times.into_iter().all(|value| value.is_finite() && value >= 0.0));
+        }
+        let after = process_cpu_usage();
+        assert!(after.0 >= before.0 && after.1 >= before.1);
     }
 
     #[test]

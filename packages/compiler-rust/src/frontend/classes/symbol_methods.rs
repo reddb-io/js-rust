@@ -25,7 +25,7 @@ impl ClassGraph {
                     || self.subclass(class_name, &definition.name)
             })
             .filter_map(|(owner, definition)| {
-                let keys = self
+                let mut keys = self
                     .symbol_nodes
                     .keys()
                     .filter_map(|(candidate, key)| (*candidate == owner).then_some(key.name()))
@@ -33,6 +33,7 @@ impl ClassGraph {
                 if keys.is_empty() {
                     return None;
                 }
+                keys.sort_unstable();
                 let descriptors = self.layouts[owner]
                     .as_ref()
                     .map(|layout| {
@@ -78,28 +79,26 @@ impl Lowerer<'_> {
         &mut self,
         ty: &Type,
     ) -> Result<(), String> {
-        let owners = self
-            .classes
-            .definitions
-            .iter()
-            .enumerate()
-            .filter_map(|(owner, definition)| {
+        // Only owners with symbol declarations can contribute a descriptor.
+        // Resolve a class once even when it has many symbol methods.
+        let mut owners = HashMap::new();
+        let mut pending = Vec::new();
+        for (&(owner, key), &node) in &self.classes.symbol_nodes {
+            let needed = owners.entry(owner).or_insert_with(|| {
+                let name = &self.classes.definitions[owner].name;
                 self.native_type_contains(ty, |part| {
                     matches!(part, Type::Object { class_name }
-                        if self.classes.subclass(&definition.name, class_name)
-                            || self.classes.subclass(class_name, &definition.name))
+                        if self.classes.subclass_at(owner, class_name)
+                            || self.classes.subclass(class_name, name))
                 })
-                .then_some(owner)
-            })
-            .collect::<HashSet<_>>();
-        let pending = self
-            .classes
-            .symbol_nodes
-            .iter()
-            .filter_map(|((owner, key), node)| {
-                owners.contains(owner).then_some((*owner, *key, *node))
-            })
-            .collect::<Vec<_>>();
+            });
+            if *needed {
+                pending.push((owner, key, node));
+            }
+        }
+        // Requests enqueue method bodies and can fail. HashMap iteration
+        // order must not choose which body or diagnostic is encountered first.
+        pending.sort_unstable_by_key(|(owner, _, node)| (*owner, node.pos(), node.end()));
         for (owner, key, node) in pending {
             self.request_symbol_method(owner, key, node)?;
         }

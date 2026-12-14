@@ -1109,8 +1109,6 @@
       "name": "fs.appendFileSync",
       "status": "static",
       "backends": [
-        "c",
-        "llvm",
         "rust"
       ]
     },
@@ -1142,10 +1140,18 @@
       "name": "fs.closeSync",
       "status": "static",
       "backends": [
-        "c",
-        "llvm",
         "rust"
       ]
+    },
+    {
+      "id": "node-builtin.fs.constants.openFlags",
+      "kind": "node-builtin",
+      "name": "fs.constants.O_*",
+      "status": "static",
+      "backends": [
+        "rust"
+      ],
+      "note": "Rust runtime reads of target-specific file open flags. Flags folded to literals at compile time leave no runtime read."
     },
     {
       "id": "node-builtin.fs.copyFileSync",
@@ -1202,6 +1208,16 @@
       ]
     },
     {
+      "id": "node-builtin.fs.ftruncateSync",
+      "kind": "node-builtin",
+      "name": "fs.ftruncateSync",
+      "status": "static",
+      "backends": [
+        "rust"
+      ],
+      "note": "Rust native truncation of a runtime-owned file descriptor with an optional numeric length"
+    },
+    {
       "id": "node-builtin.fs.linkSync",
       "kind": "node-builtin",
       "name": "fs.linkSync",
@@ -1250,8 +1266,6 @@
       "name": "fs.openSync",
       "status": "static",
       "backends": [
-        "c",
-        "llvm",
         "rust"
       ]
     },
@@ -1529,8 +1543,6 @@
       "name": "fs.writeFileSync",
       "status": "static",
       "backends": [
-        "c",
-        "llvm",
         "rust"
       ]
     },

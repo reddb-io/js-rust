@@ -41,6 +41,7 @@ fn self_invocation_keeps_explicit_same_script_reexec_and_external_interpreters()
         false,
         &string(""),
         false,
+        false,
     )
     .unwrap();
     assert_eq!(

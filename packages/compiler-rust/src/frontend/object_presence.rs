@@ -78,7 +78,25 @@ impl Lowerer<'_> {
                 "in operator object ToPropertyKey hooks are not ported",
             ));
         }
-        let receiver = self.condition_value(primitives::primitive_source(node.right()))?;
+        let operand = primitives::primitive_source(node.right());
+        let mut receiver = self.condition_value(operand)?;
+        // The owning binding can still include a function even after a
+        // typeof test. Use only a checker-proven, exact data-record arm.
+        if operand.kind() == SyntaxKind::Identifier
+            && let Type::Union { union_id } = receiver.ty()
+            && !self.presence_receiver(&receiver.ty())
+            && let Ok(arm @ Type::Record { .. }) = self.ty(operand)
+            && self.presence_receiver(&arm)
+            && let Some(tag) = self.unions[union_id].arms.iter().position(|ty| ty == &arm)
+        {
+            receiver = Expr::UnionNarrow {
+                union_id: format!("u{union_id}"),
+                tag,
+                value: Box::new(receiver),
+                r#type: arm,
+                loc: self.loc(operand),
+            };
+        }
         if !self.presence_receiver(&receiver.ty()) {
             return Err(self.refuse(node.right(), "in operator requires a native data record; exotic prototype presence is not ported"));
         }

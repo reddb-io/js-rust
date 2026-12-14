@@ -19,7 +19,7 @@ pub(super) fn expression(
         "Some(runtime::WeakKey::new(&key))".into()
     } else {
         format!(
-            r#"match &key {{ NativeValue::Record(_, value) => Some(runtime::WeakKey::new(value)), NativeValue::Object(value) => Some(runtime::WeakKey::new(value)), {instance} NativeValue::Undefined | NativeValue::Null | NativeValue::Number(_) | NativeValue::Boolean(_) | NativeValue::String(_) => None, _ => runtime::throw_type_error("js-rust: WeakMap key representation is not ported".into()) }}"#
+            r#"match &key {{ NativeValue::Record(_, value) => Some(runtime::WeakKey::new(value)), NativeValue::Object(value) => Some(runtime::WeakKey::new(value)), {instance} NativeValue::Undefined | NativeValue::Null | NativeValue::Number(_) | NativeValue::Boolean(_) | NativeValue::String(_) => None, _ if native_value_is_function(&key) => native_function_properties(&key).map(|store| runtime::WeakKey::new(&store)), _ => runtime::throw_type_error("js-rust: WeakMap key representation is not ported".into()) }}"#
         )
     };
     let result = match operation {

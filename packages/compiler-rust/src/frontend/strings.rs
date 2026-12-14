@@ -105,6 +105,42 @@ impl Lowerer<'_> {
         if left.ty() == Type::String && right.ty() == Type::String {
             return Ok(self.string_concat(left, right, node));
         }
+        // Concatenating a string with an array uses the array's conversion.
+        // Its element types describe the values visited by join, not other
+        // possible operands of '+'. Capture both expressions before invoking
+        // any element's toString, including for a string | Part[] slice.
+        let array_or_text = |ty: Type| match ty {
+            Type::Array { .. } => true,
+            Type::Union { union_id } => self.unions[union_id]
+                .arms
+                .iter()
+                .all(|arm| matches!(arm, Type::String | Type::Array { .. })),
+            _ => false,
+        };
+        if (left.ty() == Type::String && array_or_text(right.ty()))
+            || (right.ty() == Type::String && array_or_text(left.ty()))
+        {
+            let mut helper = Helper::new(
+                "array_string_addition",
+                vec![left.ty(), right.ty()],
+                Type::String,
+                self.loc(node),
+            );
+            let first =
+                self.string_value(helper.read(&helper.param(0)), node.left(), Context::Template)?;
+            let second =
+                self.string_value(helper.read(&helper.param(1)), node.right(), Context::Template)?;
+            helper.function.body.push(Stmt::Return {
+                value: Some(self.string_concat(first, second, node)),
+                loc: helper.loc(),
+            });
+            return Ok(Expr::Call {
+                callee: self.install_helper(helper.function),
+                args: vec![left, right],
+                r#type: Type::String,
+                loc: self.loc(node),
+            });
+        }
         for ty in [left.ty(), right.ty()] {
             if self.native_type_contains(&ty, |ty| {
                 !matches!(
@@ -456,6 +492,16 @@ impl Lowerer<'_> {
             }
             Type::Record { shape_id } if self.records[shape_id].tuple => {
                 self.join_value(value, self.string_literal(",", node), node)
+            }
+            // Use the live object for OrdinaryToPrimitive with the string hint.
+            // An own toString may be observable, even on a union arm.
+            Type::Record { shape_id }
+                if !self.enum_shape(shape_id)
+                    && !self.callables.contains_key(&shape_id)
+                    && self.dynamic_erasure_reason(&ty).is_none() =>
+            {
+                let value = self.coerce(value, Type::Dyn, node)?;
+                self.string_value(value, node, context)
             }
             // `${symbol}` throws `Cannot convert a Symbol value to a string`;
             // the dynamic conversion owns that TypeError.

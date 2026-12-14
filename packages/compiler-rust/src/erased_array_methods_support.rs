@@ -39,6 +39,7 @@ fn native_array_dyn_method_name(method: u8) -> &'static str {
         10 => "Array.prototype.reduce",
         11 => "Array.prototype.concat",
         NATIVE_TYPED_ARRAY_FILL => "%TypedArray%.prototype.fill",
+        NATIVE_TYPED_ARRAY_SUBARRAY => "%TypedArray%.prototype.subarray",
         14 => "Array.prototype.shift",
         15 => "Array.prototype.pop",
         16 => "Array.prototype.lastIndexOf",
@@ -85,6 +86,7 @@ fn native_array_dyn_flatten_into(target: &runtime::JsArray<NativeValue>, value: 
 // It is reachable only through the typed array prototype objects below, not
 // through erased array property lookup.
 const NATIVE_TYPED_ARRAY_FILL: u8 = 13;
+const NATIVE_TYPED_ARRAY_SUBARRAY: u8 = 17;
 
 thread_local! {
     static NATIVE_TYPED_ARRAY_PROTOTYPES: std::cell::RefCell<Option<NativeValue>> = const { std::cell::RefCell::new(None) };
@@ -103,10 +105,10 @@ fn native_uint8_array_prototype() -> NativeValue {
                         hash_index: NativeHashIndex::default(),
                     })
                 };
-                let typed_array = object(vec![(
-                    runtime::string("fill"),
-                    NativeValue::ArrayDynMethod(NATIVE_TYPED_ARRAY_FILL),
-                )]);
+                let typed_array = object(vec![
+                    (runtime::string("fill"), NativeValue::ArrayDynMethod(NATIVE_TYPED_ARRAY_FILL)),
+                    (runtime::string("subarray"), NativeValue::ArrayDynMethod(NATIVE_TYPED_ARRAY_SUBARRAY)),
+                ]);
                 let uint8 = object(vec![(
                     runtime::string("BYTES_PER_ELEMENT"),
                     NativeValue::Number(1.0),
@@ -135,6 +137,16 @@ fn native_typed_array_fill(receiver: NativeValue, args: Vec<NativeValue>) -> Nat
 }
 
 fn native_array_dyn_call(receiver: NativeValue, args: Vec<NativeValue>, method: u8) -> NativeValue {
+    if method == NATIVE_TYPED_ARRAY_SUBARRAY {
+        // A borrowed method uses its call-time receiver and shares its backing store.
+        if let Some(bytes) = native_value_bytes(&receiver)
+            && let Some(value) = native_bytes_invoke(&bytes, "subarray", &args)
+        {
+            return value;
+        }
+        return native_typed_invoke(&receiver, "subarray", &args)
+            .unwrap_or_else(|| runtime::throw_type_error("this is not a typed array.".into()));
+    }
     if method == NATIVE_TYPED_ARRAY_FILL {
         return native_typed_array_fill(receiver, args);
     }

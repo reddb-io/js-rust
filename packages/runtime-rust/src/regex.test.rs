@@ -3,6 +3,22 @@ struct RegexCapture(Option<JsString>);
 impl ArrayElement for RegexCapture {}
 
 #[test]
+fn regex_named_groups_snapshot_survives_slot_writes_and_array_views() {
+    let re = regex_new("(?<first>a)(?<second>b)?(?<empty>c*)", "");
+    let row = regex_exec(&re, &string("a"), RegexCapture).unwrap();
+    array_set(&row, 1.0, RegexCapture(Some(string("changed"))));
+    let view = array_mapped(row.clone(), |capture| capture, |capture| capture);
+    let (_, groups) = array_regex_group_values(&view).unwrap();
+    assert_eq!(groups, vec![
+        (string("first"), Some(string("a"))),
+        (string("second"), None),
+        (string("empty"), Some(string(""))),
+    ]);
+    assert_eq!(array_get(&row, 1.0).0, Some(string("changed")));
+    assert!(array_regex_group_values(&array_new(vec![0.0])).is_none());
+}
+
+#[test]
 fn regex_callback_receives_absent_captures_and_utf16_positions() {
     let regex = regex_new("(?<first>a)|(?<second>b)", "g");
     let mut offsets = Vec::new();
@@ -185,6 +201,23 @@ fn regex_split_captures_limits_and_preserves_last_index() {
         regex_split(&string("xb"), &missing, 2.0)
     }));
     assert!(error.is_err());
+}
+
+#[test]
+fn split_keeps_nonparticipating_groups_and_skips_trailing_empty_matches() {
+    let regex = regex_new(r"\n(?=##?\s)|(\n\n+)", "g");
+    regex_set_last_index(&regex, 8.0);
+    let parts = regex_split_into(&string("a\n# b\n\nc"), &regex, 10.0, |piece| {
+        piece.unwrap_or_else(|| string("<missing>"))
+    });
+    assert_eq!(array_len(&parts), 5.0);
+    for (index, expected) in ["a", "<missing>", "# b", "\n\n", "c"].iter().enumerate() {
+        assert_eq!(array_get(&parts, index as f64).as_ref(), *expected);
+    }
+    assert_eq!(regex_last_index(&regex), 8.0);
+    let tail = regex_split(&string("abc"), &regex_new("$", ""), 10.0);
+    assert_eq!(array_len(&tail), 1.0);
+    assert_eq!(array_get(&tail, 0.0).as_ref(), "abc");
 }
 
 #[test]

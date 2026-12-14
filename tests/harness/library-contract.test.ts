@@ -38,6 +38,12 @@ const fixtureRoot = join(repoRoot, "tests/library-mode");
 const flavor = process.env["JS_RUST_SAN"] === "1" ? "san" : "plain";
 const cacheDir = join(repoRoot, "node_modules/.cache/js-rust-tests/library-contract", flavor);
 
+// Match the Windows GNU archives and embedder link line used by library-multi.
+const windows = process.platform === "win32";
+const [probeCc, ...probeCcArgs] = windows ? (["zig", "cc"] as const) : (["clang"] as const);
+const embedderLibs = windows ? ["-ladvapi32", "-liphlpapi", "-lws2_32"] : [];
+const nmTool = windows && spawnSync("llvm-nm", ["--version"]).status === 0 ? "llvm-nm" : "nm";
+
 type Emission = "llvm" | "c";
 const EMISSIONS: Emission[] = ["llvm", "c"];
 
@@ -100,7 +106,7 @@ async function buildContract(
 }
 
 function nmDefined(archive: string, prefix: string): string[] {
-  const out = execFileSync("nm", ["-gU", archive], { encoding: "utf8" });
+  const out = execFileSync(nmTool, ["-gU", archive], { encoding: "utf8" });
   const set = new Set<string>();
   for (const line of out.split("\n")) {
     const sym = line.trim().split(/\s+/).pop();
@@ -241,7 +247,8 @@ describe.each(EMISSIONS)("contract sidecar, %s emission", (emission) => {
     // archive assembly privately compiles an identity-free projection beside
     // its tiny volatile identity object.
     const keptObject = join(outDir, "kept-program.o");
-    execFileSync("clang", [
+    execFileSync(probeCc, [
+      ...probeCcArgs,
       "-std=c11",
       "-DSCR_LIB",
       ...(emission === "llvm"
@@ -255,12 +262,18 @@ describe.each(EMISSIONS)("contract sidecar, %s emission", (emission) => {
     // V12 + the poisoned-guard exemption, end to end: the probe reads the
     // getters before init and after a trap; both reads equal the
     // sidecar's build_id.
-    const probe = join(outDir, "probe");
-    execFileSync("clang", ["-std=c11", join(fixtureRoot, "contract/probe.c"), archive, "-lm", "-o", probe]);
+    const probe = join(outDir, windows ? "probe.exe" : "probe");
+    execFileSync(probeCc, [
+      ...probeCcArgs,
+      "-std=c11", join(fixtureRoot, "contract/probe.c"), archive, "-lm",
+      ...embedderLibs,
+      "-o", probe,
+    ]);
     const run = spawnSync(probe, [], { encoding: "utf8", timeout: 60_000 });
     expect(run.signal).toBeNull();
     expect(run.status).toBe(0);
-    expect(run.stdout).toBe(
+    // The Windows CRT writes CRLF for the C probe's text-mode stdout.
+    expect(windows ? run.stdout.replaceAll("\r\n", "\n") : run.stdout).toBe(
       `pre build_id: ${doc.build_id} abi 7
 contract ready
 title: atlas

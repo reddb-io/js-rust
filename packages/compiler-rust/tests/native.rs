@@ -299,9 +299,7 @@ rejected JSR1031 js-rust: stream.Readable is not ported
 }
 
 #[test]
-fn unassigned_error_stack_refuses_until_capture_is_ported() {
-    // Native source stack capture is not ported to this compiler: an assigned
-    // stack reads back (corpus run), an unassigned one throws JSR1031.
+fn assigned_and_captured_error_stacks_match_node() {
     let temp = tempfile::tempdir().unwrap();
     let target = binary(temp.path(), "error-stack-read");
     let build = Command::new(compiler())
@@ -313,15 +311,15 @@ fn unassigned_error_stack_refuses_until_capture_is_ported() {
         .unwrap();
     success(&build);
     let run = Command::new(&target).arg("capture").output().unwrap();
-    assert_eq!(run.status.code(), Some(0));
-    assert!(
-        String::from_utf8_lossy(&run.stdout).ends_with(
-            "JSR1031 js-rust: Error stack capture is not ported
-"
-        ),
-        "{}",
-        String::from_utf8_lossy(&run.stdout)
-    );
+    let expected = Command::new(oracle())
+        .arg(root().join("tests/corpus/rust-native-error-stack-read/main.ts"))
+        .arg("capture")
+        .output()
+        .unwrap();
+    success(&expected);
+    assert_eq!(run.status.code(), expected.status.code());
+    assert_eq!(run.stdout, expected.stdout);
+    assert_eq!(run.stderr, expected.stderr);
 }
 
 #[test]
@@ -607,6 +605,35 @@ nodelay JSR1031 js-rust: net.connect option 'noDelay' is not ported
 }
 
 #[test]
+fn https_server_rejects_unsupported_client_authentication_before_listen() {
+    let temp = tempfile::tempdir().unwrap();
+    metadata_project(temp.path());
+    let input = temp.path().join("https-options.ts");
+    fs::write(
+        &input,
+        "import * as https from 'node:https';\n\
+         try { https.createServer({ requestCert: true }); }\n\
+         catch (err: any) { console.log(err.code, err.message); }",
+    )
+    .unwrap();
+    let target = binary(temp.path(), "https-options");
+    let build = Command::new(compiler())
+        .arg("build")
+        .arg(&input)
+        .args(["--no-engine", "--out"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    success(&build);
+    let run = Command::new(&target).output().unwrap();
+    success(&run);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "JSR1031 js-rust: https.createServer option 'requestCert' is not ported"
+    );
+}
+
+#[test]
 fn positional_tls_connect_unported_option_refuses_when_it_runs() {
     let temp = tempfile::tempdir().unwrap();
     let target = binary(temp.path(), "tls-connect-positional");
@@ -744,6 +771,29 @@ convert JSR1031 js-rust: stream.Readable.fromWeb is not ported
 pipeline JSR1031 js-rust: stream/promises.pipeline is not ported
 "
     );
+}
+
+#[test]
+fn runtime_file_url_reports_existing_and_missing_modules_separately() {
+    let temp = tempfile::tempdir().unwrap();
+    let target = binary(temp.path(), "local-url");
+    let input = root().join("tests/corpus/rust-native-local-file-url/main.ts");
+    let build = Command::new(compiler())
+        .arg("build")
+        .arg(&input)
+        .args(["--no-engine", "--out"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    success(&build);
+    let run = Command::new(&target)
+        .current_dir(temp.path())
+        .arg(&input)
+        .output()
+        .unwrap();
+    success(&run);
+    assert_eq!(run.stdout, b"ERR_MODULE_NOT_FOUND\nJSR1031\n");
+    assert!(run.stderr.is_empty());
 }
 
 #[test]
@@ -1193,6 +1243,8 @@ fn extracted_prototype_methods_keep_dynamic_receivers_and_values() {
         "shadow-undefined-main.ts",
         "rest-main.ts",
         "async-main.ts",
+        "super-main.ts",
+        "private-main.ts",
     ] {
         let input = fixtures.join(source);
         let target = binary(temp.path(), source);
@@ -1216,27 +1268,6 @@ fn extracted_prototype_methods_keep_dynamic_receivers_and_values() {
         assert_eq!(actual.status.code(), expected.status.code(), "{source}");
         assert_eq!(actual.stdout, expected.stdout, "{source}");
         assert_eq!(actual.stderr, expected.stderr, "{source}");
-    }
-    for source in ["super-main.ts", "private-main.ts"] {
-        let input = fixtures.join(source);
-        success(&Command::new(oracle()).arg(&input).output().unwrap());
-        let artifact = temp.path().join("refused.ir.json");
-        fs::write(&artifact, "preserve").unwrap();
-        let built = Command::new(compiler())
-            .arg("build")
-            .arg(&input)
-            .args(["--no-engine", "--emit", "ir", "--out"])
-            .arg(&artifact)
-            .output()
-            .unwrap();
-        assert!(!built.status.success(), "{source}");
-        assert!(
-            String::from_utf8_lossy(&built.stderr)
-                .contains("erased generator, super, private, capturing or dynamically created prototype methods"),
-            "{source}: {}",
-            String::from_utf8_lossy(&built.stderr)
-        );
-        assert_eq!(fs::read_to_string(&artifact).unwrap(), "preserve");
     }
     let mut outputs = Vec::new();
     for index in 0..2 {
@@ -2987,8 +3018,10 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-await-try-finally/main.ts",
         "rust-native-await-erased-iterator-close/main.ts",
         "rust-native-object-identity-sets/main.ts",
+        "rust-native-asserted-this-field/main.ts",
         "rust-native-captured-bound-method/main.ts",
         "rust-native-record-union-declared/main.ts",
+        "rust-native-array-union-presence/main.ts",
         "rust-native-typeof-callable-union/main.ts",
         "rust-native-object-literal-declared-view/main.ts",
         "rust-native-nullish-number-format/main.ts",
@@ -3021,6 +3054,8 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-erased-weakmap-dispatch/main.ts",
         "rust-native-interface-field-class-instance/main.ts",
         "rust-native-http-server/main.cjs",
+        "rust-native-https-server/main.cjs",
+        "rust-native-static-singleton/main.cjs",
         "rust-native-timer-method-probe/main.cjs",
         "rust-native-constructor-type-value/main.ts",
         "rust-native-write-stream-default/main.cjs",
@@ -3125,11 +3160,15 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-timers-module-import/main.cjs",
         "rust-native-js-union-object-parameter/main.cjs",
         "rust-native-stream-finished-web/main.ts",
+        "rust-native-unknown-in-receiver/main.ts",
         "rust-native-zlib-stream-refusals/main.cjs",
         "rust-native-js-erased-super-method/main.cjs",
         "rust-native-js-private-compound/main.cjs",
         "rust-native-js-private-compound/typed.ts",
         "rust-native-stream-core-refusals/main.cjs",
+        "rust-native-stream-namespace-classes/main.cjs",
+        "rust-native-module-prototype-method/main.cjs",
+        "rust-native-module-prototype-method/descriptor.cjs",
         "rust-native-js-optional-spread-call/main.cjs",
         "rust-native-js-jsdoc-null-field/main.cjs",
         "rust-native-js-jsdoc-null-field/aliased.cjs",
@@ -3210,6 +3249,75 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-array-splice-spread/main.ts",
         "rust-native-builtin-import-destructure-unported/main.ts",
         "rust-native-net-connect-listener/main.ts",
+        "rust-native-net-create-listener/main.ts",
+        "rust-native-buffer-uint-order/main.ts",
+        "rust-native-loop-constructor-registry/main.ts",
+        "rust-native-search-params-record/main.ts",
+        "rust-native-regexp-named-groups/main.ts",
+        "rust-native-schema-union-guard/main.ts",
+        "rust-native-imported-namespace-keys/main.ts",
+        "rust-native-rest-array/main.ts",
+        "rust-native-index-fields/main.ts",
+        "rust-native-string-append-bytes/main.ts",
+        "rust-native-handler-prefix/main.ts",
+        "rust-native-rest-dynamic-record/main.ts",
+        "rust-native-optional-match-metadata/main.ts",
+        "rust-native-dynamic-buffer-import/main.ts",
+        "rust-native-optional-collection-size/main.ts",
+        "rust-native-class-context/main.ts",
+        "rust-native-asserted-service/main.ts",
+        "rust-native-asserted-client/main.ts",
+        "rust-native-generic-optional-rest/main.ts",
+        "rust-native-record-map-key/main.ts",
+        "rust-native-system-metrics/main.ts",
+        "rust-native-captured-promise/main.ts",
+        "rust-native-symbol-field-inheritance/main.ts",
+        "rust-native-dynamic-symbol-argument/main.ts",
+        "rust-native-terminal-controls/main.ts",
+        "rust-native-dynamic-json-default/main.ts",
+        "rust-native-captured-factory/main.ts",
+        "rust-native-callback-shorthand/main.ts",
+        "rust-native-assign-spread/main.ts",
+        "rust-native-method-guard/main.ts",
+        "rust-native-optional-union-view/main.ts",
+        "rust-native-for-await-return/main.ts",
+        "rust-native-unknown-guard/main.ts",
+        "rust-native-captured-async-context/main.ts",
+        "rust-native-stats-dates/main.ts",
+        "rust-native-guarded-in/main.ts",
+        "rust-native-signal-map-copy/main.ts",
+        "rust-native-signal-error-slot/main.ts",
+        "rust-native-empty-dictionary-union/main.ts",
+        "rust-native-factory-record-result/main.ts",
+        "rust-native-tcp-positional-listener/main.ts",
+        "rust-native-generator-close-error/main.ts",
+        "rust-native-stdin-keypress/main.ts",
+        "rust-native-own-tuple-keys/main.ts",
+        "rust-native-tuple-self-capture/main.ts",
+        "rust-native-tuple-capture-tdz/main.ts",
+        "rust-native-default-capture/main.ts",
+        "rust-native-hash-base64url/main.ts",
+        "rust-native-factory-array-view/main.mjs",
+        "rust-native-reflect-has/main.ts",
+        "rust-native-lexical-map/main.ts",
+        "rust-native-local-file-url/main.ts",
+        "rust-native-asserted-optional-callback/main.ts",
+        "rust-native-record-template/main.ts",
+        "rust-native-asserted-dictionary/main.ts",
+        "rust-native-function-symbol-data/main.ts",
+        "rust-native-void-method-view/main.ts",
+        "rust-native-handler-signatures/main.ts",
+        "rust-native-declared-handlers/main.ts",
+        "rust-native-lazy-namespace/main.ts",
+        "rust-native-shared-namespace/main.ts",
+        "rust-native-callback-copy/main.ts",
+        "rust-native-map-entries/main.ts",
+        "rust-native-error-optional-fields/main.ts",
+        "rust-native-fetch-header-validation/main.ts",
+        "rust-native-async-branch-join/main.ts",
+        "rust-native-split-missing/main.ts",
+        "rust-native-slice-preview/main.ts",
+        "rust-native-primitive-operations/main.ts",
         "rust-native-http2-refusal/main.cjs",
         "rust-native-js-buffer-uint-read-write/main.cjs",
         "rust-native-path-parse/main.cjs",
@@ -3218,6 +3326,7 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-typed-array-spread/main.ts",
         "rust-native-js-reduce-numeric-union/main.cjs",
         "rust-native-abstract-method-erased-dispatch/main.ts",
+        "rust-native-async-override-erased-result/main.ts",
         "rust-native-tls-server-socket-refusal/main.ts",
         "rust-native-regex-match-or-empty/main.ts",
         "rust-native-instanceof-export-object-class/main.ts",
@@ -3230,13 +3339,93 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-net-create-connection-options/main.ts",
         "rust-native-tls-connect-positional/main.ts",
         "rust-native-generic-interface-class-implementer/main.ts",
+        "rust-native-declared-transport/main.ts",
+        "rust-native-js-guarded-sibling/main.cjs",
+        "rust-native-commonjs-array-registry/main.cjs",
+        "rust-native-namespace-capability/main.mjs",
+        "rust-native-namespace-factory/main.mjs",
+        "rust-native-namespace-static-copy/main.mjs",
+        "rust-native-plain-object-constructor/main.mjs",
+        "rust-native-optional-record-array-flow/main.ts",
+        "rust-native-optional-class-getter-read/main.ts",
+        "rust-native-mixed-record-union-flow/main.ts",
+        "rust-native-indexed-record-update/main.ts",
+        "rust-native-class-reduce/main.ts",
+        "rust-native-find-named-predicate/main.ts",
+        "rust-native-asserted-member-guard/main.ts",
+        "rust-native-error-intersection/main.ts",
+        "rust-native-generator-handler-return/main.ts",
+        "rust-native-weak-function-keys/main.ts",
+        "rust-native-partial-timing-union/main.ts",
+        "rust-native-exec-file-buffer/main.ts",
+        "rust-native-declared-weak-collections/main.ts",
+        "rust-native-await-while-condition/main.ts",
+        "rust-native-recursive-projection/main.ts",
+        "rust-native-undefined-local/main.ts",
         "rust-native-async-generator-promise-resolver/main.ts",
+        "rust-native-async-switch-miss/main.ts",
+        "rust-native-nullable-array-cache/main.ts",
+        "rust-native-optional-array-records/main.ts",
+        "rust-native-indexed-record-write/main.ts",
+        "rust-native-indexed-record-order/main.ts",
+        "rust-native-optional-union-write/main.ts",
+        "rust-native-yield-input-return/main.ts",
+        "rust-native-yield-input-invoke/main.ts",
+        "rust-native-yield-input-catch/main.ts",
+        "rust-native-yield-async-input/main.ts",
+        "rust-native-generator-void-yield/main.ts",
+        "rust-native-generator-unit-value/main.ts",
+        "rust-native-request-buffered-copy/main.ts",
+        "rust-native-request-inheritance/main.ts",
+        "rust-native-request-invalid-input/main.ts",
+        "rust-native-fetch-rejection-order/main.ts",
+        "rust-native-nested-default-view/main.ts",
+        "rust-native-symbol-map-result/main.ts",
+        "rust-native-symbol-parametric-result/main.ts",
+        "rust-native-async-iterator-slot/main.ts",
+        "rust-native-async-iterator-receiver/main.ts",
+        "rust-native-async-iterator-structural/main.ts",
+        "rust-native-async-iterator-methods/main.ts",
+        "rust-native-async-iterator-throw/main.ts",
+        "rust-native-async-switch-return-tail/main.ts",
+        "rust-native-async-switch-return-nested/main.ts",
+        "rust-native-asserted-guard-member/main.ts",
+        "rust-native-asserted-list-return/main.ts",
+        "rust-native-asserted-list-filter/main.ts",
+        "rust-native-context-default-binding/main.ts",
+        "rust-native-net-block-list/main.ts",
+        "rust-native-net-block-list-v6/main.ts",
+        "rust-native-net-block-list-cache/main.ts",
+        "rust-native-net-block-list-limits/main.ts",
+        "rust-native-node-global-codecs/main.ts",
+        "rust-native-node-shadow-codecs/main.ts",
+        "rust-native-await-byte-view/main.ts",
+        "rust-native-await-byte-arraylike/main.ts",
+        "rust-native-response-header-entries/main.ts",
+        "rust-native-response-header-snapshot/main.ts",
+        "rust-native-response-header-shadow/main.ts",
+        "rust-native-node-search-entries/main.ts",
+        "rust-native-class-capture-write/main.ts",
+        "rust-native-class-capture-write/narrowed.ts",
+        "rust-native-fetch-json-clone/main.ts",
+        "rust-native-blob-binary-slice/main.ts",
+        "rust-native-search-params-live/main.ts",
+        "rust-native-generator-await-order/main.ts",
+        "rust-native-generator-await-arguments/main.ts",
+        "rust-native-generator-anonymous-catch/main.ts",
+        "rust-native-generator-loop-catch/main.ts",
+        "rust-native-generator-branch-joins/main.ts",
+        "rust-native-generator-nested-finally/main.ts",
+        "rust-native-generator-await-recovery/main.ts",
+        "rust-native-generator-closure-catch/main.ts",
         "rust-native-js-erased-promise-all-literal/main.cjs",
         "rust-native-promise-reject-then-thenable/main.ts",
         "rust-native-dns-resolver-refusal/main.ts",
         "rust-native-v8-heap-refusal/main.ts",
         "rust-native-cached-builtin-namespace-import/main.ts",
         "rust-native-function-name/main.ts",
+        "rust-native-function-length/main.ts",
+        "rust-native-import-optional-params/main.ts",
         "rust-native-string-from-char-code-spread/main.ts",
         "rust-native-compression-stream-refusal/main.ts",
         "rust-native-abstract-provider-map-client/main.ts",
@@ -3484,6 +3673,10 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-platform/fs-promises-function-values.ts",
         "rust-native-platform/forward-timeout-callback.ts",
         "rust-native-platform/runtime-file-url-import-missing.ts",
+        "rust-native-platform/runtime-file-url-query.ts",
+        "rust-native-platform/unbound-esm-require.mts",
+        "rust-native-platform/optional-union-dynamic-argument.ts",
+        "rust-native-platform/inherited-own-property.ts",
         "rust-native-platform/guarded-byte-length.ts",
         "rust-native-record-views/recursive-json-array-guard.ts",
         "rust-native-record-views/computed-delete-optional-fields.ts",
@@ -3524,6 +3717,8 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-platform/buffer-includes.ts",
         "rust-native-platform/buffer-is-utf8.ts",
         "rust-native-platform/child-stdin-callback.ts",
+        "rust-native-platform/child-stdin-drain.ts",
+        "rust-native-platform/child-stream-events.ts",
         "rust-native-platform/buffer-from-window.ts",
         "rust-native-platform/os-signal-membership.ts",
         "rust-native-platform/event-emitter-interface-method.ts",
@@ -3600,8 +3795,10 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-platform/append-errors.ts",
         "rust-native-platform/mkdir.ts",
         "rust-native-platform/paths.ts",
+        "rust-native-process-chdir/main.cjs",
         "rust-native-platform/crypto.ts",
         "rust-native-platform/stats.ts",
+        "rust-native-stats-helper/main.cjs",
         "rust-native-platform/stat-errors.ts",
         "rust-native-platform/descriptors.ts",
         "rust-native-platform/buffers.ts",
@@ -6584,40 +6781,92 @@ fn object_binding_boundaries_preserve_artifacts() {
 }
 
 #[test]
+fn receiver_trace_reports_all_sites_and_preserves_the_first_diagnostic() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("main.mjs");
+    fs::write(
+        temp.path().join("ns.mjs"),
+        "// @ts-nocheck\nexport const get = function () { return this; };",
+    )
+    .unwrap();
+    let source = format!(
+        "// @ts-nocheck\nimport * as ns from './ns.mjs';\n{}",
+        "ns.get();\n".repeat(30)
+    );
+    fs::write(&input, source).unwrap();
+    let artifact = temp.path().join("output.json");
+    fs::write(&artifact, "preserve").unwrap();
+    let run = |trace: &str| {
+        let output = Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .args(["--no-engine", "--emit", "ir", "--out"])
+            .arg(&artifact)
+            .env("JS_RUST_TRACE_PHASES", trace)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert_eq!(fs::read_to_string(&artifact).unwrap(), "preserve");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let plain = run("0");
+    let trace = run("1");
+    let prefix = "js-rust: receiver diagnostic: ";
+    assert!(!plain.contains(prefix));
+    let sites: std::collections::HashSet<_> = trace
+        .lines()
+        .filter_map(|line| line.strip_prefix(prefix))
+        .collect();
+    assert_eq!(sites.len(), 30, "{trace}");
+    let first = plain.lines().find(|line| line.starts_with("JSRN1001:")).unwrap();
+    assert!(first.contains("namespace method this"));
+    assert!(sites.contains(first));
+    assert!(trace.lines().any(|line| line == first));
+}
+
+#[test]
 fn receiver_boundaries_preserve_previous_native_artifacts() {
     let temp = tempfile::tempdir().unwrap();
     let target = binary(temp.path(), "receiver-boundary");
+    fs::write(
+        temp.path().join("choice.mjs"),
+        "// @ts-nocheck\nexport const pick = Math.random() > 0.5 ? () => 0 : function () { return this; };\nconst make = () => function() { return this; }; export const factory = make();",
+    )
+    .unwrap();
     fs::write(temp.path().join("ns.mjs"), "// @ts-nocheck\nexport function declaration() { return this; } export const expression = function() { return this; };").unwrap();
-    for (name, source, reason) in [
-        (
-            "sloppy.cjs",
-            "const f = function() { return this; }; f.call(null);",
-            "sloppy function this",
-        ),
+    // Sloppy receivers, async functions and Set-backed objects now have
+    // native representations. Check the observed receiver, including the
+    // distinction between a strict directive and a similar string literal.
+    for (name, source) in [
+        ("sloppy.cjs", "const f = function() { return this; }; console.log(f.call(null) === globalThis);"),
+        ("escaped.cjs", "'use\\x20strict'; const f = function() { return this; }; console.log(f.call(null) === globalThis);"),
+        ("directive-suffix.cjs", r#""prefix\"use strict"; const f = function() { return this; }; console.log(f.call(null) === globalThis);"#),
+        ("async.mts", "async function f(this: any): Promise<any> { return this; } const item = {}; f.call(item).then((value: unknown) => console.log(value === item));"),
+        ("set.mts", "const object = {set: new Set([1]), method: function(this: any): any { return this; }}; const other = {set: new Set([1]), method(this: unknown): unknown { return this; }}; console.log(object.method() === object, other.method() === other);"),
+    ] {
+        let input = temp.path().join(name);
+        fs::write(&input, format!("// @ts-nocheck\n{source}")).unwrap();
+        let binary = binary(temp.path(), &format!("receiver-{name}"));
+        let built = Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .args(["--no-engine", "--out"])
+            .arg(&binary)
+            .output()
+            .unwrap();
+        success(&built);
+        let expected = Command::new(oracle()).arg(&input).output().unwrap();
+        success(&expected);
+        let actual = Command::new(&binary).output().unwrap();
+        success(&actual);
+        assert_eq!(actual.stdout, expected.stdout, "{name}");
+        assert_eq!(actual.stderr, expected.stderr, "{name}");
+    }
+    let refusals = [
         (
             "top.cjs",
             "const f = () => this === undefined; f();",
             "top-level arrow this",
-        ),
-        (
-            "async.mts",
-            "async function f(this: any): Promise<any> { return this; } f.call({});",
-            "async function this",
-        ),
-        (
-            "set.mts",
-            "const object = {set: new Set([1]), method: function(this: any): any { return this; }}; object.method();",
-            "erasing Set",
-        ),
-        (
-            "set.mts",
-            "const object = {set: new Set([1]), method(this: unknown): unknown { return this; }}; object.method();",
-            "erasing Set",
-        ),
-        (
-            "escaped.cjs",
-            "'use\\x20strict'; const f = function() { return this; }; f.call(null);",
-            "sloppy function this",
         ),
         (
             "namespace-declaration.mts",
@@ -6627,6 +6876,16 @@ fn receiver_boundaries_preserve_previous_native_artifacts() {
         (
             "namespace-expression.mts",
             "import * as ns from './ns.mjs'; ns.expression();",
+            "namespace method this",
+        ),
+        (
+            "namespace-choice.mts",
+            "import * as ns from './choice.mjs'; ns.pick();",
+            "namespace method this",
+        ),
+        (
+            "namespace-factory.mts",
+            "import * as ns from './choice.mjs'; ns.factory();",
             "namespace method this",
         ),
         (
@@ -6649,12 +6908,8 @@ fn receiver_boundaries_preserve_previous_native_artifacts() {
             "const callback = function(this: any): any { return this; }; class Holder { get callback() { return callback; } } (new Holder().callback)();",
             "getter-returned callable this",
         ),
-        (
-            "directive-suffix.cjs",
-            r#""prefix\"use strict"; const f = function() { return this; }; f.call(null);"#,
-            "sloppy function this",
-        ),
-    ] {
+    ];
+    let assert_refused = |name: &str, source: &str, reason: &str| {
         let input = temp.path().join(name);
         fs::write(&input, format!("// @ts-nocheck\n{source}")).unwrap();
         for path in [
@@ -6687,6 +6942,46 @@ fn receiver_boundaries_preserve_previous_native_artifacts() {
         ] {
             assert_eq!(fs::read_to_string(path).unwrap(), "preserve");
         }
+    };
+    for (name, source, reason) in refusals {
+        assert_refused(name, source, reason);
+    }
+    // Each mutation replaces the arrow before the export captures C.create.
+    // Calling the replacement as ns.f('x') observes the namespace as this.
+    for (name, mutation) in [
+        (
+            "namespace-class-alias.mjs",
+            "const alias = C; alias.create = function(x) { return this; };",
+        ),
+        (
+            "namespace-class-patch.mjs",
+            "function patch(target) { target.create = function(x) { return this; }; } patch(C);",
+        ),
+        (
+            "namespace-class-computed.mjs",
+            "const classes = { C }; classes['C'].create = function(x) { return this; };",
+        ),
+        (
+            "namespace-class-getter.mjs",
+            "C.create = { get method() { return function(x) { return this; }; } }.method;",
+        ),
+        (
+            "namespace-class-direct.mjs",
+            "C.create = function(x) { return this; };",
+        ),
+    ] {
+        fs::write(
+            temp.path().join("class-copy.mjs"),
+            format!(
+                "// @ts-nocheck\nclass C {{}} C.create = x => x; {mutation} export const f = C.create;"
+            ),
+        )
+        .unwrap();
+        assert_refused(
+            name,
+            "import * as ns from './class-copy.mjs'; ns.f('x');",
+            "namespace method this",
+        );
     }
 }
 
@@ -7123,6 +7418,53 @@ fn discarded_dynamic_import_evaluates_lazily_without_materializing_a_namespace()
     assert_eq!(actual.status.code(), expected.status.code());
     assert_eq!(actual.stdout, expected.stdout);
     assert_eq!(actual.stderr, expected.stderr);
+}
+
+#[test]
+fn cached_namespace_does_not_assume_unknown_or_then_exports_are_inert() {
+    let temp = tempfile::tempdir().unwrap();
+    metadata_project(temp.path());
+    let input = temp.path().join("main.mts");
+    let dep = temp.path().join("dep.mts");
+    let output = temp.path().join("out.rs");
+    fs::write(
+        &input,
+        r#"// @ts-nocheck
+let cache: typeof import("./dep.mjs") | null = null;
+async function get() {
+    if (!cache) cache = await import("./dep.mjs");
+    return cache;
+}
+async function main() {
+    const one = await get();
+    const two = await get();
+    console.log(one === two);
+}
+main();
+"#,
+    )
+    .unwrap();
+    for source in [
+        "export let count = 1; export function read() { return count; }",
+        "export function then(resolve: (value: number) => void) { resolve(3); }",
+        "const handler = () => {}; export { handler as then };",
+    ] {
+        fs::write(&dep, source).unwrap();
+        fs::write(&output, "preserve").unwrap();
+        let result = Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .args(["--no-engine", "--emit", "rust", "--out"])
+            .arg(&output)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains("JSRN1001") && !stderr.contains("panicked"),
+            "{source}: {stderr}"
+        );
+        assert_eq!(fs::read_to_string(&output).unwrap(), "preserve");
+    }
 }
 
 #[test]
@@ -7625,6 +7967,76 @@ fn function_demand_keeps_type_checks_effects_and_escaping_values() {
 }
 
 #[test]
+fn cargo_failure_preserves_executable_and_both_sidecars() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = root().join("tests/corpus/rust-native-reachability/main.ts");
+    let target = binary(temp.path(), "previous build");
+    let files = [target.clone(), target.with_extension("rs"), target.with_extension("ir.json")];
+    for file in &files {
+        fs::write(file, b"previous").unwrap();
+    }
+    for options in [&[][..], &["--crate-bytes", "1000000"][..]] {
+        let failed = Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .args(options)
+            .args(["--no-engine", "--out"])
+            .arg(&target)
+            .env("JS_RUST_CARGO", temp.path().join("missing-cargo"))
+            .output()
+            .unwrap();
+        assert!(!failed.status.success());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("JSRN0003"));
+        for file in &files {
+            assert_eq!(fs::read(file).unwrap(), b"previous");
+        }
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), files.len());
+    }
+}
+
+#[test]
+fn independent_crates_reuse_unchanged_bodies_and_relink_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("main.ts");
+    let target = binary(temp.path(), "incremental graph");
+    let build = |value| {
+        fs::write(
+            &input,
+            format!("function plus(n: number): number {{ return n + {value}; }} function twice(n: number): number {{ return plus(n) * 2; }} console.log(twice(3));"),
+        )
+        .unwrap();
+        let result = Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .args(["--no-engine", "--crate-bytes", "1048576", "--out"])
+            .arg(&target)
+            .env("JS_RUST_TRACE_PHASES", "1")
+            .output()
+            .unwrap();
+        success(&result);
+        let native = Command::new(&target).output().unwrap();
+        let expected = Command::new(oracle()).arg(&input).output().unwrap();
+        success(&expected);
+        assert_eq!(native.status.code(), expected.status.code());
+        assert_eq!(native.stdout, expected.stdout);
+        assert_eq!(native.stderr, expected.stderr);
+        let trace = String::from_utf8(result.stderr).unwrap();
+        let counts = trace
+            .lines()
+            .find_map(|line| line.strip_prefix("js-rust: crates built="))
+            .unwrap();
+        let (built, fresh) = counts.split_once(" fresh=").unwrap();
+        (built.parse::<usize>().unwrap(), fresh.parse::<usize>().unwrap())
+    };
+    let (cold, _) = build(1);
+    assert!(cold >= 3);
+    assert_eq!(build(1), (0, cold));
+    let (built, fresh) = build(2);
+    assert!(built >= 2 && fresh > 0);
+    assert_eq!(built + fresh, cold);
+}
+
+#[test]
 fn physical_rust_modules_preserve_cross_chunk_calls() {
     let temp = tempfile::tempdir().unwrap();
     let input = root().join("tests/corpus/rust-native-reachability/main.ts");
@@ -7640,6 +8052,22 @@ fn physical_rust_modules_preserve_cross_chunk_calls() {
         .output()
         .unwrap();
     success(&built);
+    for (kind, extension) in [("rust", "rs"), ("ir", "ir.json")] {
+        let direct = temp.path().join(format!("direct.{extension}"));
+        let emitted = Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .args(["--no-engine", "--emit", kind, "--out"])
+            .arg(&direct)
+            .env("JS_RUST_TRACE_PHASES", "1")
+            .output()
+            .unwrap();
+        success(&emitted);
+        if kind == "rust" {
+            assert!(!String::from_utf8_lossy(&emitted.stderr).contains("IR serialization"));
+        }
+        assert_eq!(fs::read(direct).unwrap(), fs::read(target.with_extension(extension)).unwrap());
+    }
     let actual = Command::new(&target)
         .env("JS_RUST_RUST_HEAP_AUDIT", "1")
         .output()
@@ -7996,7 +8424,7 @@ fn module_slots_check_tdz_on_reads_writes_defaults_and_cycles() {
 #[test]
 fn emit_modes_and_paths_with_spaces_preserve_sources_and_failed_outputs() {
     let temp = tempfile::tempdir().unwrap();
-    let input = temp.path().join("aÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â£o entry.ts");
+    let input = temp.path().join("aÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â£o entry.ts");
     fs::write(&input, "console.log('ok', 42);").unwrap();
     for (kind, extension) in [("ir", "json"), ("rust", "rs")] {
         let target = temp.path().join(format!("result.{extension}"));
@@ -8528,6 +8956,203 @@ fn inspection_includes_uncalled_bodies_and_keeps_outputs_atomic() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("TS2322"));
     assert_eq!(fs::read(target).unwrap(), original);
+}
+
+#[test]
+fn project_ambient_types_follow_installed_compiler_and_explicit_lists() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("main.ts");
+    let project = temp.path().join("tsconfig.json");
+    let modules = temp.path().join("node_modules");
+    let ts = modules.join("typescript");
+    let ambient = modules.join("@types/extra");
+    fs::create_dir_all(&ts).unwrap();
+    fs::create_dir_all(&ambient).unwrap();
+    fs::write(ambient.join("index.d.ts"), "type Ambient = number;").unwrap();
+    fs::write(&input, "const local: Ambient = 1;").unwrap();
+    for (version, explicit, visible) in [
+        ("5.9.3", None, true),
+        ("6.0.3", None, false),
+        ("5.9.3", Some(vec![]), false),
+        ("6.0.3", Some(vec!["extra"]), true),
+    ] {
+        fs::write(
+            ts.join("package.json"),
+            serde_json::json!({"version": version}).to_string(),
+        )
+        .unwrap();
+        let mut options = serde_json::json!({"strict": true, "target": "ES2022", "lib": ["ES2022"]});
+        if let Some(types) = explicit {
+            options["types"] = serde_json::json!(types);
+        }
+        fs::write(
+            &project,
+            serde_json::json!({"compilerOptions": options, "files": ["main.ts"]}).to_string(),
+        )
+        .unwrap();
+        let result = Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .arg("--project")
+            .arg(&project)
+            .args(["--no-engine", "--emit", "rust", "--out"])
+            .arg(temp.path().join("main.rs"))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(err.contains("TS2304"), !visible, "{version} {options}: {err}");
+        assert_eq!(result.status.success(), visible, "{version} {options}: {err}");
+    }
+}
+
+#[test]
+fn default_binding_still_requires_a_contextual_property() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("main.ts");
+    let project = temp.path().join("tsconfig.json");
+    fs::write(
+        &project,
+        r#"{"compilerOptions":{"strict":true,"target":"ES2022","types":[]},"include":["main.ts"]}"#,
+    )
+    .unwrap();
+    for source in [
+        "const obj = { preview({ count } = {}) { return count; } };",
+        "function preview({ count } = {}) { return count; }",
+        "interface P { preview(opts: { count?: number }): string } const obj: P = { preview({ count } = {}) { return count ?? 0; } };",
+    ] {
+        fs::write(&input, source).unwrap();
+        let result = Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .arg("--project")
+            .arg(&project)
+            .args(["--no-engine", "--emit", "rust", "--out"])
+            .arg(temp.path().join("main.rs"))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{source}");
+        let code = if source.starts_with("interface") { "TS2322" } else { "TS7031" };
+        assert!(err.contains(code), "{source}: {err}");
+    }
+}
+
+#[test]
+fn standalone_javascript_needs_no_project_or_type_annotations() {
+    // The workspace has its own tsconfig. Isolate the unmodified fixtures
+    // so discovery sees precisely the same inputs as a standalone script.
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let corpus = root().join("tests/corpus/rust-native-standalone-js");
+    for file in fs::read_dir(corpus).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), dir.join(file.file_name())).unwrap();
+    }
+    fs::write(dir.join("message.txt"), "callback read").unwrap();
+    for (i, file) in [
+        "main.js",
+        "main.mjs",
+        "main.cjs",
+        "static.cjs",
+        "callback.cjs",
+        "intrinsic.cjs",
+        "cycle.cjs",
+        "shadow.cjs",
+        "logical.cjs",
+        "guard.cjs",
+        "argv.cjs",
+        "bytes.cjs",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let input = dir.join(file);
+        let exe = binary(dir, &format!("standalone-{i}"));
+        let args = ["--label", "two words"];
+        let expected = Command::new(oracle())
+            .current_dir(dir)
+            .arg(&input)
+            .args(args)
+            .output()
+            .unwrap();
+        success(&expected);
+        let mut build = Command::new(compiler());
+        build.arg("build").arg(&input);
+        if i > 0 {
+            build.args(["--crate-bytes", "2300000"]);
+        }
+        let output = build.arg("--out").arg(&exe).output().unwrap();
+        success(&output);
+        let meta: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(meta["project"].is_null());
+        assert_eq!(meta["engine"], "none");
+        assert_eq!(meta["semanticDiagnosticsAccepted"], false);
+        let actual = Command::new(&exe)
+            .current_dir(dir)
+            .args(args)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert_eq!(actual.status, expected.status, "{file}: {actual:?}");
+        assert_eq!(actual.stdout, expected.stdout, "{file}");
+        assert_eq!(actual.stderr, expected.stderr, "{file}");
+    }
+    assert!(!dir.join("tsconfig.json").exists());
+    assert!(!dir.join("jsconfig.json").exists());
+}
+
+#[test]
+fn standalone_javascript_preserves_strict_typescript_and_explicit_checks() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let untyped = "function identity(value) { return value; } console.log(identity(1));";
+    let reject = |name: &str, source: &str, code: &str| {
+        let input = dir.join(name);
+        let out = dir.join("unexpected.ir.json");
+        fs::write(&input, source).unwrap();
+        let result = Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .args(["--emit", "ir", "--out"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && err.contains(code) && !err.contains("panicked"),
+            "{name} expected {code}: {err}"
+        );
+        assert!(!out.exists());
+    };
+    for ext in ["ts", "mts"] {
+        reject(&format!("main.{ext}"), untyped, "TS7006");
+        reject(
+            &format!("main.{ext}"),
+            "function read({x}) { return x; }",
+            "TS7031",
+        );
+        reject(&format!("main.{ext}"), "const n: number = null;", "TS2322");
+    }
+    fs::write(dir.join("typed.ts"), "export function id(x) { return x; }").unwrap();
+    reject(
+        "mixed.mjs",
+        "import { id } from './typed.ts'; console.log(id(1));",
+        "TS7006",
+    );
+    for ext in ["js", "mjs", "cjs"] {
+        reject(&format!("plain.{ext}"), "const a = ;", "TS1109");
+        reject(
+            &format!("plain.{ext}"),
+            &format!("// @ts-check\n{untyped}"),
+            "TS7006",
+        );
+    }
+    fs::write(
+        dir.join("tsconfig.json"),
+        r#"{"compilerOptions":{"target":"ES2022","strict":true,"allowJs":true,"checkJs":true}}"#,
+    )
+    .unwrap();
+    reject("plain.js", untyped, "TS7006");
 }
 
 #[test]
@@ -10750,9 +11375,11 @@ fn erased_class_iterator_keeps_its_generator_symbol_descriptor() {
 #[test]
 fn namespace_boundaries_preserve_previous_artifacts() {
     let temp = tempfile::tempdir().unwrap();
+    // Reading or enumerating a stable namespace is supported. A mutation
+    // from a function would invalidate the memoized export snapshot.
     fs::write(
         temp.path().join("dep.ts"),
-        "export let value: number = 1; export function read(): number { return value; }",
+        "export let value: number = 1; export function read(): number { return value; } export function write(): void { value++; }",
     )
     .unwrap();
     let input = temp.path().join("main.ts");
@@ -10836,6 +11463,25 @@ fn satisfies_checks_unused_bodies_and_preserves_previous_artifacts() {
             assert_eq!(fs::read_to_string(artifact).unwrap(), "preserve");
         }
     }
+}
+
+#[test]
+fn async_synchronous_branches_emit_the_shared_tail_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = root().join("tests/corpus/rust-native-async-branch-join/main.ts");
+    let output = temp.path().join("branches.rs");
+    let build = Command::new(compiler())
+        .arg("build")
+        .arg(&input)
+        .arg("--project")
+        .arg(input.with_file_name("tsconfig.json"))
+        .args(["--no-engine", "--emit", "rust", "--out"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    success(&build);
+    let rust = fs::read_to_string(output).unwrap();
+    assert_eq!(rust.matches("\"joined\"").count(), 1);
 }
 
 #[test]
@@ -10981,8 +11627,8 @@ fn lexical_initialization_boundaries_preserve_artifacts() {
     let target = binary(temp.path(), "lexical-boundary");
     for (source, expected) in [
         (
-            "let value!: Map<string, number>; console.log(value);",
-            "binding has no undefined representation",
+            "let value!: never; console.log(value);",
+            "type has no representation",
         ),
         (
             "declare let value: string | undefined; console.log(value === undefined);",
@@ -12009,7 +12655,7 @@ fn async_context_boundaries_preserve_existing_artifacts() {
     let target = binary(temp.path(), "boundary");
     for source in [
         "new AsyncLocalStorage<string>({ name: 'scope' });",
-        "const store = new AsyncLocalStorage<string>(); store.enterWith('value');",
+        "const store = new AsyncLocalStorage<string>(); const enter = store.enterWith; enter('value');",
         "const store = new AsyncLocalStorage<string>(); store.disable();",
         "const store = new AsyncLocalStorage<string>(); store.exit(() => 1);",
         "const store = new AsyncLocalStorage<string>(); const run = store.run; run('value', () => 1);",
@@ -12262,11 +12908,9 @@ fn weak_map_boundaries_preserve_existing_artifacts() {
     for source in [
         "const map = new WeakMap<object, number>([]);",
         "const map = new WeakMap<object, number>(); const get = map.get;",
-        "const value: unknown = new WeakMap<object, number>();",
-        "const value: unknown = { map: new WeakMap<object, number>() };",
         "class Derived extends WeakMap<object, number> {}",
         "const map = new WeakMap<object, number>(); map.set([], 1);",
-        "const map = new WeakMap<object, number>(); map.set(() => 1, 1);",
+        "const map = new WeakMap<object, number>(); map.set(new Set<number>(), 1);",
         "const map = new WeakMap<object, number>(); map.set(/key/, 1);",
         "const map = new WeakMap<object, number>(); map.get(...[{}] as [{}]);",
     ] {
@@ -12394,7 +13038,7 @@ fn module_metadata_keeps_source_paths_after_changing_working_directory() {
     metadata_project(temp.path());
     let input = temp
         .path()
-        .join("source # % cafÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©.mts");
+        .join("source # % cafÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©.mts");
     fs::write(&input, "import { fileURLToPath } from 'node:url'; console.log(import.meta.url); console.log(import.meta.filename); console.log(import.meta.dirname); console.log(fileURLToPath(import.meta.url));").unwrap();
     let target = binary(temp.path(), "different-output-name");
     success(
@@ -12433,7 +13077,7 @@ fn metadata_project(directory: &Path) {
 }
 
 #[test]
-fn builtin_manifest_reports_native_runtime_only_and_planned_contracts() {
+fn builtin_manifest_reports_native_and_planned_contracts() {
     let result = Command::new(compiler()).arg("builtins").output().unwrap();
     success(&result);
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
@@ -12446,8 +13090,10 @@ fn builtin_manifest_reports_native_runtime_only_and_planned_contracts() {
         ("fs", "lstatSync", "native-partial"),
         ("process", "env", "native-partial"),
         ("Buffer", "byteLength", "native-partial"),
-        ("crypto", "createHash", "runtime-only"),
-        ("Bun", "file", "planned"),
+        ("process", "chdir", "native-partial"),
+        ("crypto", "createHash", "native-partial"),
+        ("Bun", "file", "native-partial"),
+        ("Bun", "CryptoHasher", "planned"),
     ] {
         assert!(apis.iter().any(|row| row["module"] == module
             && row["member"] == member
@@ -12482,11 +13128,11 @@ fn builtin_manifest_reports_native_runtime_only_and_planned_contracts() {
     );
     assert_eq!(
         report["builtinCalls"]["crypto.createHash"]["signatureAvailable"],
-        false
+        true
     );
     assert_eq!(
         report["builtinCalls"]["crypto.createHash"]["portStage"],
-        "runtime-only"
+        "native-partial"
     );
     assert!(
         report["builtinCalls"]["fs.mkdirSync"]["nativeContract"]
@@ -12597,8 +13243,8 @@ fn standard_primitive_boundaries_preserve_previous_artifacts() {
             "object method super requires a native home-object contract",
         ),
         (
-            "const value = { id<T>(input: T): T { return input; } }; value.id(1);",
-            "generic and generator object methods are not ported",
+            "const value = { *items() { yield 1; } }; value.items();",
+            "generator object methods are not ported",
         ),
         (
             "Math.floor({ valueOf: (): number => 2 } as any);",
@@ -12609,20 +13255,12 @@ fn standard_primitive_boundaries_preserve_previous_artifacts() {
             "standard numeric arguments require represented primitives",
         ),
         (
-            "('7' as unknown as number).toString();",
-            "Number formatting requires a represented numeric receiver",
-        ),
-        (
             "(255).toString(...[16]);",
             "Number formatting iterable argument spreads are not ported",
         ),
         (
             "Math.floor({ valueOf: (): number => 2 } as unknown as number);",
             "standard numeric arguments require represented primitives",
-        ),
-        (
-            "const values = [1, 2]; Math.min(...values);",
-            "standard primitive iterable argument spreads are not ported",
         ),
         (
             "const values: [unknown] = [[]]; Array.isArray(...values);",
@@ -12646,10 +13284,6 @@ fn standard_primitive_boundaries_preserve_previous_artifacts() {
         ),
         (
             "const value = { valueOf: () => 1 }; console.log(value + 'x');",
-            "object ToPrimitive for string addition is not ported",
-        ),
-        (
-            "console.log('x' + [1, 2]);",
             "object ToPrimitive for string addition is not ported",
         ),
         (
@@ -12748,7 +13382,7 @@ fn utf16_instance_keys_do_not_alias_empty_fields() {
         r#"
 class EmptyField { "": string = "present"; }
 function read(value: unknown, key: string): unknown { return (value as any)[key]; }
-const high = "ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â°ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¸ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬".slice(0, 1);
+const high = "ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â°ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¸ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¹ÃƒÆ’Ã¢â‚¬Â¦ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬".slice(0, 1);
 const object = new EmptyField();
 console.log("keys", read(object, "") === "present", read(object, high) === undefined);
 "#,
@@ -13485,7 +14119,7 @@ fn weak_set_boundaries_preserve_existing_artifacts() {
         "new WeakSet<object>(new Set<object>());",
         "new WeakSet<object>('keys');",
         "const s = new WeakSet<object>(); s.add([]);",
-        "const s = new WeakSet<object>(); s.add(() => 1);",
+        "const s = new WeakSet<object>(); s.add(new Set<number>());",
         "const s = new WeakSet<object>(); s.add(Symbol('key'));",
         "new WeakSet([Symbol('key')]);",
         "class Key { x = 1; } new WeakSet<object>().add(new Key());",
@@ -13884,6 +14518,8 @@ fn function_property_boundaries_preserve_artifacts() {
     let target = binary(temp.path(), "function-property-boundary");
     for source in [
         "function f(): number { return 1; } f.name = 'new'; console.log(f());",
+        "function f(): number { return 1; } f.length = 2; console.log(f());",
+        "function f(): number { return 1; } delete f['length']; console.log(f());",
         "function f(): number { return 1; } delete f['prototype']; console.log(f());",
         "function f(): number { return 1; } f[Symbol('key')] = 1; console.log(f());",
         "function f(): number { return 1; } const key = {toString() {return 'label';}}; f[key] = 1; console.log(f());",
@@ -14065,7 +14701,6 @@ fn regexp_method_boundaries_preserve_artifacts() {
         "const regex = /a/; regex.test = () => false; console.log(regex.test('a'));",
         "const regex = /a/; regex.exec = () => null; console.log(regex.test('a'));",
         "const regex = /a/; const exec = regex.exec; console.log(exec('a'));",
-        "const row = /(?<value>a)/.exec('a'); if (row !== null) console.log(row.groups);",
         "const row = /a/.exec('a'); if (row !== null) console.log(row.indices);",
         "const regex = /a/; regex.exec();",
         "const regex = /a/; regex.exec('a', 'extra');",
@@ -14892,6 +15527,162 @@ fn chunk_plan_survives_lowering_failures_and_keeps_static_cycles_together() {
 }
 
 #[test]
+fn diagnose_commonjs_symbol_fields_demand_inherited_method_descriptors() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("main.js");
+    let project = temp.path().join("tsconfig.json");
+    fs::write(
+        &project,
+        r#"{"compilerOptions":{"allowJs":true,"strict":true,"target":"ES2022","module":"NodeNext","types":[]},"files":["main.js","sub.js"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("sub.js"),
+        r#"// @rust-only
+// @no-engine
+
+const state = Symbol("state")
+const read = Symbol("read")
+class Parent {
+  [state] = 3
+  get value() { return this[state] }
+  [read]() { return this[state] + 1 }
+}
+class Left extends Parent {
+  [read]() { return this[state] + 2 }
+}
+class Right extends Parent {
+  [read]() { return this[state] + 3 }
+}
+module.exports = {Parent, Left, Right}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        &input,
+        "const {Parent, Left, Right} = require('./sub.js')\nconsole.log(new Parent().value, typeof Left, typeof Right)\n",
+    )
+    .unwrap();
+    let report = temp.path().join("report.json");
+    let result = Command::new(compiler())
+        .arg("diagnose")
+        .arg(&input)
+        .arg("--project")
+        .arg(&project)
+        .arg("--file")
+        .arg(&input)
+        .args(["--all", "--out"])
+        .arg(&report)
+        .output()
+        .unwrap();
+    success(&result);
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(report["analyzedUnits"], 1);
+    assert_eq!(report["units"][0]["kind"], "SourceFile");
+    assert_eq!(report["units"][0]["diagnostics"], serde_json::json!([]));
+}
+
+#[test]
+fn diagnose_with_declarations_keeps_js_signal_tuple_slots_distinct() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = root().join("tests/corpus/5272-generic-js-signal");
+    for name in ["signal.js", "signal.d.ts", "tsconfig.json"] {
+        fs::copy(root.join(name), temp.path().join(name)).unwrap();
+    }
+    let input = temp.path().join("main.ts");
+    fs::write(
+        &input,
+        r#"import { createSignal } from './signal.js'
+export const [busy, setBusy] = createSignal(false)
+export const [jobs, setJobs] = createSignal<string[]>([])
+function show() {
+    const current = busy()
+    const all = jobs()
+    console.log(current, all.length)
+}
+setBusy(true)
+setJobs(['job'])
+show()
+"#,
+    )
+    .unwrap();
+    let output = temp.path().join("report.json");
+    let run = |extra: &[&str]| {
+        let result = Command::new(compiler())
+            .arg("diagnose")
+            .arg(&input)
+            .arg("--project")
+            .arg(temp.path().join("tsconfig.json"))
+            .arg("--file")
+            .arg(&input)
+            .args(extra)
+            .args(["--all", "--out"])
+            .arg(&output)
+            .output()
+            .unwrap();
+        success(&result);
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&output).unwrap()).unwrap()
+    };
+    let quick = run(&[]);
+    let linked = run(&["--with-declarations"]);
+    assert_eq!(quick["declarationCatalogSkipped"], true);
+    assert_eq!(linked["declarationCatalogSkipped"], false);
+    assert_eq!(linked["globalInventoriesSkipped"], false);
+    assert_eq!(linked["selectedFiles"], quick["selectedFiles"]);
+    assert_eq!(linked["analyzedUnits"], quick["analyzedUnits"]);
+    let units = linked["units"].as_array().unwrap();
+    assert!(!units.is_empty());
+    for unit in units {
+        assert_eq!(unit["diagnostics"], serde_json::json!([]), "{unit}");
+    }
+    assert!(!input.with_extension("rs").exists());
+    assert!(!input.with_extension("ir.json").exists());
+}
+
+#[test]
+fn diagnose_filters_linked_files_before_paging_and_rejects_unlinked_files() {
+    let temp = tempfile::tempdir().unwrap();
+    metadata_project(temp.path());
+    let entry = temp.path().join("main.mts");
+    let dep = temp.path().join("dep.mts");
+    let outside = temp.path().join("unused.mts");
+    fs::write(&entry, "import { f } from './dep.mjs'; console.log(f());").unwrap();
+    fs::write(&dep, "export function f() { return 1; }\nexport const a = 2;\nexport const b = 3;").unwrap();
+    fs::write(&outside, "export const c = 4;").unwrap();
+    let out = temp.path().join("report.json");
+    let run = |files: &[&Path]| {
+        let mut command = Command::new(compiler());
+        command.arg("diagnose").arg(&entry);
+        for file in files {
+            command.arg("--file").arg(file);
+        }
+        command
+            .args(["--start-unit", "1", "--max-units", "1", "--out"])
+            .arg(&out)
+            .output()
+            .unwrap()
+    };
+    success(&run(&[&dep, &dep]));
+    let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&out).unwrap()).unwrap();
+    let page = read();
+    assert_eq!(page["globalInventoriesSkipped"], false);
+    assert_eq!(page["availableUnits"], 3);
+    assert_eq!(page["analyzedUnits"], 1);
+    assert_eq!(page["truncated"], true);
+    assert_eq!(page["selectedFiles"].as_array().unwrap().len(), 1);
+    assert_eq!(page["units"][0]["file"], page["selectedFiles"][0]);
+    assert_eq!(page["units"][0]["kind"], "VariableStatement");
+    success(&run(&[&entry, &dep]));
+    let both = read();
+    assert_eq!(both["availableUnits"], 4);
+    assert_eq!(both["selectedFiles"].as_array().unwrap().len(), 2);
+    let failed = run(&[&dep, &outside]);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("--file is not a linked module"));
+    assert_eq!(read(), both);
+}
+
+#[test]
 fn diagnose_isolates_multiple_lowering_failures_without_publishing_ir() {
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
@@ -15180,6 +15971,12 @@ fn survey_collects_independent_failures_without_external_tools() {
     );
     let report: serde_json::Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
     assert_eq!(report["kind"], "native-survey");
+    assert!(report["scope"].as_str().unwrap().contains("IR only"));
+    let accepted: serde_json::Value =
+        serde_json::from_str(report["probes"][0]["stdout"].as_str().unwrap()).unwrap();
+    assert!(accepted["irPath"].is_string());
+    assert_eq!(accepted.get("rustPath"), Some(&serde_json::Value::Null));
+    assert_eq!(accepted.get("binaryPath"), Some(&serde_json::Value::Null));
     assert_eq!(report["jobs"], 1);
     assert_eq!(report["engine"], "none");
     assert_eq!(report["fallback"], false);
@@ -15744,12 +16541,8 @@ fn string_split_boundaries_preserve_existing_artifacts() {
     let target = binary(temp.path(), "string-split-boundary");
     for source in [
         "'abc'.split();",
-        "'abc'.split(/(b)?/);",
-        "'abc'.split(/(a)|(b)/);",
-        "'abc'.split(/((b))/);",
-        "let separator = /b/; 'abc'.split(separator);",
-        "const separator = new RegExp('b'); 'abc'.split(separator);",
-        "'abc'.split('b', 1);",
+        "'abc'.split('b', 1, 2);",
+        "'abc'.split(...['b']);",
     ] {
         fs::write(&input, format!("// @ts-nocheck\n{source}\n")).unwrap();
         let artifacts = [
@@ -15855,10 +16648,7 @@ fn optional_call_boundaries_preserve_existing_artifacts() {
     let target = binary(temp.path(), "optional-call-boundary");
     for source in [
         "function f(s: string | null) { return s?.split(); } f(null);",
-        "function f(s: string | null) { return s?.split(/(a)?/); } f(null);",
         "function f(s: string | null) { return s?.split(...[',']); } f(null);",
-        "const s: string = 'x'; s.split?.(',');",
-        "const obj: any = {}; obj?.method();",
     ] {
         fs::write(&input, format!("// @ts-nocheck\n{source}\n")).unwrap();
         let artifacts = [
@@ -15971,7 +16761,7 @@ fn array_find_boundaries_preserve_existing_artifacts() {
     let input = temp.path().join("main.mts");
     let target = binary(temp.path(), "array-find-boundary");
     for source in [
-        "const values: number[] = [1]; const predicate = (value: number) => value === 1; values.find(predicate);",
+        "const values = new Array<number>(2); const predicate = (value: number) => value === 1; values.find(predicate);",
         "const values: any[] = [1]; values.find(123);",
         "const values: any[] = [1]; values.find();",
         "const values: any[] = [1]; values.find(...[() => true]);",
@@ -16901,14 +17691,16 @@ fn diagnose_recovers_inside_function_and_commonjs_without_publishing_ir() {
         serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
     config["compilerOptions"]["allowJs"] = true.into();
     fs::write(config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+    // Formatted console calls are supported. Keep them around two independent
+    // failures to check that recovery preserves the preceding binding.
     for (name, source) in [
         (
             "recover.mts",
-            "function bad() { const retained = 7; console.log(\"%s\", \"a\"); console.log(\"%d\", retained); console.log(retained); } bad();",
+            "function bad() { const retained = 7; console.log(\"%s\", \"a\"); new WeakSet(new Set<object>()); console.log(\"%d\", retained); const add = new WeakSet().add; console.log(retained); } bad();",
         ),
         (
             "recover.cjs",
-            "// @ts-nocheck\nmodule.exports = {}; console.log(\"%s\", \"a\"); console.log(\"%d\", 7);",
+            "// @ts-nocheck\nmodule.exports = {}; const retained = 7; console.log(\"%s\", \"a\"); new WeakSet(new Set()); console.log(\"%d\", retained); const add = new WeakSet().add;",
         ),
     ] {
         let input = temp.path().join(name);
@@ -16932,7 +17724,14 @@ fn diagnose_recovers_inside_function_and_commonjs_without_publishing_ir() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|unit| unit["diagnostics"].as_array().unwrap().len() >= 2)
+                .any(|unit| {
+                    let errors = unit["diagnostics"].as_array().unwrap();
+                    errors.len() == 2
+                        && errors[0].as_str().unwrap().contains("WeakSet seeds")
+                        && errors[1].as_str().unwrap().contains("extracted methods")
+                }),
+            "{name}: {}",
+            json["diagnosticGroups"]
         );
         assert!(!fs::read_to_string(&journal).unwrap().is_empty());
         let ir = temp.path().join(format!("{name}.ir.json"));
@@ -17548,45 +18347,27 @@ fn bun_ffi_console_mode_uses_the_safe_native_windows_adapter() {
 }
 
 #[test]
-fn async_overrides_preserve_promise_results_and_reject_unrepresented_instanceof() {
+fn async_overrides_preserve_promise_results_and_instanceof() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = root().join("tests/fixtures/async-override");
-    let input = fixture.join("main.ts");
-    let target = binary(temp.path(), "async-override");
-    let built = Command::new(compiler())
-        .arg("build")
-        .arg(&input)
-        .args(["--out"])
-        .arg(&target)
-        .args(["--no-engine"])
-        .output()
-        .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
-    let node = Command::new(oracle()).arg(&input).output().unwrap();
-    let native = Command::new(&target).output().unwrap();
-    assert_eq!(native.status.code(), node.status.code());
-    assert_eq!(native.stdout, node.stdout);
-    assert_eq!(native.stderr, node.stderr);
-
-    let refused = Command::new(compiler())
-        .arg("build")
-        .arg(fixture.join("promise-instanceof.ts"))
-        .args(["--out"])
-        .arg(binary(temp.path(), "promise-instanceof"))
-        .args(["--no-engine"])
-        .output()
-        .unwrap();
-    assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr)
-            .contains("Promise instanceof requires a represented constructor and prototype"),
-        "{}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
+    for case in ["main", "promise-instanceof"] {
+        let input = fixture.join(format!("{case}.ts"));
+        let target = binary(temp.path(), case);
+        let built = Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .args(["--no-engine", "--out"])
+            .arg(&target)
+            .output()
+            .unwrap();
+        success(&built);
+        let node = Command::new(oracle()).arg(&input).output().unwrap();
+        let native = Command::new(&target).output().unwrap();
+        success(&node);
+        assert_eq!(native.status.code(), node.status.code(), "{case}");
+        assert_eq!(native.stdout, node.stdout, "{case}");
+        assert_eq!(native.stderr, node.stderr, "{case}");
+    }
 }
 
 #[test]
