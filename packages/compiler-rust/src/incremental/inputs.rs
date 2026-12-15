@@ -29,12 +29,15 @@ enum Op {
 pub(super) struct Inputs {
     probes: BTreeMap<Op, BTreeMap<String, String>>,
     unstable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) semantics: Option<super::semantics::Snapshot>,
 }
 
 struct Recording {
     work: PathBuf,
     scratch: Option<PathBuf>,
     inputs: Inputs,
+    previous: Option<super::semantics::Snapshot>,
 }
 
 thread_local! {
@@ -47,11 +50,60 @@ pub(super) fn start(work: &Path, scratch: Option<&Path>) {
         work: work.into(),
         scratch: scratch.map(PathBuf::from),
         inputs: Inputs::default(),
+        previous: None,
     }));
 }
 
 pub(super) fn finish() -> Inputs {
     ACTIVE.take().expect("active input recording").inputs
+}
+
+pub(super) fn previous(snapshot: Option<super::semantics::Snapshot>) {
+    ACTIVE.with_borrow_mut(|r| {
+        if let Some(r) = r {
+            r.previous = snapshot;
+        }
+    });
+}
+
+pub(super) fn active() -> bool {
+    ACTIVE.with_borrow(Option::is_some)
+}
+
+// Include every observed resolution and configuration input. Only the text
+// of modules with a separate version and dependency record may vary.
+pub(super) fn context(modules: &std::collections::BTreeSet<String>) -> Option<String> {
+    ACTIVE.with_borrow(|recording| {
+        let inputs = &recording.as_ref()?.inputs;
+        if inputs.unstable {
+            return None;
+        }
+        let mut hash = blake3::Hasher::new();
+        for (&op, paths) in &inputs.probes {
+            for (path, value) in paths {
+                if op == Op::Text && modules.contains(path.as_str()) {
+                    continue;
+                }
+                serde_json::to_writer(&mut hash, &(op, path, value)).ok()?;
+            }
+        }
+        Some(hash.finalize().to_hex().to_string())
+    })
+}
+
+pub(super) fn exchange<T>(
+    snapshot: super::semantics::Snapshot,
+    compare: impl FnOnce(&super::semantics::Snapshot, &super::semantics::Snapshot) -> Option<T>,
+) -> Option<T> {
+    ACTIVE.with_borrow_mut(|recording| {
+        let recorder = recording.as_mut()?;
+        let affected = recorder
+            .previous
+            .take()
+            .and_then(|old| compare(&snapshot, &old));
+        recorder.inputs.semantics = Some(snapshot);
+        affected
+    })
 }
 
 fn fingerprint(bytes: &[u8]) -> String {

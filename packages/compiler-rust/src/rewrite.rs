@@ -1,5 +1,5 @@
 //! Destination selection and publication for editable Rust libraries.
-use crate::{frontend, project, stage_bytes};
+use crate::{incremental, project, stage_bytes};
 use std::{
     collections::BTreeSet,
     fs,
@@ -31,8 +31,11 @@ pub(crate) fn run(input: &Path, config: Option<&Path>, mut dest: PathBuf) -> Res
     let work = tempfile::tempdir().map_err(|e| e.to_string())?;
     let project = project::discover(input, config)?;
     let result = crate::trace_phase("rewrite", || {
-        frontend::rewrite::translate(input, work.path(), project.as_deref(), single)
+        incremental::rewrite(input, work.path(), project.as_deref(), single)
     })?;
+    if result.files.is_empty() || (single && result.files.len() != 1) {
+        return Err("JSRN9001: invalid rewrite file count".into());
+    }
     let mut staged = Vec::new();
     let mut paths = Vec::new();
     let mut seen = BTreeSet::new();
@@ -44,6 +47,13 @@ pub(crate) fn run(input: &Path, config: Option<&Path>, mut dest: PathBuf) -> Res
     fs::create_dir_all(root).map_err(|e| format!("JSRN0001: {}: {e}", root.display()))?;
     let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
     for (relative, text) in &result.files {
+        if relative.extension().is_none_or(|ext| ext != "rs")
+            || relative
+                .components()
+                .any(|p| !matches!(p, std::path::Component::Normal(_)))
+        {
+            return Err("JSRN9001: invalid relative Rust module path".into());
+        }
         let path = if single {
             dest.clone()
         } else {

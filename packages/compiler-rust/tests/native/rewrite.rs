@@ -166,15 +166,27 @@ fn module_edits_only_replace_intact_changed_files() {
         ));
     }
     fs::write(dir.join("api.ts"), &entry).unwrap();
-    let emit = || export(dir, "api.ts", "separate");
-    assert_eq!(emit()["written"], 41);
-    assert_eq!(emit()["written"], 0);
+    let emit = |status: &str| {
+        let result = Command::new(compiler())
+            .current_dir(dir)
+            .args(["build", "api.ts", "--output", "separate"])
+            .env("JS_RUST_TRACE_PHASES", "1")
+            .env("JS_RUST_TRANSLATION_CACHE", "1")
+            .output()
+            .unwrap();
+        success(&result);
+        let trace = String::from_utf8_lossy(&result.stderr);
+        assert!(trace.contains(status), "{trace}");
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    assert_eq!(emit("rewrite analysis=miss rust=miss")["written"], 41);
+    assert_eq!(emit("rewrite analysis=hit rust=hit")["written"], 0);
     fs::write(
         dir.join("part19/math.ts"),
         "export function run(x:number){return x+100;}",
     )
     .unwrap();
-    assert_eq!(emit()["written"], 1);
+    assert_eq!(emit("semantic modules checked=2 reused=39")["written"], 1);
     consume(
         dir,
         "separate/api.rs",

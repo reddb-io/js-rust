@@ -8,6 +8,7 @@ use std::{
 mod body;
 mod graph;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Output {
     pub files: Vec<(PathBuf, String)>,
     pub sources: Vec<String>,

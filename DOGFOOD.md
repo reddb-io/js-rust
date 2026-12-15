@@ -45,6 +45,25 @@ Pass the installed `@grpc/proto-loader` 0.8.1 entry as an optional fourth argume
 
 ## Incremental translation on December 15, 2026
 
+The r238 Windows x64 dev run verified the binary path after adding editable library export and per-module semantic checks. The three builds of each application produced identical SHA-256 values for the executable, IR and backend Rust. The seven behavioral checks passed, including 37 Raffel MCP responses with the JSON logger default. The first translation, full translation and cached translation each reused the same 222 Cargo packages. The peak across all 21 builds was 2,524.7 MiB in the first Recker translation. The compiler ran with a 4,096 MiB job limit and one Cargo worker.
+
+| Application | Full translation (s) | Cached translation (s) | Peak with cache (MiB) | Fresh packages |
+| --- | ---: | ---: | ---: | ---: |
+| redskilled | 19.42 | 4.58 | 50.0 | 9 |
+| red-skills-release | 30.07 | 5.90 | 65.1 | 12 |
+| rsp | 68.29 | 13.20 | 85.8 | 14 |
+| brain | 82.14 | 10.89 | 104.3 | 15 |
+| red-dev | 219.21 | 15.25 | 217.4 | 40 |
+| raffel | 1,303.98 | 24.69 | 342.2 | 54 |
+| recker | 1,447.04 | 71.96 | 493.3 | 78 |
+| **Total** | **3,170.15** | **146.47** | **493.3 max** | **222** |
+
+The cache saved 3,023.68 seconds (95.38%) on unchanged inputs in r238. Workstation load varied across runs. Compare the two timings within each run. These seven measurements use warm Cargo packages and exclude the first translation. The seven application checks exercise native executables. The editable library exporter has separate coverage.
+
+For the separate edit test, changing a single TypeScript leaf in a 41-file program checked the leaf and its importer and reused 39 modules' semantic results. The backend reused 40 function bodies and emitted one. The IR and Rust matched a cache-disabled build. The directory export test wrote 41 files on the initial translation, zero on a repeat and one after a leaf edit. A separate type-only re-export test verified that changing the exported type still produced a diagnostic in the unchanged transitive consumer.
+
+### Previous run and reproduction
+
 The r233 Windows x64 dev run rebuilt all seven unchanged application entries with Rust 1.98.0, a single Cargo worker and a 4,096 MiB Windows job limit per build. The entries ran sequentially. With Cargo warm in both measurements, enabling the translation cache reduced elapsed time from 1,149.17 to 63.28 seconds. That saved 1,085.89 seconds (94.49%) in this run. The peak across the seven cached rebuilds was 493.8 MiB.
 
 | Application | Full translation (s) | Cached translation (s) | Peak with cache (MiB) | Fresh packages |

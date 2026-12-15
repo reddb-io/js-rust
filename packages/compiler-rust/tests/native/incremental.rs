@@ -89,6 +89,10 @@ fn one_module_edit_preserves_independent_bodies() {
     write_module(15, 99);
     let trace = build(true, "1334");
     assert!(
+        trace.contains("semantic modules checked=2 reused=39"),
+        "{trace}"
+    );
+    assert!(
         trace.contains("function bodies reused=40 emitted=1"),
         "{trace}"
     );
@@ -98,6 +102,44 @@ fn one_module_edit_preserves_independent_bodies() {
     assert_eq!(rust, fs::read(exe.with_extension("rs")).unwrap());
     assert_eq!(ir, fs::read(exe.with_extension("ir.json")).unwrap());
     assert!(build(true, "1334").contains("analysis=hit rust=hit"));
+}
+
+#[test]
+fn semantic_cache_checks_type_only_imports_and_transitive_dependents() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("value.ts"), "export type Value = number;").unwrap();
+    fs::write(
+        dir.join("bridge.ts"),
+        "export type { Value } from './value';",
+    )
+    .unwrap();
+    fs::write(dir.join("other.ts"), "export const item = 42;").unwrap();
+    fs::write(dir.join("main.ts"), "import type { Value } from './bridge'; import {item} from './other'; const v:Value = item; console.log(v);").unwrap();
+    let compile = || emit(dir, "main.ts", &[]);
+    success(&compile());
+    let last_good = fs::read(dir.join("out/program.rs")).unwrap();
+    fs::write(dir.join("value.ts"), "export type Value = string;").unwrap();
+    for _ in 0..2 {
+        let result = compile();
+        let trace = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{trace}");
+        assert!(
+            trace.contains("semantic modules checked=3 reused=1"),
+            "{trace}"
+        );
+        assert!(
+            trace.contains("TS2322") && trace.contains("main.ts"),
+            "{trace}"
+        );
+        assert_eq!(last_good, fs::read(dir.join("out/program.rs")).unwrap());
+    }
+    fs::write(dir.join("value.ts"), "export type Value = number;").unwrap();
+    expect(compile(), "analysis=hit rust=hit");
+    fs::write(dir.join("other.ts"), "export const item = 'invalid';").unwrap();
+    let result = compile();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("TS2322"));
 }
 
 #[test]

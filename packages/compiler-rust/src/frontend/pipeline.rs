@@ -1516,7 +1516,7 @@ pub(super) fn check_program(allow_semantic_errors: bool) -> Result<Vec<String>, 
     // Semantic diagnostics still leave a usable checked tree. Normal builds
     // reject them, while diagnose records all of them and continues isolated
     // lowering so one consumer type error cannot hide compiler coverage gaps.
-    let semantic = program::get_semantic_diagnostics(Node::NIL)
+    let semantic = crate::incremental::semantics::diagnostics(allow_semantic_errors)
         .iter()
         .filter(|diagnostic| !contextually_typed_default(diagnostic))
         .map(program::format_diagnostic)
