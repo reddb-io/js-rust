@@ -756,7 +756,7 @@ impl ModulePlan {
                                 .unwrap_or_else(|| std::path::Path::new(""))
                                 .join(specifier.text())
                         });
-                let asset = match candidate.canonicalize() {
+                let asset = match crate::incremental::inputs::canonicalize(&candidate) {
                     Ok(asset) => asset,
                     Err(cause) => {
                         let error =
@@ -1067,7 +1067,7 @@ impl ModulePlan {
                     .parent()
                     .unwrap_or_else(|| std::path::Path::new(""))
                     .join(specifier.text());
-                if let Ok(candidate) = candidate.canonicalize() {
+                if let Ok(candidate) = crate::incremental::inputs::canonicalize(&candidate) {
                     target = program::get_source_file(&path_for_frontend(&candidate));
                 }
             }

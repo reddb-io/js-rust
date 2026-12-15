@@ -72,18 +72,28 @@ impl Lowerer<'_> {
         right: Expr,
         node: Node,
     ) -> Result<Expr, String> {
+        self.string_addition_at(left, right, node, [node.left(), node.right()])
+    }
+
+    pub(super) fn string_addition_at(
+        &mut self,
+        left: Expr,
+        right: Expr,
+        node: Node,
+        operands: [Node; 2],
+    ) -> Result<Expr, String> {
         // A typed record or array view may expose a value asserted non-null by
         // the checker while its owner still contains undefined (for example
         // after a getter changes or a Map lookup misses). JavaScript converts
         // the actual value during addition, not the projected static value.
         let left = self
-            .raw_record_field(&left, node.left())
-            .or_else(|| self.raw_array_element(&left, node.left()))
+            .raw_record_field(&left, operands[0])
+            .or_else(|| self.raw_array_element(&left, operands[0]))
             .or_else(|| self.raw_primitive_projection(&left))
             .unwrap_or(left);
         let right = self
-            .raw_record_field(&right, node.right())
-            .or_else(|| self.raw_array_element(&right, node.right()))
+            .raw_record_field(&right, operands[1])
+            .or_else(|| self.raw_array_element(&right, operands[1]))
             .or_else(|| self.raw_primitive_projection(&right))
             .unwrap_or(right);
         // A typed array's ToPrimitive is its toString, so `x + bytes` is string
@@ -100,8 +110,8 @@ impl Lowerer<'_> {
                     loc: lowerer.loc(operand),
                 })
             };
-        let left = typed_string(self, left, node.left())?;
-        let right = typed_string(self, right, node.right())?;
+        let left = typed_string(self, left, operands[0])?;
+        let right = typed_string(self, right, operands[1])?;
         if left.ty() == Type::String && right.ty() == Type::String {
             return Ok(self.string_concat(left, right, node));
         }
@@ -127,9 +137,9 @@ impl Lowerer<'_> {
                 self.loc(node),
             );
             let first =
-                self.string_value(helper.read(&helper.param(0)), node.left(), Context::Template)?;
+                self.string_value(helper.read(&helper.param(0)), operands[0], Context::Template)?;
             let second =
-                self.string_value(helper.read(&helper.param(1)), node.right(), Context::Template)?;
+                self.string_value(helper.read(&helper.param(1)), operands[1], Context::Template)?;
             helper.function.body.push(Stmt::Return {
                 value: Some(self.string_concat(first, second, node)),
                 loc: helper.loc(),
@@ -190,7 +200,7 @@ impl Lowerer<'_> {
         };
         // Both operand values are captured before ToString can throw. In
         // particular a left-hand Symbol must not suppress right-hand effects.
-        let args = vec![capture(left, node.left())?, capture(right, node.right())?];
+        let args = vec![capture(left, operands[0])?, capture(right, operands[1])?];
         let mut helper = Helper::new(
             "string_addition",
             vec![Type::Dyn, Type::Dyn],

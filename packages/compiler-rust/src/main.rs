@@ -4,6 +4,7 @@ mod builtins;
 mod crates;
 mod emit;
 mod frontend;
+mod incremental;
 mod ir;
 mod project;
 mod string_builtins;
@@ -353,6 +354,57 @@ fn execute() -> Result<(), String> {
         report(publish_binary(&out, &binary, ir, rs)?);
         return Ok(());
     }
+    // Physical Rust modules need the complete chunk plan. Their diagnostic
+    // layout remains uncached. A crate budget only affects the later split.
+    let physical =
+        !producer && std::env::var("JS_RUST_NATIVE_RUST_MODULES").is_ok_and(|v| v == "1");
+    // A permissive build must report its semantic diagnostics on every run.
+    let mut cache =
+        if !physical && !allow_semantic_errors && matches!(kind.as_str(), "bin" | "rust") {
+            incremental::Cache::open(
+                incremental::Settings {
+                    entry: &input,
+                    rust_only: kind == "rust",
+                    project: project.as_deref(),
+                    chunks: producer.then_some(chunk_bytes),
+                    defaults: &env_defaults,
+                },
+                work.path(),
+                producer.then_some(parent),
+            )
+        } else {
+            None
+        };
+    let publish = |translation: incremental::Translation| -> Result<(), String> {
+        let incremental::Translation { ir, rust, stage } = translation;
+        if producer {
+            ir.expect("crate producer sidecar")
+                .persist(out.with_extension("ir.json"))
+                .map_err(|e| e.to_string())?;
+            rust.persist(out.with_extension("rs"))
+                .map_err(|e| e.to_string())?;
+            serde_json::to_writer(std::io::stdout().lock(), &stage).map_err(|e| e.to_string())?;
+        } else if kind == "rust" {
+            rust.persist(&out).map_err(|e| e.to_string())?;
+            report((None, Some(out.clone()), None));
+        } else {
+            let source = fs::read_to_string(rust.path()).map_err(|e| e.to_string())?;
+            let binary = trace_phase("Cargo", || {
+                compile(source, None, work.path(), stage.uses_runtime, release)
+            })?;
+            report(publish_binary(
+                &out,
+                &binary,
+                ir.expect("binary sidecar").into_temp_path(),
+                rust.into_temp_path(),
+            )?);
+        }
+        Ok(())
+    };
+    if let Some(translation) = cache.as_mut().and_then(|c| c.hit(parent, kind == "rust")) {
+        drop(cache);
+        return publish(translation);
+    }
     let module = trace_phase("frontend", || {
         frontend::lower(
             &input,
@@ -432,64 +484,82 @@ fn execute() -> Result<(), String> {
         return Ok(());
     }
     let stage_ir = || trace_phase("IR serialization", || stage_json(parent, &module));
-    let emit_rust = |module| {
+    let emit_rust = |module, bodies: Option<&mut incremental::Bodies>| {
         trace_phase("Rust emission", || {
-            emit::rust_with_env_defaults(module, &env_defaults).map_err(|e| format!("JSRN9001: {e}"))
+            emit::rust_with_env_defaults(module, &env_defaults, bodies)
+                .map_err(|e| format!("JSRN9001: {e}"))
         })
     };
-    let (ir_path, rust_path, binary_path) = match kind.as_str() {
-        "ir" => {
-            stage_ir()?.persist(&out).map_err(|e| e.to_string())?;
-            (Some(out.clone()), None, None)
-        }
-        "rust" => {
-            let rust = emit_rust(module)?;
-            atomic_write(&out, rust.source.as_bytes())?;
-            (None, Some(out.clone()), None)
-        }
-        _ => {
-            let ir_path = out.with_extension("ir.json");
-            let rust_path = out.with_extension("rs");
-            let ir_file = stage_ir()?;
-            let partition = if crate_bytes.is_some()
-                || std::env::var("JS_RUST_NATIVE_RUST_MODULES").is_ok_and(|v| v == "1")
-            {
-                Some(
-                    emit::chunks::plan_abi(&module, chunk_bytes)
-                        .map_err(|error| format!("JSRN9001: {error}"))?
-                        .partition,
-                )
-            } else {
-                None
-            };
-            let uses_runtime = emit::uses_runtime(&module);
-            let rust = emit_rust(module)?;
-            let rust_file = stage_bytes(parent, rust.source.as_bytes())?;
-            if producer {
-                let summary = crates::Stage::new(
-                    &rust,
-                    partition.as_ref().expect("planned partition"),
-                    uses_runtime,
-                )?;
-                ir_file.persist(&ir_path).map_err(|e| e.to_string())?;
-                rust_file.persist(&rust_path).map_err(|e| e.to_string())?;
-                serde_json::to_writer(std::io::stdout().lock(), &summary)
-                    .map_err(|e| e.to_string())?;
-                return Ok(());
-            }
-            let binary = trace_phase("Cargo", || {
-                compile(rust, partition, work.path(), uses_runtime, release)
-            })?;
-            publish_binary(
-                &out,
-                &binary,
-                ir_file.into_temp_path(),
-                rust_file.into_temp_path(),
-            )?
+    if kind == "ir" {
+        stage_ir()?.persist(&out).map_err(|e| e.to_string())?;
+        report((Some(out.clone()), None, None));
+        return Ok(());
+    }
+    if kind == "rust" && cache.is_none() {
+        atomic_write(&out, emit_rust(module, None)?.source.as_bytes())?;
+        report((None, Some(out.clone()), None));
+        return Ok(());
+    }
+    let ir = (kind != "rust").then(stage_ir).transpose()?;
+    if physical {
+        let plan = emit::chunks::plan_abi(&module, chunk_bytes)
+            .map_err(|e| format!("JSRN9001: {e}"))?
+            .partition;
+        let uses_runtime = emit::uses_runtime(&module);
+        let rust = emit_rust(module, None)?;
+        let file = stage_bytes(parent, rust.source.as_bytes())?;
+        let binary = trace_phase("Cargo", || {
+            compile(
+                rust.source,
+                Some((plan, rust.function_ranges)),
+                work.path(),
+                uses_runtime,
+                release,
+            )
+        })?;
+        report(publish_binary(
+            &out,
+            &binary,
+            ir.expect("physical binary sidecar").into_temp_path(),
+            file.into_temp_path(),
+        )?);
+        return Ok(());
+    }
+    let generate = |module: ir::Module, bodies: Option<&mut incremental::Bodies>| {
+        let plan = if producer {
+            Some(
+                emit::chunks::plan_abi(&module, chunk_bytes)
+                    .map_err(|e| format!("JSRN9001: {e}"))?
+                    .partition,
+            )
+        } else {
+            None
+        };
+        let uses_runtime = emit::uses_runtime(&module);
+        let rust = emit_rust(module, bodies)?;
+        let stage = match plan {
+            Some(plan) => crates::Stage::new(&rust, &plan, uses_runtime)?,
+            None => crates::Stage {
+                ranges: Vec::new(),
+                uses_runtime,
+            },
+        };
+        Ok((stage_bytes(parent, rust.source.as_bytes())?, stage))
+    };
+    let translation = match cache {
+        Some(cache) => cache.after_analysis(module, ir, parent, work.path(), generate)?,
+        None => {
+            let (rust, stage) = generate(module, None)?;
+            incremental::Translation { ir, rust, stage }
         }
     };
-    report((ir_path, rust_path, binary_path));
-    Ok(())
+    publish(translation)
+}
+
+fn native_target() -> PathBuf {
+    std::env::var_os("JS_RUST_NATIVE_CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/native-programs"))
 }
 
 type Artifacts = (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>);
@@ -655,25 +725,24 @@ fn split_rust_source(
 }
 
 fn compile(
-    emission: emit::RustEmission,
-    partition: Option<emit::chunks::ChunkPlan>,
+    source: String,
+    partition: Option<(emit::chunks::ChunkPlan, Vec<emit::RustFunctionRange>)>,
     work: &Path,
     uses_runtime: bool,
     release: bool,
 ) -> Result<PathBuf, String> {
-    let source = &emission.source;
     fs::create_dir(work.join("src")).map_err(|e| e.to_string())?;
     let sqlite = source.contains("runtime::sqlite_");
     let main = work.join("src/main.rs");
-    let modules = if let Some(plan) = partition {
-        let (root, modules) = split_rust_source(source, &emission.function_ranges, &plan)?;
+    let modules = if let Some((plan, ranges)) = partition {
+        let (root, modules) = split_rust_source(&source, &ranges, &plan)?;
         fs::write(main, root).map_err(|e| e.to_string())?;
         modules
     } else {
-        fs::write(main, source).map_err(|e| e.to_string())?;
+        fs::write(main, &source).map_err(|e| e.to_string())?;
         Vec::new()
     };
-    drop(emission);
+    drop(source);
     let module_count = modules.len();
     for module in modules {
         fs::write(
@@ -715,9 +784,7 @@ fn compile(
     }
     manifest.push_str("[profile.dev]\ndebug = 0\nincremental = false\n[profile.release]\ndebug = 0\nincremental = false\nopt-level = 3\n");
     fs::write(work.join("Cargo.toml"), manifest).map_err(|e| e.to_string())?;
-    let target = std::env::var_os("JS_RUST_NATIVE_CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| compiler_root.join("target/native-programs"));
+    let target = crate::native_target();
     // The only executable used by the compiler is the Rust build toolchain.
     // Offline dependencies are preloaded by the documented Cargo fetch step.
     let mut command = Command::new(cargo_executable());

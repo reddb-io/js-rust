@@ -106,6 +106,7 @@ mod sets;
 mod sqlite;
 mod standard_functions;
 mod standard_objects;
+mod static_eval;
 mod stats;
 mod storage;
 mod string_construction;
@@ -5639,6 +5640,9 @@ impl<'a> Lowerer<'a> {
         // Preserve argument effects even for unsupported call conventions.
         if node.kind() == SyntaxKind::CallExpression {
             let callee = primitives::primitive_source(node.expression());
+            if let Some(value) = self.direct_eval(node)? {
+                return Ok(value);
+            }
             let direct = self.standard_function_constructor_origin(callee, &mut HashSet::new());
             let applied = callee.kind() == SyntaxKind::PropertyAccessExpression
                 && matches!(callee.name().text(), "apply" | "call")
@@ -6831,20 +6835,7 @@ impl<'a> Lowerer<'a> {
                 self.record_get(node)
             }
             SyntaxKind::BigIntLiteral => Ok(self.bigint_literal(node)),
-            SyntaxKind::NumericLiteral => {
-                let text = node.text().replace('_', "");
-                let value = source_frontend::jsnum::from_string(&text).value();
-                let spelling = (text.bytes().all(|b| b.is_ascii_digit())
-                    && value.is_finite()
-                    && format!("{value:.0}") != text)
-                    .then(|| node.text().to_string());
-                Ok(Expr::NumLit {
-                    value,
-                    spelling,
-                    r#type: Type::F64,
-                    loc,
-                })
-            }
+            SyntaxKind::NumericLiteral => Ok(numeric_binary::literal(node, loc)),
             SyntaxKind::TemplateExpression => self.template_expression(node),
             SyntaxKind::TaggedTemplateExpression => {
                 if let Some(value) = self.string_raw_template(node)? {
@@ -7436,18 +7427,6 @@ impl<'a> Lowerer<'a> {
                     return self.private_brand_check(node);
                 }
                 let op = match node.operator_token().kind() {
-                    SyntaxKind::PlusToken => "+",
-                    SyntaxKind::MinusToken => "-",
-                    SyntaxKind::AsteriskToken => "*",
-                    SyntaxKind::SlashToken => "/",
-                    SyntaxKind::PercentToken => "%",
-                    SyntaxKind::AsteriskAsteriskToken => "**",
-                    SyntaxKind::AmpersandToken => "&",
-                    SyntaxKind::BarToken => "|",
-                    SyntaxKind::CaretToken => "^",
-                    SyntaxKind::LessThanLessThanToken => "<<",
-                    SyntaxKind::GreaterThanGreaterThanToken => ">>",
-                    SyntaxKind::GreaterThanGreaterThanGreaterThanToken => ">>>",
                     SyntaxKind::LessThanToken => "<",
                     SyntaxKind::LessThanEqualsToken => "<=",
                     SyntaxKind::GreaterThanToken => ">",
@@ -7460,7 +7439,8 @@ impl<'a> Lowerer<'a> {
                     SyntaxKind::BarBarToken => "||",
                     SyntaxKind::QuestionQuestionToken => "??",
                     SyntaxKind::InKeyword => "in",
-                    _ => return Err(self.refuse(node, "binary operator is not ported")),
+                    kind => numeric_binary::numeric_operator(kind)
+                        .ok_or_else(|| self.refuse(node, "binary operator is not ported"))?,
                 };
                 self.binary(node, op)
             }

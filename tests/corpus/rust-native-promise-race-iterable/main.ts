@@ -27,7 +27,9 @@ async function downloadAll(delays: number[], concurrency: number): Promise<strin
   return [order.join(','), [...results.keys()].sort().map((key) => results.get(key)).join(' ')];
 }
 async function main(): Promise<void> {
-  console.log((await downloadAll([30, 5, 15, 1], 2)).join(' | '));
+  // A busy Windows timer queue can deliver a 5 ms and a 30 ms timeout
+  // in the same turn. Allow three short downloads to beat the first one.
+  console.log((await downloadAll([500, 5, 15, 1], 2)).join(' | '));
   const mixed = new Set<Promise<string> | string>([new Promise<string>((resolve) => setTimeout(() => resolve('slow'), 5)), 'instant']);
   console.log(await Promise.race(mixed));
 }

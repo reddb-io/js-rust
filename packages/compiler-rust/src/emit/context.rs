@@ -5,6 +5,8 @@ use std::collections::HashMap;
 pub(super) struct Emission<'a> {
     module: &'a Module,
     pub(super) capture_errors: bool,
+    pub(super) buffer_objects: bool,
+    pub(super) cached_namespaces: bool,
     pub(super) generated: generated_functions::Catalog,
     functions_by_name: HashMap<&'a str, &'a Function>,
     classes_by_name: HashMap<&'a str, &'a crate::ir::Class>,
@@ -33,10 +35,14 @@ impl<'a> Emission<'a> {
             stamp = std::time::Instant::now();
         };
         let mut capture_errors = false;
+        let mut buffer_objects = false;
+        let mut cached_namespaces = false;
         let mut lookup = false;
         let mut callable_functions = std::collections::HashSet::new();
         module.visit_expressions(&mut |value| {
+            cached_namespaces |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "dyn.cachedNamespace");
             capture_errors |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "error.stack");
+            buffer_objects |= matches!(value, Expr::Intrinsic { name, .. } if matches!(name.as_str(), "global.bufferConstructor" | "global.bufferModule"));
             lookup |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "function.precompiled");
             if let Expr::Closure { fn_name, .. } = value {
                 callable_functions.insert(fn_name.clone());
@@ -78,6 +84,8 @@ impl<'a> Emission<'a> {
         Self {
             module,
             capture_errors,
+            buffer_objects,
+            cached_namespaces,
             generated: if lookup {
                 generated_functions::collect(module)
             } else {
@@ -103,6 +111,63 @@ impl<'a> Emission<'a> {
             record_tags,
             direct_records,
         }
+    }
+
+    /// Fingerprint what a function body can observe about other functions
+    /// and shared storage. Include the emitted preamble (including frames
+    /// and entry initializers) before adapter pruning. When adding a new
+    /// cross-function optimization, include its dependencies here too.
+    pub(super) fn body_abi(&self, prefix: &str) -> String {
+        let mut hash = blake3::Hasher::new();
+        hash.update(blake3::hash(prefix.as_bytes()).as_bytes());
+        serde_json::to_writer(
+            &mut hash,
+            &(
+                &self.entry,
+                &self.source_file,
+                &self.records,
+                &self.unions,
+                &self.classes,
+                &self.globals,
+                &self.value_types,
+                &self.function_types,
+                &self.record_tags,
+                self.capture_errors,
+                self.generated.is_empty(),
+            ),
+        )
+        .expect("native body ABI");
+        for id in 0..self.records.len() {
+            hash.update(&[u8::from(self.direct_records.contains(&id))]);
+        }
+        for ty in &self.function_types {
+            hash.update(&[u8::from(self.receiver_types.contains(ty))]);
+        }
+        for function in &self.functions {
+            serde_json::to_writer(
+                &mut hash,
+                &(
+                    &function.name,
+                    function.is_async,
+                    &function.generator,
+                    function.rest,
+                    &function.params,
+                    &function.captures,
+                    &function.return_type,
+                    function.reads_receiver(),
+                    self.callable_function(&function.name),
+                ),
+            )
+            .expect("native function signature");
+            for p in &function.params {
+                hash.update(&[u8::from(classes::lazy_constructor_capture(
+                    function,
+                    &p.local_id,
+                    self,
+                ))]);
+            }
+        }
+        hash.finalize().to_hex().to_string()
     }
 
     pub(super) fn named_function(&self, name: &str) -> Option<&'a Function> {

@@ -50,7 +50,7 @@ impl Lowerer<'_> {
         }
         let value = match kind {
             modules::AssetKind::Text => {
-                let content = std::fs::read_to_string(path).map_err(|error| {
+                let content = crate::incremental::inputs::read_to_string(path).map_err(|error| {
                     self.refuse(
                         node,
                         &format!("text asset could not be read as UTF-8: {error}"),
@@ -63,7 +63,7 @@ impl Lowerer<'_> {
                 }
             }
             modules::AssetKind::File => {
-                let bytes = std::fs::read(path).map_err(|error| {
+                let bytes = crate::incremental::inputs::read(path).map_err(|error| {
                     self.refuse(node, &format!("file asset could not be read: {error}"))
                 })?;
                 let basename = std::path::Path::new(path)

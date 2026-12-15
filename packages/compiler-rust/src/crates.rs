@@ -115,9 +115,7 @@ pub(crate) fn compile(
     let sqlite = source.contains("runtime::sqlite_");
     drop(source);
     let compiler_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let target = std::env::var_os("JS_RUST_NATIVE_CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| compiler_root.join("target/native-programs"));
+    let target = crate::native_target();
     let target = std::path::absolute(target).map_err(|e| e.to_string())?;
     let id = hash(entry.as_os_str().as_encoded_bytes());
     let base = format!("js_app_{}", &id[..20]);

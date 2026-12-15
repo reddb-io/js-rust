@@ -512,7 +512,7 @@ impl Lowerer<'_> {
         for file in files {
             let json = if source_file_info(file).file_name.ends_with(".json") {
                 let path = source_file_info(file).file_name.to_string();
-                let bytes = std::fs::read(&path)
+                let bytes = crate::incremental::inputs::read(&path)
                     .map_err(|e| format!("JSRN0001: JSON module {path}: {e}"))?;
                 Some(json_modules::parse(&bytes).map_err(|e| {
                     refusal(

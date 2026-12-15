@@ -14,11 +14,10 @@ const BUFFER_INTERNAL_WRITES: [&str; 7] = [
 ];
 
 pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
-    let mut used = false;
+    let mut used = module.buffer_objects;
     module.visit_expressions(&mut |expr| {
         used |= matches!(expr, Expr::LibCall { r#fn, .. } if matches!(r#fn.as_str(), "buffer.fromDyn" | "buffer.byteLenDyn"));
         used |= matches!(expr, Expr::BytesIntrinsic { method, .. } if method == "writeString");
-        used |= matches!(expr, Expr::Intrinsic { name, .. } if matches!(name.as_str(), "global.bufferConstructor" | "global.bufferModule"));
         // `buf.utf8Write(...)` through an erased receiver (ssh2's protocol).
         used |= matches!(expr, Expr::DynInvoke { method, .. } if BUFFER_INTERNAL_WRITES.contains(&method.as_str()));
     });

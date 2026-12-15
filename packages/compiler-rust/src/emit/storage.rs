@@ -110,6 +110,15 @@ fn native_global_clear<T>(slots: &'static NativeBindingSlots<T>, index: usize) {
         }
     }
     output.push_str("fn clear_module_storage() {\n");
+    if module.cached_namespaces {
+        output.push_str("NATIVE_MODULE_NAMESPACES.with(|slots| slots.borrow_mut().clear());\n");
+    }
+    // These objects keep the Buffer exports and their property descriptors
+    // alive for identity checks. Release both roots before the heap audit.
+    if module.buffer_objects {
+        output.push_str("NATIVE_BUFFER_MODULE.with(|slot| slot.borrow_mut().take());\n");
+        output.push_str("NATIVE_BUFFER_CONSTRUCTOR.with(|slot| slot.borrow_mut().take());\n");
+    }
     if !layout.lazy.is_empty() {
         output.push_str("for i in 0..NATIVE_MODULE_COUNT { MODULE_CACHE.with(|slots| { slots[i].borrow_mut().take(); }); MODULE_EVAL.with(|slots| { slots[i].borrow_mut().take(); }); }\n");
     }

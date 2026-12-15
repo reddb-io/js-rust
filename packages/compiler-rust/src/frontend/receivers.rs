@@ -165,10 +165,10 @@ pub(super) fn package_type_module(path: &std::path::Path) -> bool {
             .ancestors()
             .find_map(|ancestor| {
                 let package = ancestor.join("package.json");
-                if !package.is_file() {
+                if !crate::incremental::inputs::is_file(&package) {
                     return None;
                 }
-                let value = std::fs::read(package).ok().and_then(|contents| {
+                let value = crate::incremental::inputs::read(package).ok().and_then(|contents| {
                     serde_json::from_slice::<serde_json::Value>(&contents).ok()
                 });
                 Some(

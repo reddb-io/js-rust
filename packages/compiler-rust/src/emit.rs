@@ -157,7 +157,7 @@ fn terminal_await_prefix_supported(stmts: &[Stmt]) -> bool {
 /// `process.argv[1]` names the entry module's canonical source path, the
 /// same file `import.meta.url` describes, as `node <entry>` would report.
 fn entry_script_statement(module: &Module) -> String {
-    let Ok(path) = std::fs::canonicalize(&module.source_file) else {
+    let Ok(path) = crate::incremental::inputs::canonicalize(&module.source_file) else {
         return String::new();
     };
     let Some(path) = path.to_str() else {
@@ -248,12 +248,13 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
 // Binary emission has already serialized the original IR and planned
 // ownership. Normalize the same allocation instead of cloning a large IR.
 pub(crate) fn rust_owned(normalized: Module) -> Result<RustEmission, String> {
-    rust_with_env_defaults(normalized, &std::collections::BTreeMap::new())
+    rust_with_env_defaults(normalized, &std::collections::BTreeMap::new(), None)
 }
 
 pub(crate) fn rust_with_env_defaults(
     mut normalized: Module,
     env_defaults: &std::collections::BTreeMap<String, String>,
+    mut bodies: Option<&mut crate::incremental::Bodies>,
 ) -> Result<RustEmission, String> {
     let tracing = std::env::var("JS_RUST_TRACE_PHASES").is_ok_and(|value| value == "1");
     let mut stamp = std::time::Instant::now();
@@ -496,11 +497,27 @@ pub(crate) fn rust_with_env_defaults(
         }
     }
     finish_section("entry initializers", output.len());
+    if let Some(bodies) = bodies.as_deref_mut() {
+        bodies.begin(module.body_abi(&output));
+    }
     let mut function_body_bytes = std::collections::BTreeMap::<String, usize>::new();
     let mut function_ranges = Vec::with_capacity(module.functions.len());
     let mut progress = std::time::Instant::now();
     for (function_index, function) in module.functions.iter().enumerate() {
         let function_start = output.len();
+        if bodies
+            .as_deref_mut()
+            .is_some_and(|cache| cache.append(function, &mut output, module.capture_errors))
+        {
+            *function_body_bytes.entry(function.loc.file.clone()).or_default() +=
+                output.len() - function_start;
+            function_ranges.push(RustFunctionRange {
+                source_file: function.loc.file.clone(),
+                start: function_start,
+                end: output.len(),
+            });
+            continue;
+        }
         if tracing && (function.generator.is_some() || progress.elapsed().as_secs() >= 10) {
             eprintln!(
                 "js-rust: emitting function {function_index}/{} at {function_start} bytes, {} in {}",
@@ -817,6 +834,9 @@ pub(crate) fn rust_with_env_defaults(
             .expect("removed adapter bytes fit the dynamic value section");
     }
     let body_bytes = function_body_bytes.values().sum::<usize>();
+    if let Some(bodies) = bodies {
+        bodies.finish(&output, &function_ranges);
+    }
     debug_assert_eq!(section_bytes.values().sum::<usize>(), output.len());
     Ok(RustEmission {
         abi_and_root_bytes: output.len().saturating_sub(body_bytes),

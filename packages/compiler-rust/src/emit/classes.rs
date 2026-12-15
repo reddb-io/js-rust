@@ -379,7 +379,7 @@ fn capture_site(loc: &crate::ir::Loc, function: &Function, module: &Emission<'_>
     if !module.capture_errors {
         return String::new();
     }
-    let Ok(source) = std::fs::read_to_string(&loc.file) else { return String::new() };
+    let Ok(source) = crate::incremental::inputs::read_to_string(&loc.file) else { return String::new() };
     let Ok(start) = usize::try_from(loc.start) else { return String::new() };
     let Some(rest) = source.get(start..) else { return String::new() };
     let offset = source.len() - rest.trim_start().len();

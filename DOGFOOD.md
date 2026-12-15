@@ -43,11 +43,34 @@ The binary round trip writes two fields as bytes `08 96 01 10 01` and reads back
 
 Pass the installed `@grpc/proto-loader` 0.8.1 entry as an optional fourth argument to the protobufjs harness for a separate CommonJS startup comparison. This dependency loads descriptors and calls `Function(source)` in `@protobufjs/codegen` 2.0.5. The compiler collected 44 candidate constructor bodies from the IR. All 33 distinct message constructor strings observed in the reference process matched those candidates. Only exact matches select precompiled functions. The compiler runs neither the project nor the generator to collect candidates.
 
+## Incremental translation on December 15, 2026
+
+The r233 Windows x64 dev run rebuilt all seven unchanged application entries with Rust 1.98.0, a single Cargo worker and a 4,096 MiB Windows job limit per build. The entries ran sequentially. With Cargo warm in both measurements, enabling the translation cache reduced elapsed time from 1,149.17 to 63.28 seconds. That saved 1,085.89 seconds (94.49%) in this run. The peak across the seven cached rebuilds was 493.8 MiB.
+
+| Application | Full translation (s) | Cached translation (s) | Peak with cache (MiB) | Fresh packages |
+| --- | ---: | ---: | ---: | ---: |
+| redskilled | 5.55 | 2.00 | 51.0 | 9 |
+| red-skills-release | 13.68 | 2.73 | 66.0 | 12 |
+| rsp | 20.94 | 4.51 | 85.5 | 14 |
+| brain | 28.18 | 4.52 | 104.4 | 15 |
+| red-dev | 89.77 | 9.49 | 217.6 | 40 |
+| raffel | 439.86 | 15.68 | 343.0 | 54 |
+| recker | 551.19 | 24.35 | 493.8 | 78 |
+| **Total** | **1,149.17** | **63.28** | **493.8 max** | **222** |
+
+Use Node 24.15.0 and run `node tests/dogfood/native-crates.mjs <compiler> <manifest.json> <output-dir> <bun-executable> --raffel-json --benchmark` with the original survey manifest and a shared `JS_RUST_NATIVE_CARGO_TARGET_DIR`. The harness runs each project three times using its own TypeScript configuration, `--no-engine` and `--crate-bytes 2300000`. It primes both caches, disables translation caching for a full check and emission, then enables it for the final rebuild. Each column includes the driver, limiter startup, Cargo, staging and publication. The timings exclude hashing by the harness and behavioral checks. See `native-crates.json` for per-build wall times, phase timings, memory and SHA-256 values, and `translation-benchmark.json` for totals.
+
+All seven executable, Rust and IR triples matched byte for byte across the three builds. Both timed builds reused all 222 generated packages. Each cached build skipped frontend and emission work. The first pass after a compiler change released cached module namespaces and Buffer objects during program teardown. It rebuilt 35 packages and reused 187. Recker reached 3,733.2 MiB in that pass. The earlier r229 run built all 78 Recker packages from scratch and reached 3,737.0 MiB. The seven unchanged entries took 1,705.51 seconds with translation caching off and 89.27 seconds with caching on in r229, and 1,136.31 and 91.20 seconds respectively in r231. These are individual measurements under varying workstation load. The timings do not predict the cost of editing a dependency.
+
+The separate `incremental::one_module_edit_preserves_independent_bodies` test changes one constant across 40 imported TypeScript modules. The r233 experiment rechecked the entry, reused 40 of 41 function bodies and rebuilt two of 44 packages in 1.62 seconds. The output changed from 1260 to 1334. The edited IR, Rust and executable matched a full translation by SHA-256. This synthetic case keeps function positions and signatures stable.
+
+The harness checked 46 CLI cases and 37 Raffel protocol replies. Only Raffel used the opt-in `--env-default LOG_FORMAT=json` in all three runs. Its default pretty transport and the extended CLI sweep remain separate compatibility work. The compiler contains no project-name selection for caching or static expression lowering.
+
 ## Raffel checkpoint on December 15, 2026
 
 The r227 Windows x64 dev build used the original Raffel 1.1.112 checkout at `be47411`, its installed dependencies, its own TypeScript project and Rust 1.98.0. It precompiled 44 constructor bodies and built 41 libraries, 12 bridges and the executable in 48m 54s, with zero generated packages reused. The Windows job peaked at 2,901.1 MiB out of 4,096 MiB. Build metadata recorded `engine=none`, `externalFfi=false` and `semanticDiagnosticsAccepted=false`.
 
-The r228 rerun with the same target directory reused all 54 generated packages and peaked at 2,023.8 MiB. The IR, Rust source and executable had identical SHA-256 hashes across both runs. The build took 1,101 seconds, including 629 seconds in the frontend, 410 seconds emitting Rust and 25 seconds in the Cargo phase. The cache currently covers the generated packages. Help, version and all 37 protocol replies passed again. Explicitly setting `LOG_FORMAT=pretty` in development overrode the default and reproduced the unresolved `pino-pretty` transport error.
+The r228 rerun with the same target directory reused all 54 generated packages and peaked at 2,023.8 MiB. The IR, Rust source and executable had identical SHA-256 hashes across both runs. The build took 1,101 seconds, including 629 seconds in the frontend, 410 seconds emitting Rust and 25 seconds in the Cargo phase. That version cached only the generated packages. Help, version and all 37 protocol replies passed again. Explicitly setting `LOG_FORMAT=pretty` in development overrode the default and reproduced the unresolved `pino-pretty` transport error.
 
 Reproduce with Node 24.15.0 as the reference. Set `JS_RUST_LIMIT_MEMORY=4G`, `CARGO_BUILD_JOBS=1` and `JS_RUST_TRACE_PHASES=1` for the build. Use the same Cargo target directory on subsequent runs.
 

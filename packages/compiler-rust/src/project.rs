@@ -18,6 +18,7 @@ use std::{
 };
 
 use crate::frontend::path_for_frontend;
+use crate::incremental::inputs;
 
 struct Host {
     fs: Rc<dyn Fs>,
@@ -160,29 +161,27 @@ fn project_native_library(config: &Path) -> Option<String> {
     for directory in config.parent()?.ancestors() {
         let modules = directory.join("node_modules");
         let direct = modules.join("@typescript").join(&package).join("lib");
-        if direct.join("lib.d.ts").is_file() {
+        if inputs::is_file(direct.join("lib.d.ts")) {
             return Some(path_for_frontend(&direct));
         }
         // Bun keeps optional platform packages in its content-addressed store
         // even when it does not expose a top-level symlink for them.
         let store = modules.join(".bun");
         let prefix = format!("@typescript+{package}@");
-        let Ok(entries) = std::fs::read_dir(store) else {
+        let Ok(entries) = inputs::directory_names(&store) else {
             continue;
         };
-        let mut entries = entries
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
-            .collect::<Vec<_>>();
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let candidate = entry
-                .path()
+        for entry in entries
+            .into_iter()
+            .filter(|name| name.to_string_lossy().starts_with(&prefix))
+        {
+            let candidate = store
+                .join(entry)
                 .join("node_modules")
                 .join("@typescript")
                 .join(&package)
                 .join("lib");
-            if candidate.join("lib.d.ts").is_file() {
+            if inputs::is_file(candidate.join("lib.d.ts")) {
                 return Some(path_for_frontend(&candidate));
             }
         }
@@ -198,10 +197,10 @@ fn implicit_type_packages(config: &Path) -> Vec<String> {
         parent
             .ancestors()
             .map(|dir| dir.join("node_modules/typescript/package.json"))
-            .find(|path| path.is_file())
+            .find(|path| inputs::is_file(path))
     });
     let major = manifest
-        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|path| inputs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|json| json.get("version")?.as_str()?.split_once('.')?.0.parse::<u32>().ok());
     if major.is_some_and(|version| version >= 6) {
@@ -287,7 +286,7 @@ pub fn load(input: &Path, work: &Path, project: Option<&Path>) -> Result<Loaded,
             .parent()
             .ok_or_else(|| "JSRN0001: project configuration has no directory".to_string())?,
     );
-    let fs = bundled::wrap_fs(osvfs_fs());
+    let fs = bundled::wrap_fs(inputs::wrap(osvfs_fs()));
     let host = Host {
         fs: fs.clone(),
         cwd: cwd.clone(),
@@ -341,7 +340,7 @@ pub fn load(input: &Path, work: &Path, project: Option<&Path>) -> Result<Loaded,
     let config = config.with_file_names(roots);
     let library_path = std::env::var("JS_RUST_TYPESCRIPT_LIB")
         .ok()
-        .filter(|path| Path::new(path).join("lib.d.ts").is_file())
+        .filter(|path| inputs::is_file(Path::new(path).join("lib.d.ts")))
         .or_else(|| project_native_library(&config_path))
         .unwrap_or_else(bundled::lib_path);
     if std::env::var_os("JS_RUST_TRACE_PROJECT").is_some() {
@@ -454,7 +453,7 @@ pub fn execution_view(mut options: ProgramOptions) -> &'static source_frontend::
                     &source_file_info(file).file_name,
                     specifier.text(),
                     &resolved.resolved_file_name,
-                ) && Path::new(&runtime).is_file()
+                ) && inputs::is_file(Path::new(&runtime))
                 {
                     roots.push(runtime);
                 }
@@ -474,7 +473,7 @@ pub fn execution_view(mut options: ProgramOptions) -> &'static source_frontend::
                         &source_file_info(file).file_name,
                         literal.text(),
                         "",
-                    ) && Path::new(&runtime).is_file()
+                    ) && inputs::is_file(Path::new(&runtime))
                     {
                         roots.push(runtime);
                     }
@@ -487,7 +486,7 @@ pub fn execution_view(mut options: ProgramOptions) -> &'static source_frontend::
                     if crate::builtins::module(&name).is_none()
                         && let Some(runtime) =
                             resolve_runtime_module(&source_file_info(file).file_name, &name, "")
-                        && Path::new(&runtime).is_file()
+                        && inputs::is_file(Path::new(&runtime))
                     {
                         roots.push(runtime);
                     }
@@ -499,7 +498,7 @@ pub fn execution_view(mut options: ProgramOptions) -> &'static source_frontend::
                 if crate::builtins::module(&name).is_none()
                     && let Some(runtime) =
                         resolve_runtime_module(&source_file_info(file).file_name, &name, "")
-                    && Path::new(&runtime).is_file()
+                    && inputs::is_file(Path::new(&runtime))
                 {
                     roots.push(runtime);
                 }
@@ -513,7 +512,7 @@ pub fn execution_view(mut options: ProgramOptions) -> &'static source_frontend::
                     &source_file_info(file).file_name,
                     specifier.text(),
                     &declaration,
-                ) && Path::new(&runtime).is_file()
+                ) && inputs::is_file(Path::new(&runtime))
                 {
                     roots.push(runtime);
                 }
@@ -652,7 +651,7 @@ fn package_parts(specifier: &str) -> Option<(String, String)> {
 }
 
 fn manifest_name(root: &Path) -> Option<String> {
-    let bytes = std::fs::read(root.join("package.json")).ok()?;
+    let bytes = inputs::read(root.join("package.json")).ok()?;
     serde_json::from_slice::<serde_json::Value>(&bytes)
         .ok()?
         .get("name")?
@@ -664,7 +663,7 @@ fn package_root(importer: &str, declaration: &str, package: &str) -> Option<Path
     // First prefer the package that owns the declaration, except for an
     // external `@types/*` contract whose runtime is a different package.
     for ancestor in Path::new(declaration).ancestors() {
-        if ancestor.join("package.json").is_file()
+        if inputs::is_file(ancestor.join("package.json"))
             && manifest_name(ancestor).as_deref() == Some(package)
         {
             return Some(ancestor.to_path_buf());
@@ -674,8 +673,8 @@ fn package_root(importer: &str, declaration: &str, package: &str) -> Option<Path
     // node_modules symlinks without depending on the layout of its store.
     for ancestor in Path::new(importer).parent()?.ancestors() {
         let candidate = ancestor.join("node_modules").join(package);
-        if candidate.join("package.json").is_file() {
-            return std::fs::canonicalize(&candidate).ok().or(Some(candidate));
+        if inputs::is_file(candidate.join("package.json")) {
+            return inputs::canonicalize(&candidate).ok().or(Some(candidate));
         }
     }
     None
@@ -709,7 +708,7 @@ fn export_target(value: &serde_json::Value, wildcard: Option<&str>) -> Option<St
 }
 
 fn manifest_runtime(root: &Path, subpath: &str) -> Option<PathBuf> {
-    let bytes = std::fs::read(root.join("package.json")).ok()?;
+    let bytes = inputs::read(root.join("package.json")).ok()?;
     let manifest = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
     let target = if let Some(exports) = manifest.get("exports") {
         let key = if subpath.is_empty() {
@@ -745,7 +744,7 @@ fn manifest_runtime(root: &Path, subpath: &str) -> Option<PathBuf> {
         Some(subpath.to_string())
     }?;
     let path = root.join(target.trim_start_matches("./"));
-    path.is_file().then_some(path)
+    inputs::is_file(&path).then_some(path)
 }
 
 pub(crate) fn resolve_runtime_module(
@@ -753,26 +752,26 @@ pub(crate) fn resolve_runtime_module(
     specifier: &str,
     declaration: &str,
 ) -> Option<String> {
-    if !declaration.is_empty() && !is_declaration(declaration) && Path::new(declaration).is_file() {
+    if !declaration.is_empty() && !is_declaration(declaration) && inputs::is_file(Path::new(declaration)) {
         let runtime =
-            std::fs::canonicalize(declaration).unwrap_or_else(|_| PathBuf::from(declaration));
+            inputs::canonicalize(declaration).unwrap_or_else(|_| PathBuf::from(declaration));
         return Some(path_for_frontend(&runtime));
     }
     if let Some(sibling) = runtime_sibling(declaration)
-        && Path::new(&sibling).is_file()
+        && inputs::is_file(Path::new(&sibling))
     {
         return Some(sibling);
     }
     if specifier.starts_with('.') {
         let runtime = Path::new(importer).parent()?.join(specifier);
-        if runtime.is_file() {
-            let runtime = std::fs::canonicalize(&runtime).unwrap_or(runtime);
+        if inputs::is_file(&runtime) {
+            let runtime = inputs::canonicalize(&runtime).unwrap_or(runtime);
             return Some(path_for_frontend(&runtime));
         }
     }
     let (package, subpath) = package_parts(specifier)?;
     let root = package_root(importer, declaration, &package)?;
     let runtime = manifest_runtime(&root, &subpath)?;
-    let runtime = std::fs::canonicalize(&runtime).unwrap_or(runtime);
+    let runtime = inputs::canonicalize(&runtime).unwrap_or(runtime);
     Some(path_for_frontend(&runtime))
 }

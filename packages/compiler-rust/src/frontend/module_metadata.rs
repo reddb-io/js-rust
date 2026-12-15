@@ -45,7 +45,7 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let source = source_file_info(get_source_file_of_node(node));
-        let path = std::fs::canonicalize(source.file_name.as_str())
+        let path = crate::incremental::inputs::canonicalize(source.file_name.as_str())
             .map_err(|_| self.refuse(node, "module metadata requires a local source file"))?;
         let value = match node.name().text() {
             "url" => url::Url::from_file_path(&path)

@@ -2,6 +2,39 @@
 use super::*;
 use helpers::Helper;
 
+pub(super) fn numeric_operator(kind: SyntaxKind) -> Option<&'static str> {
+    Some(match kind {
+        SyntaxKind::PlusToken => "+",
+        SyntaxKind::MinusToken => "-",
+        SyntaxKind::AsteriskToken => "*",
+        SyntaxKind::SlashToken => "/",
+        SyntaxKind::PercentToken => "%",
+        SyntaxKind::AsteriskAsteriskToken => "**",
+        SyntaxKind::AmpersandToken => "&",
+        SyntaxKind::BarToken => "|",
+        SyntaxKind::CaretToken => "^",
+        SyntaxKind::LessThanLessThanToken => "<<",
+        SyntaxKind::GreaterThanGreaterThanToken => ">>",
+        SyntaxKind::GreaterThanGreaterThanGreaterThanToken => ">>>",
+        _ => return None,
+    })
+}
+
+pub(super) fn literal(node: Node, loc: Loc) -> Expr {
+    let text = node.text().replace('_', "");
+    let value = source_frontend::jsnum::from_string(&text).value();
+    let spelling = (text.bytes().all(|b| b.is_ascii_digit())
+        && value.is_finite()
+        && format!("{value:.0}") != text)
+        .then(|| node.text().to_string());
+    Expr::NumLit {
+        value,
+        spelling,
+        r#type: Type::F64,
+        loc,
+    }
+}
+
 impl Lowerer<'_> {
     pub(super) fn numeric_binary(
         &mut self,
@@ -9,6 +42,19 @@ impl Lowerer<'_> {
         right: Expr,
         op: &str,
         node: Node,
+    ) -> Result<Expr, String> {
+        self.numeric_binary_at(left, right, op, node, [node.left(), node.right()])
+    }
+
+    // Synthesized operands (e.g. from static eval) share the original call
+    // site. Never pass a detached syntax node to the owning type checker.
+    pub(super) fn numeric_binary_at(
+        &mut self,
+        left: Expr,
+        right: Expr,
+        op: &str,
+        node: Node,
+        operands: [Node; 2],
     ) -> Result<Expr, String> {
         for ty in [left.ty(), right.ty()] {
             if !self.numeric_operand_domain(&ty) {
@@ -35,8 +81,8 @@ impl Lowerer<'_> {
         // Boxing only retains the original values. In particular it must not
         // perform Number() conversion before the other operand is evaluated.
         let args = vec![
-            self.coerce(left, Type::Dyn, node.left())?,
-            self.coerce(right, Type::Dyn, node.right())?,
+            self.coerce(left, Type::Dyn, operands[0])?,
+            self.coerce(right, Type::Dyn, operands[1])?,
         ];
         let mut helper = Helper::new(
             &format!("numeric_{operation}"),
@@ -59,10 +105,11 @@ impl Lowerer<'_> {
                 r#type: Type::Bool,
                 loc: helper.loc(),
             };
-            let string = self.string_addition(
+            let string = self.string_addition_at(
                 helper.read(&helper.param(0)),
                 helper.read(&helper.param(1)),
                 node,
+                operands,
             )?;
             helper.function.body.push(Stmt::If {
                 cond: condition,
@@ -228,21 +275,7 @@ impl Lowerer<'_> {
         if node.kind() != SyntaxKind::BinaryExpression {
             return None;
         }
-        let op = match node.operator_token().kind() {
-            SyntaxKind::PlusToken => "+",
-            SyntaxKind::MinusToken => "-",
-            SyntaxKind::AsteriskToken => "*",
-            SyntaxKind::SlashToken => "/",
-            SyntaxKind::PercentToken => "%",
-            SyntaxKind::AsteriskAsteriskToken => "**",
-            SyntaxKind::AmpersandToken => "&",
-            SyntaxKind::BarToken => "|",
-            SyntaxKind::CaretToken => "^",
-            SyntaxKind::LessThanLessThanToken => "<<",
-            SyntaxKind::GreaterThanGreaterThanToken => ">>",
-            SyntaxKind::GreaterThanGreaterThanGreaterThanToken => ">>>",
-            _ => return None,
-        };
+        let op = numeric_operator(node.operator_token().kind())?;
         let left = self.numeric_source_type(node.left())?;
         let right = self.numeric_source_type(node.right())?;
         if !self.numeric_operand_domain(&left) || !self.numeric_operand_domain(&right) {

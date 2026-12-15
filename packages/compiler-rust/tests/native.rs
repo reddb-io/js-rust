@@ -1,4 +1,7 @@
 //! Node is exclusively the differential oracle, never a compiler dependency.
+#[path = "native/incremental.rs"]
+mod incremental;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -3353,6 +3356,8 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-js-eager-export/main.cjs",
         "rust-native-promise-all-settled/promise-handler.ts",
         "rust-native-promise-all-settled/optional-slot.ts",
+        "rust-native-static-eval/main.cjs",
+        "rust-native-static-eval/typed.ts",
         "rust-native-js-function-own-to-string/main.cjs",
         "rust-native-promise-all-settled/main.ts",
         "rust-native-js-reduce-spread-accumulator/main.cjs",
@@ -7103,13 +7108,44 @@ fn receiver_boundaries_preserve_previous_native_artifacts() {
 }
 
 #[test]
+fn static_eval_rejects_unavailable_or_unsupported_code() {
+    let temp = tempfile::tempdir().unwrap();
+    let entry = temp.path().join("main.cjs");
+    let out = temp.path().join("program.rs");
+    for (source, reason) in [
+        ("function run(code) { return eval(code); } console.log(run('2'));", "known at build time"),
+        ("console.log(eval('1 +'));", "not valid JavaScript"),
+        ("console.log(eval('1; 2'));", "one supported expression"),
+        ("console.log(eval('let x = 2'));", "declarations"),
+        ("console.log(eval('missing + 1'));", "unresolved lexical name"),
+        ("console.log(eval('Math.random()'));", "unsupported expression"),
+    ] {
+        fs::write(&entry, source).unwrap();
+        fs::write(&out, "previous").unwrap();
+        let output = Command::new(compiler())
+            .arg("build")
+            .arg(&entry)
+            .args(["--no-engine", "--emit", "rust", "--out"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains("JSRN1001") && stderr.contains(reason),
+            "{source}: {stderr}"
+        );
+        assert_eq!(fs::read_to_string(&out).unwrap(), "previous");
+    }
+}
+
+#[test]
 fn logical_boundaries_preserve_previous_native_artifacts() {
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("main.ts");
     let target = binary(temp.path(), "logical-boundary");
     for source in [
-        "const value: any = 1; value && eval('1');",
-        "const values = new Set([1]); values || 0;",
+        "const value: any = 1; value && eval('unboundName');",
+        "const values = new Set([1]); values || eval('unboundName');",
     ] {
         fs::write(&input, source).unwrap();
         for path in [
