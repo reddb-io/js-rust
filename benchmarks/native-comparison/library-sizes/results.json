@@ -1,0 +1,400 @@
+{
+  "date": "2026-12-15",
+  "platform": "win32-x64",
+  "compiler": "8af788bd420f09ccde4328a26a7b4fd87422180c",
+  "rustc": "1.98.0",
+  "nodeReference": "24.15.0",
+  "nodeSea": "26.14.0",
+  "bun": "1.4.5",
+  "esbuild": "0.27.4",
+  "raffelRevision": "be474112e601aa676395f72f57075a87d2c7df13",
+  "reckerRevision": "8501b56016d97dc1394e59d253519616a8d49534",
+  "limitMiB": 4096,
+  "release": {
+    "optLevel": "z",
+    "codegenUnits": 64,
+    "crateBytes": 2300000
+  },
+  "failedTrials": [
+    {
+      "name": "raffel",
+      "part": 0,
+      "error": "LLVM out of memory with default LTO and again with LTO disabled"
+    },
+    {
+      "name": "raffel",
+      "part": 9,
+      "error": "LLVM out of memory",
+      "buildPeakMiB": 4097.9
+    },
+    {
+      "name": "recker",
+      "part": 10,
+      "error": "LLVM out of memory",
+      "buildPeakMiB": 4101.6
+    }
+  ],
+  "cases": [
+    {
+      "name": "raffel",
+      "version": "1.1.112",
+      "inputs": 1091,
+      "userBytes": 3130822,
+      "sourceBytes": 16430371,
+      "bundleBytes": 15339320,
+      "args": [
+        [
+          "--help"
+        ],
+        [
+          "--version"
+        ]
+      ],
+      "reference": [
+        {
+          "stdoutSha256": "fa6dfbacb81560c1c28a46ff50b33f5fe851362be64011932674adc5015fb864",
+          "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "status": 0
+        },
+        {
+          "stdoutSha256": "41e18654b6cef4c954aefc71a0e0a89cebd829f4214e36de9c7bc57f4e50c64f",
+          "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "status": 0
+        }
+      ],
+      "node": {
+        "bytes": 115273032,
+        "checksPassed": 2
+      },
+      "bun": {
+        "bytes": 130314752,
+        "checksPassed": 2
+      },
+      "rustDev": {
+        "bytes": 404839424,
+        "checksPassed": 2
+      },
+      "rust": {
+        "bytes": 221716992,
+        "checksPassed": 2,
+        "buildPeakMiB": 1837.8,
+        "lto": "off",
+        "overrides": {
+          "parts": [
+            0,
+            9
+          ],
+          "optLevel": 0,
+          "codegenUnits": 16
+        },
+        "built": 13,
+        "fresh": 41,
+        "peRawSectionBytes": {
+          ".text": 146957312,
+          ".rdata": 60652544,
+          ".data": 440832,
+          ".pdata": 13160960,
+          ".tls": 64000,
+          ".reloc": 440320,
+          "other": 1024
+        }
+      }
+    },
+    {
+      "name": "recker",
+      "version": "1.0.103",
+      "inputs": 903,
+      "userBytes": 5123600,
+      "sourceBytes": 9941835,
+      "bundleBytes": 7204494,
+      "args": [
+        [
+          "--help"
+        ],
+        [
+          "version",
+          "short"
+        ]
+      ],
+      "reference": [
+        {
+          "stdoutSha256": "75bda5a96f756dfafd50ee3933e56cfa3f8196d497b9e7d207729236e6363afb",
+          "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "status": 0
+        },
+        {
+          "stdoutSha256": "722aeade6dff739e5af08dc4195e387833696775f354b3ede5de61440bd8e2bd",
+          "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "status": 0
+        }
+      ],
+      "node": {
+        "bytes": 107137864,
+        "checksPassed": 2
+      },
+      "bun": {
+        "bytes": 129371648,
+        "checksPassed": 2
+      },
+      "rustDev": {
+        "bytes": 569421824,
+        "checksPassed": 2
+      },
+      "rust": {
+        "bytes": 349913088,
+        "checksPassed": 2,
+        "buildPeakMiB": 2271.9,
+        "lto": "off",
+        "overrides": {
+          "parts": [
+            0,
+            10
+          ],
+          "optLevel": 0,
+          "codegenUnits": 16
+        },
+        "built": 17,
+        "fresh": 61,
+        "peRawSectionBytes": {
+          ".text": 237540352,
+          ".rdata": 91226112,
+          ".data": 555520,
+          ".pdata": 19820032,
+          ".tls": 72704,
+          ".reloc": 697344,
+          "other": 1024
+        }
+      }
+    },
+    {
+      "name": "axios",
+      "version": "1.13.6",
+      "inputs": 63,
+      "userBytes": 250,
+      "sourceBytes": 444329,
+      "bundleBytes": 444946,
+      "args": [
+        []
+      ],
+      "reference": [
+        {
+          "stdoutSha256": "a435a759d880b34d91cdd8f8510ca3ce4cb82c3b9df6bd61eb5df613eded3c96",
+          "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "status": 0
+        }
+      ],
+      "node": {
+        "bytes": 100378440,
+        "checksPassed": 1
+      },
+      "bun": {
+        "bytes": 115832320,
+        "checksPassed": 1
+      },
+      "rust": {
+        "bytes": null,
+        "checksPassed": 0,
+        "buildPeakMiB": 120.8,
+        "lto": "default",
+        "error": "JSRN1001: node_modules/follow-redirects/index.js:16206..16281: CommonJS wrapper binding declarations are not ported; native subset only, no fallback"
+      }
+    },
+    {
+      "name": "express",
+      "version": "5.1.0",
+      "inputs": 148,
+      "userBytes": 247,
+      "sourceBytes": 1020301,
+      "bundleBytes": 1205283,
+      "args": [
+        []
+      ],
+      "reference": [
+        {
+          "stdoutSha256": "4a20460abf16659d2a9bb658e81f02e45dff1b0806d1899aaab87a929f93bacc",
+          "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "status": 0
+        }
+      ],
+      "node": {
+        "bytes": 101138760,
+        "checksPassed": 1
+      },
+      "bun": {
+        "bytes": 116613120,
+        "checksPassed": 1
+      },
+      "rust": {
+        "bytes": null,
+        "checksPassed": 0,
+        "buildPeakMiB": 72.6,
+        "lto": "default",
+        "error": "JSRN1001: node_modules/express/lib/view.js:1559..1572: CommonJS require needs one literal request; native subset only, no fallback"
+      }
+    },
+    {
+      "name": "protobufjs",
+      "version": "7.6.5",
+      "inputs": 48,
+      "userBytes": 496,
+      "sourceBytes": 355983,
+      "bundleBytes": 230112,
+      "args": [
+        []
+      ],
+      "reference": [
+        {
+          "stdoutSha256": "9d4f53b04da5896ed5d1402268d3fc657bbdd5d8f70ad87898e214000519d5cf",
+          "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "status": 0
+        }
+      ],
+      "node": {
+        "bytes": 100163400,
+        "checksPassed": 1
+      },
+      "bun": {
+        "bytes": 115595776,
+        "checksPassed": 1
+      },
+      "rust": {
+        "bytes": 17036800,
+        "checksPassed": 1,
+        "buildPeakMiB": 780.4,
+        "lto": "default",
+        "peRawSectionBytes": {
+          ".text": 8495104,
+          ".rdata": 7676928,
+          ".data": 9216,
+          ".pdata": 735744,
+          ".tls": 9728,
+          ".reloc": 109056,
+          "other": 1024
+        }
+      }
+    },
+    {
+      "name": "lodash-array",
+      "version": "4.17.23",
+      "inputs": 26,
+      "userBytes": 125,
+      "sourceBytes": 17997,
+      "bundleBytes": 12470,
+      "args": [
+        []
+      ],
+      "reference": [
+        {
+          "stdoutSha256": "4c72b4415600ad49f44a5fbd51f3045e8cf84e22d063d9d845b1104961f54f0f",
+          "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "status": 0
+        }
+      ],
+      "node": {
+        "bytes": 99945800,
+        "checksPassed": 1
+      },
+      "bun": {
+        "bytes": 115381760,
+        "checksPassed": 1
+      },
+      "rust": {
+        "bytes": 10200064,
+        "checksPassed": 1,
+        "buildPeakMiB": 1076.4,
+        "lto": "default",
+        "peRawSectionBytes": {
+          ".text": 3794944,
+          ".rdata": 5971968,
+          ".data": 3072,
+          ".pdata": 323072,
+          ".tls": 6144,
+          ".reloc": 99840,
+          "other": 1024
+        }
+      }
+    },
+    {
+      "name": "cookie",
+      "version": "0.7.2",
+      "inputs": 2,
+      "userBytes": 154,
+      "sourceBytes": 8320,
+      "bundleBytes": 5869,
+      "args": [
+        []
+      ],
+      "reference": [
+        {
+          "stdoutSha256": "68288dfb1c54aadec4668ef66c08fe5acbcbbde7039bcc63a5bbcac7b394c01e",
+          "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "status": 0
+        }
+      ],
+      "node": {
+        "bytes": 99939144,
+        "checksPassed": 1
+      },
+      "bun": {
+        "bytes": 115375104,
+        "checksPassed": 1
+      },
+      "rust": {
+        "bytes": 10042880,
+        "checksPassed": 1,
+        "buildPeakMiB": 588.7,
+        "lto": "default",
+        "peRawSectionBytes": {
+          ".text": 3695104,
+          ".rdata": 5928960,
+          ".data": 2048,
+          ".pdata": 311808,
+          ".tls": 4608,
+          ".reloc": 99328,
+          "other": 1024
+        }
+      }
+    },
+    {
+      "name": "ms",
+      "version": "2.1.3",
+      "inputs": 2,
+      "userBytes": 77,
+      "sourceBytes": 3101,
+      "bundleBytes": 3221,
+      "args": [
+        []
+      ],
+      "reference": [
+        {
+          "stdoutSha256": "2ba711a79fa3842631ed62f00f72ab65f06c10f445cb8d0b893fd39765411062",
+          "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "status": 0
+        }
+      ],
+      "node": {
+        "bytes": 99936584,
+        "checksPassed": 1
+      },
+      "bun": {
+        "bytes": 115372544,
+        "checksPassed": 1
+      },
+      "rust": {
+        "bytes": 9726976,
+        "checksPassed": 1,
+        "buildPeakMiB": 592.6,
+        "lto": "default",
+        "peRawSectionBytes": {
+          ".text": 3480576,
+          ".rdata": 5846528,
+          ".data": 2048,
+          ".pdata": 293888,
+          ".tls": 4608,
+          ".reloc": 98304,
+          "other": 1024
+        }
+      }
+    }
+  ]
+}

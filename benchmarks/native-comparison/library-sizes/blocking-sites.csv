@@ -1,0 +1,1303 @@
+case,phase,source,start,end,code,diagnostic,affected_units
+axios,planning,node_modules/follow-redirects/index.js,16206,16281,JSRN1001,CommonJS wrapper binding declarations are not ported,0
+axios,isolated,node_modules/asynckit/lib/async.js,3,33,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/asynckit/lib/iterate.js,3,33,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/asynckit/lib/terminator.js,3,33,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/asynckit/parallel.js,3,44,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/asynckit/parallel.js,980,991,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/asynckit/serial.js,3,49,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/asynckit/serialOrdered.js,1167,1178,JSRN1001,unlowered binding,2
+axios,isolated,node_modules/asynckit/serialOrdered.js,3,44,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,115783,115819,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,118626,118640,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,120392,121077,JSRN1001,ReadableStream currently supports one start-only underlying source,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,138354,138376,JSRN1001,compound class field is not represented,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,144903,145313,JSRN1001,"property assignment requires a closed record, got Promise { inner: Dyn }",1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,149771,149788,JSRN1001,mutable class constructor properties require dynamic construction identity,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,149864,149872,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,149973,149981,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,150020,150072,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,150201,150210,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,151061,151081,JSRN1001,FormData construction from a form element is not ported,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,1925,1953,JSRN1001,"object bindings require native data records or represented dynamic/primitive sources; receiver is Func { rest: true, params: [Array { elem: Dyn }], ret: Dyn }",1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,1988,1995,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,28915,28932,JSRN1001,"property receiver has no closed record representation: String; checker view: Some(String); receiver: path; alias source: None; storage: Some(""symbol=145612, binding=Some(Dyn), planned=None, owned=None, declaration=Some(Parameter), initializer=None/None, initializer_view=None"")",1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,3614,3626,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,41765,42189,JSRN1001,non-void function fallthrough is not ported,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,42084,42099,JSRN1001,native representation coercion is not ported: Regex -> String,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,45027,45046,JSRN1001,FormData construction from a form element is not ported,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,48413,48717,JSRN1001,"missing argument 1 has no native undefined representation for String; call node CallExpression, target PropertyAccessExpression/"""".""toObjectSet"", checker type TypeId(9568), checker call arities [2]; receiver=Identifier/""utils$1"", symbol=147033, binding=Some(Record { shape_id: 96 }), projection=None; argument ABI requested at packages/compiler-rust/src\frontend\callbacks.rs:2695:25",1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,55600,55690,JSRN1001,non-void function fallthrough is not ported,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,56258,56274,JSRN1001,"computed assignment expressions require an erased or ordinary record receiver (got Classval { class_name: ""native_class_13"" })",1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,56371,56381,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,62342,62379,JSRN1001,effectful class heritage has no exact native identity,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,62342,62379,JSRN1001,"effectful class heritage has no exact native identity; native subset only, no fallback; while initializing record r154 field ""headers"" as Dyn",1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,66064,66071,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,69308,69345,JSRN1001,effectful class heritage has no exact native identity,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,82687,82717,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,82718,83086,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,83099,83103,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,86205,86215,JSRN1001,native representation coercion is not ported: Undefined -> String; identifier: undefined,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,86240,86247,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,86294,86302,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,88153,88161,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,88994,89048,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,89263,89275,JSRN1001,"unlowered binding; native subset only, no fallback; while erasing dynamic property ""boundary""",1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,89538,89564,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,89970,90034,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,90035,90084,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,90704,90810,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,91171,91197,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,9192,9293,JSRN1001,callback can fall through,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,91987,92017,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,9212,9221,JSRN1001,"property receiver has no closed record representation: String; checker view: Some(String); receiver: str; alias source: None; storage: Some(""symbol=146599, binding=Some(String), planned=None, owned=None, declaration=Some(Parameter), initializer=None/None, initializer_view=None"")",1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,92415,92422,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,92683,92700,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,93584,93591,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,93641,93657,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,93704,93720,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,93833,93849,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,93887,93905,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,94114,94121,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,94132,94146,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,94424,94439,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,94549,94569,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,94656,94676,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,94758,94773,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,94859,94875,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,94928,95049,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,95123,95139,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,95255,95262,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/call-bind-apply-helpers/actualApply.js,136,178,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/call-bind-apply-helpers/actualApply.js,18,50,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/call-bind-apply-helpers/actualApply.js,236,250,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/call-bind-apply-helpers/actualApply.js,56,92,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/call-bind-apply-helpers/actualApply.js,97,131,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/call-bind-apply-helpers/index.js,100,134,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/call-bind-apply-helpers/index.js,139,179,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/call-bind-apply-helpers/index.js,18,50,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/call-bind-apply-helpers/index.js,425,436,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/call-bind-apply-helpers/index.js,474,506,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/call-bind-apply-helpers/index.js,55,94,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/call-bind-apply-helpers/reflectApply.js,78,86,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/combined-stream/lib/combined_stream.js,1107,1121,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/combined-stream/lib/combined_stream.js,1551,1560,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/combined-stream/lib/combined_stream.js,31,65,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/combined-stream/lib/combined_stream.js,479,486,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/combined-stream/lib/combined_stream.js,70,112,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/debug/src/node.js,2099,2104,JSRN1001,"native representation coercion is not ported: Bool -> union u6 [String, Undefined]",1
+axios,isolated,node_modules/debug/src/node.js,2167,2173,JSRN1001,"native representation coercion is not ported: Bool -> union u6 [String, Undefined]",1
+axios,isolated,node_modules/debug/src/node.js,2212,2217,JSRN1001,"native representation coercion is not ported: Null -> union u6 [String, Undefined]",1
+axios,isolated,node_modules/debug/src/node.js,2236,2248,JSRN1001,"native representation coercion is not ported: F64 -> union u6 [String, Undefined]",1
+axios,isolated,node_modules/debug/src/node.js,2466,2498,JSRN1001,native library call 'tty.isatty' is not ported,1
+axios,isolated,node_modules/debug/src/node.js,4440,4474,JSRN1001,"native library overload is not ported: util.inspect received [""Dyn"", ""Dyn""], expected [""Dyn""]",1
+axios,isolated,node_modules/debug/src/node.js,4689,4723,JSRN1001,"native library overload is not ported: util.inspect received [""Dyn"", ""Dyn""], expected [""Dyn""]",1
+axios,isolated,node_modules/delayed-stream/lib/delayed_stream.js,1609,1616,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/delayed-stream/lib/delayed_stream.js,3,37,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/delayed-stream/lib/delayed_stream.js,354,361,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/dunder-proto/get.js,122,195,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/dunder-proto/get.js,18,64,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/dunder-proto/get.js,453,573,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/dunder-proto/get.js,579,596,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/dunder-proto/get.js,601,642,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/dunder-proto/get.js,69,92,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/dunder-proto/get.js,692,697,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/dunder-proto/get.js,98,115,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/es-define-property/index.js,100,115,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/es-define-property/index.js,270,286,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/es-define-property/index.js,45,94,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/es-set-tostringtag/index.js,134,186,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/es-set-tostringtag/index.js,18,58,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/es-set-tostringtag/index.js,191,218,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/es-set-tostringtag/index.js,223,262,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/es-set-tostringtag/index.js,268,325,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/es-set-tostringtag/index.js,64,128,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/es-set-tostringtag/index.js,778,789,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/es-set-tostringtag/index.js,882,893,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/debug.js,279,310,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/follow-redirects/debug.js,3,9,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/debug.js,50,55,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,10243,10252,JSRN1001,for-of requires a lexical let/const binding; var and assignment heads are not ported,1
+axios,isolated,node_modules/follow-redirects/index.js,10524,10554,JSRN1001,native library call 'url.format' is not ported,1
+axios,isolated,node_modules/follow-redirects/index.js,106,144,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,1065,1215,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,1278,1349,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,13247,13269,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,1354,1390,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,1391,1398,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,14933,15003,JSRN1001,native library call 'url.format' is not ported,1
+axios,isolated,node_modules/follow-redirects/index.js,15094,15138,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/follow-redirects/index.js,1574,1661,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,1666,1766,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,17511,17543,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/follow-redirects/index.js,1771,1906,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,181,208,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,18258,18270,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,18588,18601,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,18796,18812,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,18943,18959,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,19098,19105,JSRN1001,for-of requires a lexical let/const binding; var and assignment heads are not ported,1
+axios,isolated,node_modules/follow-redirects/index.js,1911,2045,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,2050,2142,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,20625,20634,JSRN1001,for-of requires a lexical let/const binding; var and assignment heads are not ported,1
+axios,isolated,node_modules/follow-redirects/index.js,2172,2217,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,2322,2372,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/follow-redirects/index.js,29,43,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,2932,2949,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,3109,3132,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,3317,3325,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,3594,3622,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/follow-redirects/index.js,3859,3878,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,4755,4782,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,744,765,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/follow-redirects/index.js,813,828,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/follow-redirects/index.js,935,1014,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/lib/form_data.js,10047,10074,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,13255,13507,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,13750,13767,JSRN1001,native library call 'url.parse' is not ported,1
+axios,isolated,node_modules/form-data/lib/form_data.js,13853,13996,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,14043,14070,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,15445,15492,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,1695,1713,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/form-data/lib/form_data.js,18,62,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/lib/form_data.js,181,213,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/lib/form_data.js,1957,1972,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/form-data/lib/form_data.js,2370,2385,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/form-data/lib/form_data.js,242,276,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/lib/form_data.js,313,342,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/lib/form_data.js,347,378,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/lib/form_data.js,383,430,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/lib/form_data.js,3975,4004,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,4246,4265,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,435,462,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/lib/form_data.js,467,503,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/lib/form_data.js,6683,6721,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,6824,6845,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,8085,8158,JSRN1001,"native library overload is not ported: path/win32.basename received [""Dyn"", ""String""], expected [""String"", ""String""]",1
+axios,isolated,node_modules/form-data/lib/form_data.js,8199,8228,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,8672,8696,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,8811,8835,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,8919,8948,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/lib/form_data.js,9134,9184,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/form-data/node_modules/mime-types/index.js,1025,1028,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/form-data/node_modules/mime-types/index.js,1156,1173,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/form-data/node_modules/mime-types/index.js,183,207,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/node_modules/mime-types/index.js,211,245,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/node_modules/mime-types/index.js,2900,2902,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/form-data/node_modules/mime-types/index.js,292,340,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/node_modules/mime-types/index.js,344,374,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/form-data/node_modules/mime-types/index.js,972,992,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/function-bind/implementation.js,1079,1099,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/function-bind/implementation.js,122,156,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/function-bind/implementation.js,1245,1287,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/function-bind/implementation.js,1474,1512,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/function-bind/implementation.js,1554,1590,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/function-bind/implementation.js,161,176,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/function-bind/implementation.js,1751,1773,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/function-bind/implementation.js,181,212,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/function-bind/implementation.js,218,450,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/function-bind/implementation.js,456,644,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/function-bind/implementation.js,51,117,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/function-bind/implementation.js,650,865,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/function-bind/implementation.js,969,975,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/function-bind/index.js,109,124,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/function-bind/index.js,18,63,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,10013,10070,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,10075,10129,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,10134,10187,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,1017,1075,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,10192,10240,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,10338,10452,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,10457,10483,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,10540,11107,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,1080,1528,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,11134,11830,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,112,151,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,11959,11970,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/get-intrinsic/index.js,12097,12108,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/get-intrinsic/index.js,12164,12190,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/get-intrinsic/index.js,12330,12349,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/get-intrinsic/index.js,12427,12489,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/get-intrinsic/index.js,12671,12717,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/get-intrinsic/index.js,12818,12840,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/get-intrinsic/index.js,12854,12874,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/get-intrinsic/index.js,13040,13053,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/get-intrinsic/index.js,13287,13324,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/get-intrinsic/index.js,1534,1572,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,156,197,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,1578,1610,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,1615,1671,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,1676,1734,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,1740,1798,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,18,28,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,1803,1859,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,1865,1880,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,1886,1981,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,1987,6147,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,202,245,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,250,293,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,298,337,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,34,71,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,342,379,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,385,422,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,427,468,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,473,510,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,515,552,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,557,594,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,599,640,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,6154,6162,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/get-intrinsic/index.js,6429,7109,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,645,684,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,690,711,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,7115,9882,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,763,928,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,77,107,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,934,958,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,963,1011,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,9888,9920,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,9925,9952,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-intrinsic/index.js,9957,10008,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-proto/Object.getPrototypeOf.js,123,131,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/get-proto/Object.getPrototypeOf.js,18,55,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-proto/Reflect.getPrototypeOf.js,89,97,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/get-proto/index.js,137,182,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-proto/index.js,18,72,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/get-proto/index.js,228,244,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/get-proto/index.js,77,131,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/gopd/index.js,198,204,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/gopd/index.js,45,71,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/gopd/index.js,78,83,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/has-symbols/index.js,18,71,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/has-symbols/index.js,199,210,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/has-symbols/index.js,309,327,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/has-symbols/index.js,426,442,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/has-symbols/index.js,76,111,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/has-tostringtag/shams.js,147,160,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/has-tostringtag/shams.js,18,60,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/hasown/index.js,101,133,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/hasown/index.js,179,184,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/hasown/index.js,18,49,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/hasown/index.js,54,96,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/math-intrinsics/sign.js,127,141,JSRN1001,call target has no native representation,1
+axios,isolated,node_modules/math-intrinsics/sign.js,18,46,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/ms/index.js,101,116,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/ms/index.js,1390,1392,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,1459,1461,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,1526,1528,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,1626,1628,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,1732,1734,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,1838,1840,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,2163,2165,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,2224,2226,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,2285,2287,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,2346,2348,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,24,33,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/ms/index.js,2576,2578,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,2640,2642,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,2705,2707,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,2772,2774,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/ms/index.js,38,49,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/ms/index.js,54,65,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/ms/index.js,70,81,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/ms/index.js,86,96,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/proxy-from-env/index.js,1123,1137,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/proxy-from-env/index.js,155,305,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/proxy-from-env/index.js,1577,3007,JSRN1001,non-void function fallthrough is not ported,1
+axios,isolated,node_modules/proxy-from-env/index.js,18,50,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/proxy-from-env/index.js,2165,3003,JSRN1001,callback can fall through,1
+axios,isolated,node_modules/proxy-from-env/index.js,2948,2962,JSRN1001,unlowered binding,1
+axios,isolated,node_modules/proxy-from-env/index.js,56,149,JSRN1001,var was not instantiated in its native scope,1
+axios,isolated,node_modules/proxy-from-env/index.js,605,619,JSRN1001,native library call 'url.parse' is not ported,1
+express,planning,node_modules/express/lib/view.js,1559,1572,JSRN1001,CommonJS require needs one literal request,0
+express,isolated,node_modules/accepts/index.js,180,215,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/accepts/index.js,219,248,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/accepts/index.js,5060,5078,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/accepts/index.js,557,568,JSRN1001,unlowered binding,1
+express,isolated,node_modules/body-parser/lib/types/json.js,4065,4070,JSRN1001,Object.getOwnPropertyNames requires represented own-key storage,1
+express,isolated,node_modules/body-parser/lib/types/json.js,4094,4099,JSRN1001,unlowered binding,1
+express,isolated,node_modules/bytes/index.js,2082,2085,JSRN1001,unlowered binding,1
+express,isolated,node_modules/bytes/index.js,2418,2422,JSRN1001,unlowered binding,1
+express,isolated,node_modules/bytes/index.js,2531,2551,JSRN1001,unlowered binding,1
+express,isolated,node_modules/bytes/index.js,2681,2702,JSRN1001,unlowered binding,1
+express,isolated,node_modules/bytes/index.js,293,341,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/bytes/index.js,3198,3210,JSRN1001,unlowered binding,1
+express,isolated,node_modules/bytes/index.js,347,394,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/bytes/index.js,3586,3589,JSRN1001,unlowered binding,1
+express,isolated,node_modules/bytes/index.js,400,514,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/bytes/index.js,520,582,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/call-bind-apply-helpers/actualApply.js,136,178,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/call-bind-apply-helpers/actualApply.js,18,50,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/call-bind-apply-helpers/actualApply.js,236,250,JSRN1001,unlowered binding,1
+express,isolated,node_modules/call-bind-apply-helpers/actualApply.js,56,92,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/call-bind-apply-helpers/actualApply.js,97,131,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/call-bind-apply-helpers/index.js,100,134,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/call-bind-apply-helpers/index.js,139,179,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/call-bind-apply-helpers/index.js,18,50,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/call-bind-apply-helpers/index.js,425,436,JSRN1001,unlowered binding,1
+express,isolated,node_modules/call-bind-apply-helpers/index.js,474,506,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/call-bind-apply-helpers/index.js,55,94,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/call-bind-apply-helpers/reflectApply.js,78,86,JSRN1001,unlowered binding,1
+express,isolated,node_modules/call-bound/index.js,18,58,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/call-bound/index.js,205,276,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/call-bound/index.js,487,521,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/call-bound/index.js,563,593,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/call-bound/index.js,64,115,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-disposition/index.js,10133,10145,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-disposition/index.js,10411,10438,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-disposition/index.js,1068,1094,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-disposition/index.js,2099,2278,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-disposition/index.js,2322,2362,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-disposition/index.js,2366,2413,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-disposition/index.js,3154,3307,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-disposition/index.js,3757,3834,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-disposition/index.js,5059,5077,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-disposition/index.js,523,593,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-disposition/index.js,5303,5315,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-disposition/index.js,6142,6154,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-disposition/index.js,701,746,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-disposition/index.js,7879,8115,JSRN1001,non-void function fallthrough is not ported,1
+express,isolated,node_modules/content-disposition/index.js,8090,8107,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-disposition/index.js,8376,8400,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-disposition/index.js,8670,8683,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-disposition/index.js,8791,8804,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-disposition/index.js,903,940,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-disposition/index.js,9959,10162,JSRN1001,non-void function fallthrough is not ported,1
+express,isolated,node_modules/content-type/index.js,1190,1233,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-type/index.js,1358,1384,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-type/index.js,1525,1600,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-type/index.js,1981,1992,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-type/index.js,2295,2307,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-type/index.js,3056,3067,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-type/index.js,3265,3283,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-type/index.js,3322,3335,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-type/index.js,4457,4851,JSRN1001,non-void function fallthrough is not ported,1
+express,isolated,node_modules/content-type/index.js,4643,4655,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-type/index.js,4714,4725,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-type/index.js,4822,4834,JSRN1001,unlowered binding,1
+express,isolated,node_modules/content-type/index.js,675,853,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-type/index.js,897,951,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/content-type/index.js,995,1042,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/cookie/index.js,1251,1343,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/cookie/index.js,2462,2568,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/cookie/index.js,278,317,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/cookie/index.js,2780,2832,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/cookie/index.js,321,372,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/cookie/index.js,5419,5435,JSRN1001,unlowered binding,1
+express,isolated,node_modules/cookie/index.js,5540,5557,JSRN1001,unlowered binding,1
+express,isolated,node_modules/cookie/index.js,5915,5932,JSRN1001,unlowered binding,1
+express,isolated,node_modules/cookie/index.js,6084,6099,JSRN1001,unlowered binding,1
+express,isolated,node_modules/cookie/index.js,7889,7900,JSRN1001,unlowered binding,1
+express,isolated,node_modules/cookie/index.js,826,878,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/debug/src/node.js,2099,2104,JSRN1001,"native representation coercion is not ported: Bool -> union u0 [String, Undefined]",1
+express,isolated,node_modules/debug/src/node.js,2167,2173,JSRN1001,"native representation coercion is not ported: Bool -> union u0 [String, Undefined]",1
+express,isolated,node_modules/debug/src/node.js,2212,2217,JSRN1001,"native representation coercion is not ported: Null -> union u0 [String, Undefined]",1
+express,isolated,node_modules/debug/src/node.js,2236,2248,JSRN1001,"native representation coercion is not ported: F64 -> union u0 [String, Undefined]",1
+express,isolated,node_modules/debug/src/node.js,2466,2498,JSRN1001,native library call 'tty.isatty' is not ported,1
+express,isolated,node_modules/debug/src/node.js,4440,4474,JSRN1001,"native library overload is not ported: util.inspect received [""Dyn"", ""Dyn""], expected [""Dyn""]",1
+express,isolated,node_modules/debug/src/node.js,4689,4723,JSRN1001,"native library overload is not ported: util.inspect received [""Dyn"", ""Dyn""], expected [""Dyn""]",1
+express,isolated,node_modules/depd/index.js,122,158,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/depd/index.js,257,282,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/depd/index.js,4855,4892,JSRN1001,native library call 'process.emit' is not ported,1
+express,isolated,node_modules/depd/index.js,5110,5117,JSRN1001,process stream completion callback needs a native function representation,1
+express,isolated,node_modules/depd/index.js,7360,7368,JSRN1001,unlowered binding,1
+express,isolated,node_modules/dunder-proto/get.js,122,195,JSRN1001,unlowered binding,1
+express,isolated,node_modules/dunder-proto/get.js,18,64,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/dunder-proto/get.js,453,573,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/dunder-proto/get.js,579,596,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/dunder-proto/get.js,601,642,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/dunder-proto/get.js,69,92,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/dunder-proto/get.js,692,697,JSRN1001,unlowered binding,1
+express,isolated,node_modules/dunder-proto/get.js,98,115,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/encodeurl/index.js,1515,1531,JSRN1001,unlowered binding,3
+express,isolated,node_modules/encodeurl/index.js,531,637,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/encodeurl/index.js,723,794,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/encodeurl/index.js,794,1637,JSRN1001,non-void function fallthrough is not ported,3
+express,isolated,node_modules/es-define-property/index.js,100,115,JSRN1001,unlowered binding,1
+express,isolated,node_modules/es-define-property/index.js,270,286,JSRN1001,unlowered binding,1
+express,isolated,node_modules/es-define-property/index.js,45,94,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/escape-html/index.js,220,248,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/escape-html/index.js,561,577,JSRN1001,unlowered binding,4
+express,isolated,node_modules/etag/index.js,1679,2226,JSRN1001,non-void function fallthrough is not ported,3
+express,isolated,node_modules/etag/index.js,1893,1899,JSRN1001,unlowered binding,3
+express,isolated,node_modules/etag/index.js,2005,2014,JSRN1001,unlowered binding,3
+express,isolated,node_modules/etag/index.js,241,269,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/etag/index.js,316,353,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/etag/index.js,631,690,JSRN1001,native hash update requires one string or byte argument,3
+express,isolated,node_modules/express/lib/application.js,10059,10166,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,1023,1186,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,10242,10609,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/application.js,10610,10833,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,11042,11399,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,12717,13272,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,1774,1841,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,229,268,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,273,321,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,326,351,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,3283,3521,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,389,426,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,4120,4356,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,431,476,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,481,540,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,545,592,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,5544,5762,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,5830,7076,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,597,636,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,641,664,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,668,695,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,7356,7627,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,743,773,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,778,809,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,7845,8146,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,850,886,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,8876,9167,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,9268,9502,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,9580,9808,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/application.js,965,1022,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/application.js,9880,9986,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,1107,1110,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,1196,1208,JSRN1001,unknown native record field,1
+express,isolated,node_modules/express/lib/express.js,1285,1291,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,1310,1314,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,1334,1338,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,1389,1396,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,1420,1427,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,1474,1485,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,1504,1515,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,1576,1587,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,1613,1624,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,217,253,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/express.js,257,308,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/express.js,313,350,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/express.js,355,388,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/express.js,393,420,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/express.js,425,452,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/express.js,457,485,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/express.js,729,744,JSRN1001,unknown native record field,1
+express,isolated,node_modules/express/lib/express.js,780,793,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,825,831,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/express.js,928,931,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,10066,10069,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,10497,10500,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,11123,11126,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,11288,11291,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,1532,2868,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,229,258,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/request.js,263,295,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/request.js,2971,3104,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,300,328,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/request.js,3220,3412,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,3526,3712,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,366,391,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/request.js,3828,4821,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,396,433,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/request.js,438,466,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/request.js,471,505,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/request.js,5150,5153,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,5397,5990,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,553,605,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/request.js,662,666,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,6627,6630,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,666,1096,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,7241,7244,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,7503,7506,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,7946,7949,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,8712,8715,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,9101,9104,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/request.js,9391,9394,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,10558,11204,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,1098,1102,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,1102,1584,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,12453,12966,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,13172,14596,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,15142,15304,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,15490,15883,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,16184,16717,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,17257,17363,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,17421,17567,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,17838,18458,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,19191,19554,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,193,245,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,19640,19956,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,20779,20976,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,2085,2492,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,21040,21415,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,250,287,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,291,324,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,2951,3182,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,329,365,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,403,439,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,444,473,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,510,559,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,5483,5654,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,564,595,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,599,639,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,6030,6231,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,644,693,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,698,749,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,754,797,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,7598,7919,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,802,829,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,8108,9479,JSRN1001,unlowered binding,1
+express,isolated,node_modules/express/lib/response.js,834,857,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,862,885,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,890,913,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,918,941,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/response.js,990,1041,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/utils.js,1244,1261,JSRN1001,"call target has no native representation; native subset only, no fallback; while erasing dynamic property ""value""",1
+express,isolated,node_modules/express/lib/utils.js,197,232,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/utils.js,237,275,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/utils.js,280,303,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/utils.js,308,337,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/utils.js,341,375,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/utils.js,380,399,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/utils.js,4201,4230,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/utils.js,4405,4661,JSRN1001,callback can fall through,1
+express,isolated,node_modules/express/lib/utils.js,4522,4546,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/utils.js,4631,4658,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/utils.js,5193,5240,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/utils.js,553,599,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/view.js,1485,1516,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/view.js,1559,1572,JSRN1001,lazy or dynamic CommonJS require is not ported,1
+express,isolated,node_modules/express/lib/view.js,2043,2073,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/view.js,2191,2211,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/view.js,2226,2239,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/view.js,2255,2269,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/view.js,229,270,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/view.js,2550,2585,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/view.js,3317,3333,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/view.js,3449,3495,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/view.js,3697,3724,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/express/lib/view.js,380,403,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/view.js,408,433,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/view.js,438,461,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/view.js,466,483,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/view.js,488,511,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/express/lib/view.js,979,993,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/finalhandler/index.js,1534,1579,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/finalhandler/index.js,156,197,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/finalhandler/index.js,201,234,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/finalhandler/index.js,2148,2181,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/finalhandler/index.js,2349,2401,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/finalhandler/index.js,238,274,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/finalhandler/index.js,278,314,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/finalhandler/index.js,2797,3325,JSRN1001,non-void function fallthrough is not ported,1
+express,isolated,node_modules/finalhandler/index.js,318,349,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/finalhandler/index.js,3298,3307,JSRN1001,unlowered binding,1
+express,isolated,node_modules/finalhandler/index.js,353,384,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/finalhandler/index.js,4065,4088,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/finalhandler/index.js,431,466,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/finalhandler/index.js,4926,4935,JSRN1001,unlowered binding,1
+express,isolated,node_modules/finalhandler/index.js,5650,5665,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/fresh/index.js,217,282,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/fresh/index.js,987,1017,JSRN1001,unlowered binding,2
+express,isolated,node_modules/function-bind/implementation.js,1079,1099,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/function-bind/implementation.js,122,156,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/function-bind/implementation.js,1245,1287,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/function-bind/implementation.js,1474,1512,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/function-bind/implementation.js,1554,1590,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/function-bind/implementation.js,161,176,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/function-bind/implementation.js,1751,1773,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/function-bind/implementation.js,181,212,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/function-bind/implementation.js,218,450,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/function-bind/implementation.js,456,644,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/function-bind/implementation.js,51,117,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/function-bind/implementation.js,650,865,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/function-bind/implementation.js,969,975,JSRN1001,unlowered binding,1
+express,isolated,node_modules/function-bind/index.js,109,124,JSRN1001,unlowered binding,1
+express,isolated,node_modules/function-bind/index.js,18,63,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,10013,10070,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,10075,10129,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,10134,10187,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,1017,1075,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,10192,10240,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,10338,10452,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,10457,10483,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,10540,11107,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,1080,1528,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,11134,11830,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,112,151,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,11959,11970,JSRN1001,unlowered binding,1
+express,isolated,node_modules/get-intrinsic/index.js,12097,12108,JSRN1001,unlowered binding,1
+express,isolated,node_modules/get-intrinsic/index.js,12164,12190,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/get-intrinsic/index.js,12330,12349,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/get-intrinsic/index.js,12427,12489,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/get-intrinsic/index.js,12671,12717,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/get-intrinsic/index.js,12818,12840,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/get-intrinsic/index.js,12854,12874,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/get-intrinsic/index.js,13040,13053,JSRN1001,unlowered binding,1
+express,isolated,node_modules/get-intrinsic/index.js,13287,13324,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/get-intrinsic/index.js,1534,1572,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,156,197,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,1578,1610,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,1615,1671,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,1676,1734,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,1740,1798,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,18,28,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,1803,1859,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,1865,1880,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,1886,1981,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,1987,6147,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,202,245,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,250,293,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,298,337,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,34,71,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,342,379,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,385,422,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,427,468,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,473,510,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,515,552,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,557,594,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,599,640,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,6154,6162,JSRN1001,unlowered binding,1
+express,isolated,node_modules/get-intrinsic/index.js,6429,7109,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,645,684,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,690,711,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,7115,9882,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,763,928,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,77,107,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,934,958,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,963,1011,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,9888,9920,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,9925,9952,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-intrinsic/index.js,9957,10008,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-proto/Object.getPrototypeOf.js,123,131,JSRN1001,unlowered binding,1
+express,isolated,node_modules/get-proto/Object.getPrototypeOf.js,18,55,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-proto/Reflect.getPrototypeOf.js,89,97,JSRN1001,unlowered binding,1
+express,isolated,node_modules/get-proto/index.js,137,182,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-proto/index.js,18,72,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/get-proto/index.js,228,244,JSRN1001,unlowered binding,1
+express,isolated,node_modules/get-proto/index.js,77,131,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/gopd/index.js,198,204,JSRN1001,unlowered binding,1
+express,isolated,node_modules/gopd/index.js,45,71,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/gopd/index.js,78,83,JSRN1001,unlowered binding,1
+express,isolated,node_modules/has-symbols/index.js,18,71,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/has-symbols/index.js,199,210,JSRN1001,unlowered binding,1
+express,isolated,node_modules/has-symbols/index.js,309,327,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/has-symbols/index.js,426,442,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/has-symbols/index.js,76,111,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/hasown/index.js,101,133,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/hasown/index.js,179,184,JSRN1001,unlowered binding,1
+express,isolated,node_modules/hasown/index.js,18,49,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/hasown/index.js,54,96,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/http-errors/index.js,1619,1692,JSRN1001,call target has no native representation,8
+express,isolated,node_modules/http-errors/index.js,1740,1748,JSRN1001,unlowered binding,8
+express,isolated,node_modules/http-errors/index.js,184,227,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/http-errors/index.js,2021,2030,JSRN1001,unlowered binding,8
+express,isolated,node_modules/http-errors/index.js,231,274,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/http-errors/index.js,2616,2646,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/http-errors/index.js,278,309,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/http-errors/index.js,313,344,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/http-errors/index.js,348,387,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/http-errors/index.js,678,687,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,10109,10117,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,10653,10664,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,11647,11654,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,12378,12389,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,12693,12704,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,12857,12868,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,12992,13003,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,13044,13055,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,15071,15082,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,1571,1587,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,15908,15915,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,16,56,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,16016,16024,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,17061,17068,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,17582,17593,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,2223,2238,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,2336,2351,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,2519,2529,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,2626,2637,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,2887,2897,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,2998,3009,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,336,352,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,3372,3382,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,3487,3498,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,356,374,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,378,394,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,398,417,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,421,456,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,460,474,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,484,490,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,502,504,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,5553,5564,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,5632,5643,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,6132,6143,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,7785,7795,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,8671,8687,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,8919,8929,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/dbcs-codec.js,9409,9419,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/index.js,17,72,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/index.js,244,489,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/index.js,575,581,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/index.js,602,604,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/internal.js,1429,1485,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/internal.js,1551,1565,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/internal.js,16,56,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/internal.js,1638,1644,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/internal.js,2048,2055,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/internal.js,2560,2567,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/internal.js,2651,2658,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/internal.js,2928,2935,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/internal.js,6346,6353,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/internal.js,6526,6533,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/internal.js,999,1005,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/sbcs-codec.js,1383,1390,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/sbcs-codec.js,16,56,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/sbcs-codec.js,1816,1823,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/sbcs-codec.js,871,878,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/sbcs-codec.js,952,959,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf16.js,16,56,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/utf16.js,526,533,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf16.js,897,904,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf32.js,17,57,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/utf32.js,2676,2683,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf32.js,3147,3154,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf32.js,720,727,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf32.js,958,965,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,1346,1377,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,1381,1398,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,1407,1413,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,1423,1425,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,1495,1524,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,1528,1558,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,1562,1590,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,16,56,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,1953,1962,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,2151,2162,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,3096,3102,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,3356,3362,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,4353,4360,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,4572,4579,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,5022,5032,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,5206,5214,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,5367,5375,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,581,636,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,5930,5937,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,6218,6228,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,6472,6510,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,6510,6526,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,7009,7017,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,7206,7221,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,8197,8203,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,8461,8467,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/encodings/utf7.js,877,884,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/lib/bom-handling.js,17,36,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/lib/bom-handling.js,257,265,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/lib/bom-handling.js,803,811,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/lib/helpers/merge-exports.js,17,133,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/lib/helpers/merge-exports.js,212,231,JSRN1001,call target has no native representation,2
+express,isolated,node_modules/iconv-lite/lib/index.js,106,156,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/lib/index.js,1242,1249,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/lib/index.js,17,57,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/lib/index.js,4095,4107,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/lib/index.js,4410,4422,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/lib/index.js,5903,5916,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/lib/index.js,5922,5937,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/lib/index.js,5978,5990,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/lib/index.js,62,102,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/lib/index.js,837,844,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/lib/streams.js,1536,1543,JSRN1001,unlowered binding,1
+express,isolated,node_modules/iconv-lite/lib/streams.js,17,57,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/iconv-lite/lib/streams.js,2099,2105,JSRN1001,unlowered binding,1
+express,isolated,node_modules/math-intrinsics/sign.js,127,141,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/math-intrinsics/sign.js,18,46,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/media-typer/index.js,2091,2103,JSRN1001,unlowered binding,1
+express,isolated,node_modules/media-typer/index.js,788,852,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/media-typer/index.js,856,916,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/media-typer/index.js,920,1023,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/mime-types/index.js,1042,1062,JSRN1001,unlowered binding,1
+express,isolated,node_modules/mime-types/index.js,1095,1098,JSRN1001,unlowered binding,1
+express,isolated,node_modules/mime-types/index.js,1226,1243,JSRN1001,unlowered binding,1
+express,isolated,node_modules/mime-types/index.js,183,207,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/mime-types/index.js,211,245,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/mime-types/index.js,249,284,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/mime-types/index.js,2857,2859,JSRN1001,unlowered binding,1
+express,isolated,node_modules/mime-types/index.js,331,379,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/mime-types/index.js,383,413,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/mime-types/mimeScore.js,116,206,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/mime-types/mimeScore.js,1163,1176,JSRN1001,unlowered binding,1
+express,isolated,node_modules/mime-types/mimeScore.js,1229,1243,JSRN1001,unlowered binding,1
+express,isolated,node_modules/mime-types/mimeScore.js,1296,1308,JSRN1001,unlowered binding,1
+express,isolated,node_modules/mime-types/mimeScore.js,1443,1454,JSRN1001,unlowered binding,1
+express,isolated,node_modules/mime-types/mimeScore.js,283,406,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/mime-types/mimeScore.js,411,752,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/ms/index.js,101,116,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/ms/index.js,1390,1392,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,1459,1461,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,1526,1528,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,1626,1628,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,1732,1734,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,1838,1840,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,2163,2165,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,2224,2226,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,2285,2287,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,2346,2348,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,24,33,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/ms/index.js,2576,2578,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,2640,2642,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,2705,2707,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,2772,2774,JSRN1001,unlowered binding,1
+express,isolated,node_modules/ms/index.js,38,49,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/ms/index.js,54,65,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/ms/index.js,70,81,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/ms/index.js,86,96,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/negotiator/index.js,187,232,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/negotiator/index.js,236,283,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/negotiator/index.js,287,334,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/negotiator/index.js,338,387,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/negotiator/lib/accept.js,430,487,JSRN1001,call target has no native representation,6
+express,isolated,node_modules/negotiator/lib/accept.js,91,129,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/negotiator/lib/charset.js,187,221,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/negotiator/lib/encoding.js,187,221,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/negotiator/lib/language.js,1726,1753,JSRN1001,call target has no native representation,2
+express,isolated,node_modules/negotiator/lib/language.js,187,225,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/negotiator/lib/language.js,230,264,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/negotiator/lib/mediaType.js,1680,1703,JSRN1001,call target has no native representation,2
+express,isolated,node_modules/negotiator/lib/mediaType.js,187,225,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/negotiator/lib/mediaType.js,230,270,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,1017,1072,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,1077,1141,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,1146,1205,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,11564,11570,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,11656,11674,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,11804,11821,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,11911,11924,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1210,1253,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,12256,12269,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1258,1301,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,12724,12730,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,12928,12940,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1306,1353,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,13331,13337,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,13434,13447,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1358,1390,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,13805,13820,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1395,1427,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,1432,1468,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,14493,14501,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1473,1517,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,15008,15023,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1522,1566,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,15604,15612,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1571,1601,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,1606,1639,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,16391,16414,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/object-inspect/index.js,1644,1673,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,16475,16489,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1678,1712,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,1717,1737,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,17207,17211,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,17323,17326,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1742,1758,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,17441,17453,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1763,1779,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,17772,17778,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1784,1804,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,1809,1827,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,18139,18145,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,18316,18323,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1832,1911,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,18371,18447,JSRN1001,non-void function fallthrough is not ported,1
+express,isolated,node_modules/object-inspect/index.js,18403,18412,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,18494,18505,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,191,307,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,1916,1952,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,19393,19410,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,1957,2074,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,19598,19609,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,19650,19680,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/object-inspect/index.js,19812,19825,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,19866,19898,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/object-inspect/index.js,19964,20047,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,20084,20091,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,20143,20158,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,20210,20223,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,20287,20298,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,20393,20409,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,20478,20496,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,2079,2167,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,20954,20961,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,21279,21286,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,21358,21374,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,21397,21417,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,21624,21634,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,21706,21725,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,21760,21783,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,22006,22018,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,2202,2454,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,22090,22111,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,22211,22218,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,22290,22306,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,22329,22349,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,22556,22566,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,22638,22657,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,22692,22715,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,23431,23437,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,23514,23523,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,23641,23650,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,24329,24335,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,2459,2512,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,25113,25119,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,2518,2795,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,25641,25668,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/object-inspect/index.js,25669,25720,JSRN1001,"compound += operand may change numeric storage to string: storage=Union { union_id: 5 }, right=Dyn, checker=Some(F64)",1
+express,isolated,node_modules/object-inspect/index.js,26080,26130,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/object-inspect/index.js,26151,26188,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/object-inspect/index.js,26207,26393,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/object-inspect/index.js,27054,27088,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/object-inspect/index.js,2801,2883,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,28365,28371,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,2888,2968,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,29014,29020,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,29148,29154,JSRN1001,"unlowered binding; native subset only, no fallback; while erasing dynamic property ""prev""",1
+express,isolated,node_modules/object-inspect/index.js,29354,29360,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,3,55,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,30311,30316,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,30374,30391,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,31006,31023,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,312,357,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,31496,31501,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,3200,3293,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,3298,3393,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,3398,3478,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,3483,3621,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,362,407,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,3626,3666,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,3673,3689,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,412,464,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,469,595,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,4732,4738,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,4907,4919,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/object-inspect/index.js,5035,5042,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,5091,5100,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,5232,5241,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,5276,5316,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,5321,5363,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,5368,5403,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,5408,5471,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,5477,5546,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,5551,5636,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,5820,5826,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/index.js,60,186,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,600,716,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,6567,6600,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/object-inspect/index.js,721,766,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,771,814,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,819,883,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,888,943,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,948,1012,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/index.js,9880,9890,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/stringWidth.js,136,168,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,173,205,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,1849,1861,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/stringWidth.js,1925,1932,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/stringWidth.js,1987,1997,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/stringWidth.js,210,230,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,235,256,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,262,302,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,3,45,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,308,320,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,325,335,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,340,352,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,357,391,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,396,413,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,423,429,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,449,451,JSRN1001,unlowered binding,1
+express,isolated,node_modules/object-inspect/stringWidth.js,50,86,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidth.js,91,131,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidthRanges.js,354,383,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/object-inspect/stringWidthRanges.js,402,408,JSRN1001,unlowered binding,1
+express,isolated,node_modules/on-finished/index.js,291,327,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/on-finished/index.js,331,359,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/on-finished/index.js,4192,4202,JSRN1001,unlowered binding,8
+express,isolated,node_modules/on-finished/index.js,426,555,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/on-finished/index.js,824,855,JSRN1001,call target has no native representation,8
+express,isolated,node_modules/once/once.js,3,30,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/once/once.js,499,507,JSRN1001,unknown native record field,1
+express,isolated,node_modules/parseurl/index.js,1540,1551,JSRN1001,call target has no native representation,3
+express,isolated,node_modules/parseurl/index.js,211,229,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/parseurl/index.js,2247,2258,JSRN1001,call target has no native representation,3
+express,isolated,node_modules/parseurl/index.js,2281,2285,JSRN1001,unlowered binding,3
+express,isolated,node_modules/parseurl/index.js,233,247,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/parseurl/index.js,2730,2733,JSRN1001,unlowered binding,3
+express,isolated,node_modules/proxy-addr/index.js,1717,1726,JSRN1001,unlowered binding,1
+express,isolated,node_modules/proxy-addr/index.js,1802,1812,JSRN1001,unlowered binding,1
+express,isolated,node_modules/proxy-addr/index.js,1817,1834,JSRN1001,"property receiver has no closed record representation: Array { elem: Dyn }; checker view: Some(Array { elem: Dyn }); receiver: trust; alias source: None; storage: Some(""symbol=51326, binding=Some(Union { union_id: 59 }), planned=Some(Union { union_id: 59 }), owned=Some(Union { union_id: 59 }), declaration=Some(VariableDeclaration), initializer=None/None, initializer_view=None"")",1
+express,isolated,node_modules/proxy-addr/index.js,2822,2831,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/proxy-addr/index.js,284,317,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/proxy-addr/index.js,2904,2917,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/proxy-addr/index.js,321,351,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/proxy-addr/index.js,3231,3243,JSRN1001,unlowered binding,1
+express,isolated,node_modules/proxy-addr/index.js,391,417,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/proxy-addr/index.js,421,443,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/proxy-addr/index.js,447,470,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/proxy-addr/index.js,4470,4480,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/proxy-addr/index.js,4508,4522,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/proxy-addr/index.js,522,701,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/proxy-addr/index.js,6258,6268,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/proxy-addr/index.js,6296,6310,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/qs/lib/formats.js,18,53,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/formats.js,207,214,JSRN1001,"unlowered binding; native subset only, no fallback; while erasing dynamic property ""default""",1
+express,isolated,node_modules/qs/lib/formats.js,58,83,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/formats.js,89,171,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/index.js,155,163,JSRN1001,"unlowered binding; native subset only, no fallback; while erasing dynamic property ""formats""",1
+express,isolated,node_modules/qs/lib/index.js,18,53,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/index.js,58,85,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/index.js,90,121,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,12618,12779,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,12785,15558,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,140,164,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,15690,18446,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,169,208,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,18,59,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,18555,18914,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,18920,19203,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,19209,23039,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,1927,2500,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,213,248,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,23099,23127,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/qs/lib/parse.js,23341,23367,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/qs/lib/parse.js,23627,23644,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/qs/lib/parse.js,23777,23801,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/qs/lib/parse.js,24124,24143,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/qs/lib/parse.js,2506,3815,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,254,534,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,3821,4861,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,5092,5811,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,540,798,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,6172,6208,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,6387,6422,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,64,91,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,6706,7724,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,7730,12612,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,919,1921,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/parse.js,97,135,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,11762,11794,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/qs/lib/stringify.js,11958,11981,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/qs/lib/stringify.js,12325,12347,JSRN1001,unlowered binding,1
+express,isolated,node_modules/qs/lib/stringify.js,12606,12623,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/qs/lib/stringify.js,13008,13664,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/qs/lib/stringify.js,132,170,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,176,463,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,18,59,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,1854,1889,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,1894,2520,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,2526,2755,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,2869,3038,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,3044,3303,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,3309,8064,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,469,493,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,498,526,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,531,654,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,64,91,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,660,695,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,700,733,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,738,779,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,8070,11677,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,96,127,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/stringify.js,984,1848,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,100,147,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,1017,1052,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,1058,1170,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,1176,1255,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,1261,1352,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,14544,14741,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,14747,15532,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,1492,1532,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,153,191,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,1538,1635,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,15538,15626,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,15631,15664,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,15669,15710,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,16053,17543,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,1641,1766,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,17549,17562,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,17618,17643,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,17649,17868,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,1772,1974,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,17922,22654,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,18,49,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,196,220,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,2169,2515,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,225,268,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,22660,23298,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,23304,23412,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,23418,23643,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,23649,23784,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,23906,24190,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,24196,25807,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,2521,3056,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,25813,26061,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,26101,26115,JSRN1001,"unlowered binding; native subset only, no fallback; while erasing dynamic property ""arrayToObject""",1
+express,isolated,node_modules/qs/lib/utils.js,3062,3423,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,3429,3741,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,3747,4049,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,399,434,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,4164,4364,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,4370,4866,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,440,552,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,5010,5182,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,54,95,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,5470,6443,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,558,637,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,643,724,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,6699,7142,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,7256,7705,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,730,824,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/qs/lib/utils.js,7711,14538,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/range-parser/index.js,2553,2565,JSRN1001,"property receiver has no closed record representation: Array { elem: Record { shape_id: 242 } }; checker view: Some(Dyn); receiver: ranges; alias source: None; storage: Some(""symbol=54015, binding=Some(Array { elem: Record { shape_id: 242 } }), planned=None, owned=None, declaration=Some(Parameter), initializer=None/None, initializer_view=None"")",1
+express,isolated,node_modules/range-parser/index.js,702,760,JSRN1001,"property assignment requires a closed record, got Array { elem: Record { shape_id: 242 } }",1
+express,isolated,node_modules/raw-body/index.js,191,227,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/raw-body/index.js,2240,2264,JSRN1001,call target has no native representation,6
+express,isolated,node_modules/raw-body/index.js,231,256,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/raw-body/index.js,260,297,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/raw-body/index.js,301,331,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/raw-body/index.js,335,362,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/raw-body/index.js,477,538,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/raw-body/index.js,5718,5755,JSRN1001,"compound assignment requires mutable numeric, erased primitive, or string += storage",6
+express,isolated,node_modules/raw-body/index.js,6185,6216,JSRN1001,numeric object coercion hooks are not ported,6
+express,isolated,node_modules/raw-body/index.js,6905,6915,JSRN1001,unlowered binding,6
+express,isolated,node_modules/raw-body/index.js,714,741,JSRN1001,call target has no native representation,6
+express,isolated,node_modules/raw-body/index.js,796,825,JSRN1001,unlowered binding,6
+express,isolated,node_modules/router/index.js,6969,6986,JSRN1001,unknown native record field,1
+express,isolated,node_modules/router/index.js,7116,7127,JSRN1001,unknown native record field,1
+express,isolated,node_modules/router/lib/layer.js,1042,1062,JSRN1001,array.flat currently supports the default depth only,2
+express,isolated,node_modules/router/lib/layer.js,7890,7905,JSRN1001,builtin Error properties require dynamic access,2
+express,isolated,node_modules/safer-buffer/safer.js,1077,1082,JSRN1001,unlowered binding,1
+express,isolated,node_modules/safer-buffer/safer.js,121,132,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/safer-buffer/safer.js,137,141,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/safer-buffer/safer.js,148,151,JSRN1001,unlowered binding,1
+express,isolated,node_modules/safer-buffer/safer.js,1649,1654,JSRN1001,unlowered binding,1
+express,isolated,node_modules/safer-buffer/safer.js,1907,1912,JSRN1001,unlowered binding,1
+express,isolated,node_modules/safer-buffer/safer.js,2103,2109,JSRN1001,unlowered binding,1
+express,isolated,node_modules/safer-buffer/safer.js,299,325,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/safer-buffer/safer.js,337,344,JSRN1001,unlowered binding,1
+express,isolated,node_modules/safer-buffer/safer.js,487,494,JSRN1001,unlowered binding,1
+express,isolated,node_modules/safer-buffer/safer.js,537,542,JSRN1001,unlowered binding,1
+express,isolated,node_modules/safer-buffer/safer.js,93,116,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,1034,1073,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,10565,10593,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,11160,11179,JSRN1001,unlowered binding,1
+express,isolated,node_modules/send/index.js,1178,1224,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,12652,12680,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,12778,12782,JSRN1001,unlowered binding,1
+express,isolated,node_modules/send/index.js,12824,12837,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,13330,13357,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,13870,13897,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,13897,13924,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,15057,15071,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,15084,15106,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,15136,15170,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,15546,15573,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,15831,15876,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,16037,16072,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,16193,16219,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,1737,1757,JSRN1001,native library call 'stream.call' is not ported,2
+express,isolated,node_modules/send/index.js,184,221,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,225,258,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,262,295,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,2907,2924,JSRN1001,call target has no native representation,2
+express,isolated,node_modules/send/index.js,299,335,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,3031,3042,JSRN1001,unlowered binding,2
+express,isolated,node_modules/send/index.js,3083,3102,JSRN1001,call target has no native representation,2
+express,isolated,node_modules/send/index.js,339,362,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,3530,3539,JSRN1001,unlowered binding,1
+express,isolated,node_modules/send/index.js,366,391,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,418,447,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,451,470,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,474,510,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,514,551,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,582,613,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,5938,5962,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,6245,6277,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,726,749,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,753,770,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,774,801,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,805,828,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,832,847,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,9060,9088,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,9126,9140,JSRN1001,unlowered binding,1
+express,isolated,node_modules/send/index.js,9291,9294,JSRN1001,unlowered binding,1
+express,isolated,node_modules/send/index.js,933,966,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/send/index.js,9354,9382,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,9442,9456,JSRN1001,unlowered binding,1
+express,isolated,node_modules/send/index.js,9595,9611,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,9658,9672,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/send/index.js,9731,9782,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/serve-static/index.js,1811,1834,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/serve-static/index.js,225,258,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/serve-static/index.js,262,298,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/serve-static/index.js,302,333,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/serve-static/index.js,337,371,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/serve-static/index.js,375,398,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/serve-static/index.js,3807,3835,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/serve-static/index.js,4021,4044,JSRN1001,native library call 'url.format' is not ported,1
+express,isolated,node_modules/side-channel-list/index.js,1101,1251,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-list/index.js,1301,1696,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-list/index.js,1746,1857,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-list/index.js,18,54,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-list/index.js,1956,2058,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-list/index.js,2488,2499,JSRN1001,unlowered binding,1
+express,isolated,node_modules/side-channel-list/index.js,2609,2629,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/side-channel-list/index.js,2764,2781,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/side-channel-list/index.js,2821,2838,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/side-channel-list/index.js,3145,3259,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/side-channel-list/index.js,497,1050,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-list/index.js,60,99,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-map/index.js,102,138,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-map/index.js,144,183,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-map/index.js,18,58,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-map/index.js,188,223,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-map/index.js,284,331,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-map/index.js,404,451,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-map/index.js,517,564,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-map/index.js,63,97,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-map/index.js,630,683,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-map/index.js,740,789,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-map/index.js,838,842,JSRN1001,unlowered binding,1
+express,isolated,node_modules/side-channel-weakmap/index.js,102,138,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-weakmap/index.js,143,191,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-weakmap/index.js,18,58,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-weakmap/index.js,197,236,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-weakmap/index.js,241,284,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-weakmap/index.js,364,419,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-weakmap/index.js,511,566,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-weakmap/index.js,63,97,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-weakmap/index.js,651,706,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-weakmap/index.js,791,852,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel-weakmap/index.js,898,907,JSRN1001,unlowered binding,1
+express,isolated,node_modules/side-channel/index.js,103,153,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel/index.js,1138,1152,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/side-channel/index.js,158,206,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel/index.js,18,57,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel/index.js,211,267,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel/index.js,273,352,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel/index.js,62,98,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/side-channel/index.js,721,734,JSRN1001,call target has no native representation,1
+express,isolated,node_modules/side-channel/index.js,749,760,JSRN1001,unlowered binding,1
+express,isolated,node_modules/statuses/index.js,181,213,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/statuses/index.js,325,331,JSRN1001,unlowered binding,1
+express,isolated,node_modules/statuses/index.js,419,424,JSRN1001,unlowered binding,1
+express,isolated,node_modules/statuses/index.js,488,493,JSRN1001,unlowered binding,1
+express,isolated,node_modules/type-is/index.js,185,223,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/type-is/index.js,227,256,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/type-is/index.js,260,291,JSRN1001,var was not instantiated in its native scope,1
+express,isolated,node_modules/type-is/index.js,3309,4114,JSRN1001,non-void function fallthrough is not ported,6
+express,isolated,node_modules/type-is/index.js,4083,4101,JSRN1001,call target has no native representation,6
+express,isolated,node_modules/type-is/index.js,5108,5395,JSRN1001,non-void function fallthrough is not ported,6
+express,isolated,node_modules/type-is/index.js,5299,5347,JSRN1001,call target has no native representation,6
+express,isolated,node_modules/type-is/index.js,5362,5379,JSRN1001,call target has no native representation,6
+express,isolated,node_modules/vary/index.js,1087,1104,JSRN1001,unlowered binding,1
+express,isolated,node_modules/vary/index.js,504,557,JSRN1001,var was not instantiated in its native scope,1
+dayjs,isolated,node_modules/dayjs/dayjs.min.js,3961,3965,JSRN1001,computed assignment expressions require an erased or ordinary record receiver (got Union { union_id: 17 }),1
+dayjs,isolated,node_modules/dayjs/dayjs.min.js,4648,4652,JSRN1001,computed assignment expressions require an erased or ordinary record receiver (got Union { union_id: 17 }),1
+semver,isolated,node_modules/semver/classes/comparator.js,145,696,JSRN1001,constructor early returns are not ported,3
+semver,isolated,node_modules/semver/classes/range.js,99,2112,JSRN1001,constructor early returns are not ported,10
+semver,isolated,node_modules/semver/classes/semver.js,322,2250,JSRN1001,constructor early returns are not ported,12
+semver,isolated,node_modules/semver/internal/re.js,1458,1468,JSRN1001,native representation coercion is not ported: Undefined -> String; identifier: undefined,1
+semver,isolated,node_modules/semver/internal/re.js,1521,1531,JSRN1001,native representation coercion is not ported: Undefined -> String; identifier: undefined,1
+lodash,isolated,node_modules/lodash/lodash.js,101536,101926,JSRN1001,callback can fall through,1
+lodash,isolated,node_modules/lodash/lodash.js,101897,101901,JSRN1001,in operator object ToPropertyKey hooks are not ported,1
+lodash,isolated,node_modules/lodash/lodash.js,86520,86527,JSRN1001,"native representation coercion is not ported: F64 -> union u1 [Bool, Undefined]; identifier: isDeep",1
+lodash,isolated,node_modules/lodash/lodash.js,87025,87032,JSRN1001,"native representation coercion is not ported: F64 -> union u1 [Bool, Undefined]; identifier: isDeep",1

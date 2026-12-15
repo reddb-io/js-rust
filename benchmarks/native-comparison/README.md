@@ -1,5 +1,7 @@
 # Native comparison benchmark
 
+The [library size comparison](library-sizes/README.md) measures standalone executables for eight library workloads and CLIs. It includes the measured byte counts, verification scope and build failures.
+
 This benchmark compares the same deterministic JavaScript and TypeScript programs in five execution modes: Node.js from source, Bun from source, a Node.js single executable application (SEA), a Bun standalone executable, and a native js-rust/Rust executable. The js-rust lane always uses the Rust frontend and backend without an embedded JavaScript engine or fallback.
 
 The programs cover numeric loops, typed arrays of records with strings, and `Map`/`Set` collections. Their output is intentionally small and deterministic so the harness can require exact stdout, stderr, and exit-code parity before reporting performance.
