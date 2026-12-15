@@ -1823,6 +1823,13 @@ impl Lowerer<'_> {
                 }),
                 loc: self.loc(node.body()),
             }]
+        } else if is_async
+            && let Some(value) = self.async_union_return(node.body(), &body_return)?
+        {
+            vec![Stmt::Return {
+                value: Some(value),
+                loc: self.loc(node.body()),
+            }]
         } else if let Some(transport) = parametric_transport {
             let value = self.expected_expression(node.body(), transport)?;
             vec![Stmt::Return {

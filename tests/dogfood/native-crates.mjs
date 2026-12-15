@@ -1,12 +1,14 @@
 // Run the seven original application entries serially through the hard limiter.
-// node tests/dogfood/native-crates.mjs <compiler> <manifest.json> <output-dir> <bun> [targets...]
+// node tests/dogfood/native-crates.mjs <compiler> <manifest.json> <output-dir> <bun> [--raffel-json] [targets...]
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const [compiler, manifest, output, bun, ...only] = process.argv.slice(2);
+const [compiler, manifest, output, bun, ...args] = process.argv.slice(2);
+const raffelJson = args.includes("--raffel-json");
+const only = args.filter(arg => arg !== "--raffel-json");
 assert.ok(bun, "Pass compiler, original-survey manifest, output directory and Bun path");
 assert.equal(process.versions.node.split(".")[0], "24", "Use Node 24 as the reference");
 const tools = dirname(fileURLToPath(import.meta.url));
@@ -42,7 +44,10 @@ function check(name) {
   const { input, project } = candidates[0];
   const root = dirname(project);
   const exe = join(directory, name + (process.platform === "win32" ? ".exe" : ""));
-  const build = run(name, "build", [driver, "build", input, "--project", project, "--no-engine", "--crate-bytes", "2300000", "--out", exe]);
+  const embedded = name === "raffel" && raffelJson;
+  const options = embedded ? ["--env-default", "LOG_FORMAT=json"] : [];
+  const build = run(name, "build", [driver, "build", input, "--project", project, "--no-engine", "--crate-bytes", "2300000", ...options, "--out", exe]);
+  if (embedded) build.envDefaults = { LOG_FORMAT: "json" };
   const log = readFileSync(build.path, "utf8");
   const packages = log.match(/js-rust: crates built=(\d+) fresh=(\d+)/);
   const peak = log.match(/Windows job peak ([\d.]+) MiB \/ 4096\.0 MiB/);
@@ -63,6 +68,10 @@ function check(name) {
     recker: ["recker-native.mjs", root, exe],
   })[name] ?? ["red-skills-cli-native.mjs", workspace, name, exe];
   const compare = run(name, "compare", [process.execPath, join(tools, script), ...argv]);
+  if (embedded) {
+    const stdio = run(name, "stdio", [process.execPath, join(tools, "raffel-stdio.mjs"), root, exe, "--sweep", "--embedded-json"]);
+    return { name, build, compare, stdio, ok: compare.code === 0 && stdio.code === 0 };
+  }
   return { name, build, compare, ok: compare.code === 0 };
 }
 

@@ -7,8 +7,10 @@ import { join } from "node:path";
 
 const args = process.argv.slice(2);
 const raffel = args[2] === "--raffel";
-const jsonLog = raffel && args[3] === "--json-log";
-assert.equal(args.length, jsonLog ? 4 : raffel ? 3 : 2, "Pass the checkout, native executable and optionally --raffel [--json-log]");
+const jsonLog = raffel && args.includes("--json-log");
+const sweep = raffel && args.includes("--sweep");
+assert.equal(args.length, 2 + Number(raffel) + Number(jsonLog) + Number(sweep),
+  "Pass the checkout, native executable and optionally --raffel [--json-log] [--sweep]");
 assert.equal(process.versions.node.split(".")[0], "24", "Use Node 24 to run the original CLI");
 const [cwd, binary] = args.slice(0, 2).map(path => realpathSync(path));
 const entry = join(cwd, raffel ? "src/mcp/cli.ts" : "src/cli/bootstrap.ts");
@@ -39,14 +41,24 @@ function run(command, argv) {
 }
 
 // At 8501b56, Recker treats --version as a host and attempts a GET.
-for (const argv of [["--help"], raffel ? ["--version"] : ["version", "short"]]) {
+const cases = [["--help"], raffel ? ["--version"] : ["version", "short"]];
+if (sweep) {
+  cases.push(["--list-categories"], ["new"], ["explain"], ["-h"], ["-v"], ["help"], ["mcp", "--list-categories"]);
+  for (const name of ["mcp", "new", "mock", "inspect", "doctor", "explain", "playground", "contract-tests"]) {
+    for (const option of ["--help", "-v", "--version"]) cases.push([name, option]);
+  }
+}
+let matched = 0;
+for (const argv of cases) {
   try {
     const reference = run(process.execPath, ["--import", "tsx", entry, ...argv]);
-    assert.equal(reference.status, 0, reference.stderr.toString("utf8", 0, 300));
-    assert.equal(reference.stderr.length, 0, "Unexpected stderr from Node");
+    const missingArgument = argv.length === 1 && ["new", "explain"].includes(argv[0]);
+    assert.equal(reference.status, missingArgument ? 1 : 0, reference.stderr.toString("utf8", 0, 300));
+    if (missingArgument && argv[0] === "explain") assert.match(reference.stderr.toString(), /requires a subject/);
+    else assert.equal(reference.stderr.length, 0, "Unexpected stderr from Node");
     if (argv[0] === "--help") assert.ok(reference.stdout.includes(raffel ? "raffel" : "rek"), "Missing help text");
-    else if (raffel) assert.match(reference.stdout.toString().trim(), /^raffel-mcp version .+/);
-    else assert.equal(reference.stdout.toString().trim(), version);
+    else if (!raffel) assert.equal(reference.stdout.toString().trim(), version);
+    else if (argv[0] === "--version") assert.match(reference.stdout.toString().trim(), /^raffel-mcp version .+/);
     const native = run(binary, argv);
     assert.equal(native.status, reference.status, native.stderr.toString("utf8", 0, 300));
     for (const stream of ["stdout", "stderr"]) {
@@ -56,8 +68,10 @@ for (const argv of [["--help"], raffel ? ["--version"] : ["version", "short"]]) 
       }
     }
     console.log("MATCH", ...argv, "exit", native.status, "stdout bytes", native.stdout.length);
+    matched++;
   } catch (error) {
     console.error("ERROR", ...argv, error.message);
     process.exitCode = 1;
   }
 }
+if (sweep) console.log("Matched", matched, "of", cases.length, "commands");

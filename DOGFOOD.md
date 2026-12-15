@@ -20,7 +20,7 @@ All of them are public repositories.
 | --- | --- | --- | --- | --- |
 | protobufjs | [protobufjs/protobuf.js](https://github.com/protobufjs/protobuf.js) | `index.js` | A standalone CommonJS consumer of 7.6.5 matched Node 24.15.0 on module initialization and utilities, schema parsing and lookup, and a binary round trip through Writer and Reader. | Message constructors generated from strings remain unsupported. |
 | ESLint | [eslint/eslint](https://github.com/eslint/eslint) | `bin/eslint.js` | The installed JavaScript distribution at 9.39.5 passed the standalone frontend's type check without a project file. The full build stopped at `import(optionsURL)` in `lib/eslint/eslint-helpers.js`. Linked diagnostics reported issues in 149 of 524 units when probed individually. | Determine which configuration modules are known at build time. Keep an explicit diagnostic for unresolved requests. |
-| raffel | [forattini-dev/raffel](https://github.com/forattini-dev/raffel) | `src/mcp/cli.ts` | At `be47411`, the strict Windows build compiled 54 packages with a peak of 2,889.4 MiB. With `LOG_FORMAT=json`, help, version and six MCP stdio responses match Node. | The default development logger fails to resolve `pino-pretty`. Invoking a tool still fails. See the checkpoint below. |
+| raffel | [forattini-dev/raffel](https://github.com/forattini-dev/raffel) | `src/mcp/cli.ts` | At `be47411`, the strict Windows build with `--env-default LOG_FORMAT=json` compiled 54 packages with a peak of 2,901.1 MiB. All 37 MCP stdio replies matched Node, including 19 tool calls. | The development logger still needs a JavaScript worker. Native error output lacks the Node stack trace. See the checkpoint below. |
 | red-skills-release | [reddb-io/redskilled](https://github.com/reddb-io/redskilled) | `apps/release/src/cli.ts` | Built a strict native executable at `dcc06b9`. Reading the original object after an `in` guard brought parity with Node from 23/32 to 32/32 local cases. | Run the [release checks](#release-cli-checks) after changing dynamic property reads. Keep network operations separate. |
 | red-dev | [reddb-io/red-dev](https://github.com/reddb-io/red-dev) | `src/main.ts` | At `0b899f4` the strict CLI built after raising the generated crate's recursion limit. Help and version matched Bun 1.4.5 with both long and short flags. The source rejects Node. | Run the [red-dev checks](#red-dev-checks) in isolation. Provisioning remains untested. |
 | redskilled | [reddb-io/red-skills](https://github.com/reddb-io/red-skills) | `apps/redskilled/src/cli.ts` | At `f25cca9` the strict native binary matches Node with tsx for `--help` and `--version`. | Test daemon operations in isolation. |
@@ -43,7 +43,29 @@ The binary round trip writes two fields as bytes `08 96 01 10 01` and reads back
 
 Pass the installed `@grpc/proto-loader` 0.8.1 entry as an optional fourth argument to the protobufjs harness for a separate CommonJS startup comparison. This dependency loads descriptors and calls `Function(source)` in `@protobufjs/codegen` 2.0.5. The compiler collected 44 candidate constructor bodies from the IR. All 33 distinct message constructor strings observed in the reference process matched those candidates. Only exact matches select precompiled functions. The compiler runs neither the project nor the generator to collect candidates.
 
-## Raffel checkpoint on December 14, 2026
+## Raffel checkpoint on December 15, 2026
+
+The r227 Windows x64 dev build used the original Raffel 1.1.112 checkout at `be47411`, its installed dependencies, its own TypeScript project and Rust 1.98.0. It precompiled 44 constructor bodies and built 41 libraries, 12 bridges and the executable in 48m 54s, with zero generated packages reused. The Windows job peaked at 2,901.1 MiB out of 4,096 MiB. Build metadata recorded `engine=none`, `externalFfi=false` and `semanticDiagnosticsAccepted=false`.
+
+The r228 rerun with the same target directory reused all 54 generated packages and peaked at 2,023.8 MiB. The IR, Rust source and executable had identical SHA-256 hashes across both runs. The build took 1,101 seconds, including 629 seconds in the frontend, 410 seconds emitting Rust and 25 seconds in the Cargo phase. The cache currently covers the generated packages. Help, version and all 37 protocol replies passed again. Explicitly setting `LOG_FORMAT=pretty` in development overrode the default and reproduced the unresolved `pino-pretty` transport error.
+
+Reproduce with Node 24.15.0 as the reference. Set `JS_RUST_LIMIT_MEMORY=4G`, `CARGO_BUILD_JOBS=1` and `JS_RUST_TRACE_PHASES=1` for the build. Use the same Cargo target directory on subsequent runs.
+
+```sh
+node scripts/run-resource-limited.mjs -- <compiler> build <raffel-checkout>/src/mcp/cli.ts --project <raffel-checkout>/tsconfig.json --no-engine --crate-bytes 2300000 --env-default LOG_FORMAT=json --out <native-exe>
+node scripts/run-resource-limited.mjs -- node tests/dogfood/raffel-stdio.mjs <raffel-checkout> <native-exe> --sweep --embedded-json
+node scripts/run-resource-limited.mjs -- node tests/dogfood/recker-native.mjs <raffel-checkout> <native-exe> --raffel --sweep
+```
+
+The probes run the executable with empty `PATH` and no `LOG_FORMAT` in its environment. The stdio reference uses Raffel's JSON logger. The probe compares complete parsed replies, checks IDs and protocol errors, and requires a clean exit with empty stderr. The 37 replies cover six discovery requests, 19 tool calls, seven resource reads, four prompt requests and one unknown method. The initialized notification expects no reply. A matching error response counts as a protocol match. The original files were available for reads, including `package.json` for the version.
+
+An expression-bodied async wrapper now adopts either arm of `T | Promise<T>` before projecting the result. This fixes the null request ID seen on the first tool invocation. The opt-in default selects Raffel's existing JSON logger. A build without that option still takes the unsupported `pino-pretty` worker path in a clean development environment. The seven-entry harness retains that baseline.
+
+The CLI sweep matched stdout, stderr and exit status byte for byte on 32 of 33 commands. `new`, `new --help` and `explain --help` now accept the missing positional arguments correctly. Bare `explain` exits with status 1 and the same error message, but Node also writes stack frames. The sweep reports that difference and exits nonzero.
+
+For a targeted run with the seven-entry harness, use `node tests/dogfood/native-crates.mjs <compiler> <manifest.json> <output-dir> <bun-executable> --raffel-json raffel`. This records the embedded default in the build report and checks help, version and the 37 stdio replies. Omit the final target name to include all seven programs. The 33-command CLI sweep remains a separate check.
+
+### Earlier measurement on December 14
 
 Run the original installed `src/mcp/cli.ts` with its `tsconfig.json`, Rust 1.98.0 and the 2,300,000-byte crate budget described below. The r225 Windows x64 dev build took 1,668 seconds. It built 41 libraries, 12 bridges and one executable, with zero generated packages reused. The Windows job included the compiler, Cargo, rustc and linker. Its peak was 2,889.4 MiB under the 4,096 MiB limit. Build metadata recorded `engine=none`, `externalFfi=false` and `semanticDiagnosticsAccepted=false`.
 
@@ -56,7 +78,7 @@ node scripts/run-resource-limited.mjs -- node tests/dogfood/raffel-stdio.mjs <ra
 
 Help matched all 4,793 stdout bytes and version printed `raffel-mcp version 1.1.112`. The stdio probe matched initialization, ping and the complete lists of tools (25), prompts (15), resources (50) and resource templates (6). Both processes exited successfully. The original checkout was available for file reads, including the version in `package.json`. Portability without those files remains unverified.
 
-Resume with `--call` appended to the stdio probe. The `raffel_getting_started` request with ID 8 now returns a response with a null ID. The previous build panicked when a callback returned a promise. The standalone synchronous and asynchronous handler case now passes. Inspect the exception caught by the stdio transport before it constructs the parse error. Separately, the earlier r224 JSON logger sweep matched 29 of 33 CLI cases. Recheck `new`, `new --help`, `explain` and `explain --help` for missing positional arguments. The standalone `ws` consumer also enumerated three additional constructor properties. These checks are separate from the historical seven-entry result below.
+At r225, `raffel_getting_started` returned a null ID. The earlier r224 JSON logger sweep matched 29 of 33 CLI cases. The standalone `ws` consumer also enumerated three additional constructor properties. These checks are separate from the historical seven-entry result below.
 
 ## Original entry survey
 

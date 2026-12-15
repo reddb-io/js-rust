@@ -247,7 +247,14 @@ pub(crate) fn rust_with_metrics(module: &Module) -> Result<RustEmission, String>
 
 // Binary emission has already serialized the original IR and planned
 // ownership. Normalize the same allocation instead of cloning a large IR.
-pub(crate) fn rust_owned(mut normalized: Module) -> Result<RustEmission, String> {
+pub(crate) fn rust_owned(normalized: Module) -> Result<RustEmission, String> {
+    rust_with_env_defaults(normalized, &std::collections::BTreeMap::new())
+}
+
+pub(crate) fn rust_with_env_defaults(
+    mut normalized: Module,
+    env_defaults: &std::collections::BTreeMap<String, String>,
+) -> Result<RustEmission, String> {
     let tracing = std::env::var("JS_RUST_TRACE_PHASES").is_ok_and(|value| value == "1");
     let mut stamp = std::time::Instant::now();
     let mut mark = |name: &str| {
@@ -756,7 +763,14 @@ pub(crate) fn rust_owned(mut normalized: Module) -> Result<RustEmission, String>
         } else {
             format!("{}();", module.entry)
         };
-        let entry_script = entry_script_statement(module);
+        let mut entry_script = entry_script_statement(module);
+        // Defaults apply to the program's process.env only. Never read the
+        // builder's environment or change the environment of Cargo/rustc.
+        for (name, value) in env_defaults {
+            entry_script.push_str(&format!(
+                " {{ let name = runtime::string({name:?}); if runtime::process_env_get(&name).is_none() {{ runtime::process_env_set(&name, &runtime::string({value:?})); }} }}"
+            ));
+        }
         let dispatch_exit = if exit_listeners {
             "native_process_dispatch_exit();"
         } else {

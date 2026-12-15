@@ -4269,35 +4269,9 @@ impl<'a> Lowerer<'a> {
                         loc: self.loc(node.expression()),
                     })
                 } else if self.is_async_function
-                    && self.ty(node.expression()).ok().is_some_and(|ty| {
-                        matches!(ty, Type::Union { union_id } if self.unions[union_id]
-                            .arms
-                            .iter()
-                            .any(|arm| matches!(arm, Type::Promise { .. })))
-                    })
+                    && let Some(value) = self.async_union_return(node.expression(), &ret)?
                 {
-                    // `return condition ? promise : value` in an async
-                    // function adopts either branch through PromiseResolve.
-                    // Keep the mixed owning value in NativeValue, then suspend
-                    // once and check the fulfilled result against the declared
-                    // async return ABI.
-                    let value = self.expression(node.expression())?;
-                    self.refuse_thenable(&value.ty(), node.expression())?;
-                    let value = self.coerce(value, Type::Dyn, node.expression())?;
-                    let promise = Expr::Intrinsic {
-                        name: "promise.resolve".into(),
-                        args: vec![value],
-                        r#type: Type::Promise {
-                            inner: Box::new(Type::Dyn),
-                        },
-                        loc: self.loc(node.expression()),
-                    };
-                    let awaited = Expr::Await {
-                        value: Box::new(promise),
-                        r#type: Type::Dyn,
-                        loc: self.loc(node.expression()),
-                    };
-                    Some(self.coerce(awaited, ret.clone(), node.expression())?)
+                    Some(value)
                 } else if self.is_async_function
                     && !matches!(ret, Type::Promise { .. })
                     && primitives::primitive_source(node.expression()).kind()

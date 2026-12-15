@@ -15,15 +15,39 @@ const methods = [
   ["notifications/initialized"], ["ping"], ["tools/list"], ["prompts/list"],
   ["resources/list"], ["resources/templates/list"],
 ];
-if (process.argv.includes("--call")) {
+const sweep = process.argv.includes("--sweep");
+const embedded = process.argv.includes("--embedded-json");
+if (process.argv.includes("--call") || sweep) {
   methods.push(["tools/call", { name: "raffel_getting_started", arguments: {} }]);
+}
+if (sweep) {
+  const tool = (name, args = {}, error) =>
+    methods.push(["tools/call", { name: "raffel_" + name, arguments: args }, error]);
+  for (const name of ["version", "list_guides", "list_interceptors", "list_adapters",
+    "api_patterns", "feature_catalog", "proxy_capabilities"]) tool(name);
+  tool("search", { query: "routing" });
+  for (const topic of ["quickstart", "auth", "sessions", "providers"]) tool("get_guide", { topic });
+  tool("create_server", { name: "fixture" });
+  tool("get_adapter", { name: "http" });
+  tool("get_interceptor", { name: "cache" });
+  tool("explain_error", { code: "NOT_FOUND" });
+  tool("nonexistent", {}, -32602);
+  tool("search");
+  for (const topic of ["quickstart", "auth", "sessions", "providers", "rest-api", "migration", "not-a-guide"]) {
+    methods.push(["resources/read", { uri: "raffel://guide/" + topic }]);
+  }
+  for (const name of ["create_rest_api", "add_caching", "add_rate_limiting", "missing"]) {
+    methods.push(["prompts/get", { name, arguments: {} }, name === "missing" ? -32602 : undefined]);
+  }
+  methods.push(["nosuchmethod", {}, -32601]);
 }
 
 async function run(command, args) {
   const home = mkdtempSync(join(tmpdir(), "raffel-mcp-"));
   // Use Raffel's JSON logger on both sides. Its development formatter
   // otherwise starts a JS worker before the stdio transport can open.
-  const env = { CI: "1", NO_COLOR: "1", LOG_FORMAT: "json", PATH: command === exe ? "" : process.env.PATH };
+  const env = { CI: "1", NO_COLOR: "1", PATH: command === exe ? "" : process.env.PATH };
+  if (!embedded || command !== exe) env.LOG_FORMAT = "json";
   for (const key of ["SystemRoot", "WINDIR", "SYSTEMDRIVE", "PROCESSOR_ARCHITECTURE", "COMSPEC", "PATHEXT"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
@@ -37,9 +61,9 @@ async function run(command, args) {
   const lines = rl[Symbol.asyncIterator]();
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
-  const replies = {};
+  const replies = [];
   try {
-    for (const [index, [method, params = {}]] of methods.entries()) {
+    for (const [index, [method, params = {}, expectedError]] of methods.entries()) {
       const notification = method.startsWith("notifications/");
       const id = notification ? undefined : index + 1;
       child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
@@ -48,9 +72,11 @@ async function run(command, args) {
       assert.equal(done, false, method + " closed unexpectedly " + stderr.slice(0, 500));
       const reply = JSON.parse(value);
       assert.equal(reply.jsonrpc, "2.0");
-      assert.equal(reply.id, id, method);
-      assert.ok(reply.result && !reply.error, value.slice(0, 200));
-      replies[method] = reply.result;
+      const label = [id, method, params.name || params.uri].filter(Boolean).join(" ");
+      assert.equal(reply.id, id, label + " " + value.slice(0, 180));
+      if (expectedError !== undefined) assert.equal(reply.error?.code, expectedError, label);
+      else assert.ok(reply.result && !reply.error, value.slice(0, 200));
+      replies.push({ label, method, reply });
     }
     child.stdin.end();
     assert.equal((await lines.next()).done, true, "Unexpected extra reply");
@@ -65,12 +91,13 @@ async function run(command, args) {
 }
 
 const expected = await run(process.execPath, ["--import", "tsx", join(cwd, "src/mcp/cli.ts")]);
-assert.ok(expected["tools/list"].tools.length > 0);
-if (expected["tools/call"]) {
-  assert.ok(expected["tools/call"].content.length > 0 && !expected["tools/call"].isError);
-}
+assert.ok(expected.find(item => item.method === "tools/list").reply.result.tools.length > 0);
+const firstCall = expected.find(item => item.method === "tools/call");
+if (firstCall) assert.ok(firstCall.reply.result.content.length > 0 && !firstCall.reply.result.isError);
 const actual = await run(exe, []);
-for (const method of Object.keys(expected)) {
-  assert.deepEqual(actual[method], expected[method], method);
-  console.log("MATCH", method);
+assert.equal(actual.length, expected.length);
+for (const [index, { label, reply }] of expected.entries()) {
+  assert.deepEqual(actual[index].reply, reply, label);
+  console.log("MATCH", label);
 }
+console.log("Matched", actual.length, "responses");

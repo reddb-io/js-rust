@@ -353,6 +353,29 @@ impl Lowerer<'_> {
     }
 
     fn console_argument(&mut self, value: Expr, node: Node) -> Result<Expr, String> {
+        let primitive = |ty: &Type| {
+            matches!(
+                ty,
+                Type::F64 | Type::Bigint | Type::String | Type::Bool | Type::Null | Type::Undefined
+            )
+        };
+        // A write from an indexed read can narrow an optional field to a
+        // scalar in the checker even if the slot was absent. Inspect the
+        // stored union once, before projecting the checker's expected tag.
+        if let Expr::UnionNarrow { value: source, .. } = &value
+            && matches!(
+                source.as_ref(),
+                Expr::RecordGet { .. } | Expr::ArrayGet { .. }
+            )
+            && let Type::Union { union_id } = source.ty()
+            && self.unions[union_id].arms.contains(&Type::Undefined)
+            && self.unions[union_id].arms.iter().all(primitive)
+        {
+            let Expr::UnionNarrow { value, .. } = value else {
+                unreachable!()
+            };
+            return self.console_argument(*value, node);
+        }
         if value.ty() == Type::Void {
             // A void-valued call still runs and supplies JavaScript undefined.
             return self.coerce(value, Type::Dyn, node);
@@ -404,12 +427,6 @@ impl Lowerer<'_> {
                     self.refuse(node, "non-primitive console argument values are not ported")
                 );
             }
-        };
-        let primitive = |ty: &Type| {
-            matches!(
-                ty,
-                Type::F64 | Type::Bigint | Type::String | Type::Bool | Type::Null | Type::Undefined
-            )
         };
         if !arms.iter().all(primitive) {
             if self.dynamic_erasure_reason(&value.ty()).is_some() {

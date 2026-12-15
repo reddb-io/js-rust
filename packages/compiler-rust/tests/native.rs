@@ -373,6 +373,81 @@ JSR1031 js-rust: computed class prototype write is not ported
 }
 
 #[test]
+fn embedded_env_defaults_preserve_explicit_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let entry = temp.path().join("settings.cjs");
+    fs::write(
+        &entry,
+        "console.log(process.env.JS_RUST_SETTING, process.env.JS_RUST_EXTRA);",
+    )
+    .unwrap();
+    for (name, options) in [
+        ("flat", &[][..]),
+        ("parts", &["--crate-bytes", "2300000"][..]),
+    ] {
+        let exe = binary(temp.path(), name);
+        let result = Command::new(compiler())
+            .arg("build")
+            .arg(&entry)
+            .args(options)
+            .args([
+                "--env-default",
+                "JS_RUST_SETTING=a=b",
+                "--env-default",
+                "JS_RUST_EXTRA=quoted\"value",
+            ])
+            .arg("--out")
+            .arg(&exe)
+            .env("JS_RUST_SETTING", "builder-only")
+            .output()
+            .unwrap();
+        success(&result);
+        for value in [None, Some("override"), Some("")] {
+            let mut program = Command::new(&exe);
+            program
+                .env_remove("JS_RUST_SETTING")
+                .env_remove("JS_RUST_EXTRA");
+            if let Some(override_value) = value {
+                program.env("JS_RUST_SETTING", override_value);
+            }
+            let actual = program.output().unwrap();
+            success(&actual);
+            assert_eq!(
+                actual.stdout,
+                format!("{} quoted\"value\n", value.unwrap_or("a=b")).as_bytes()
+            );
+            assert!(actual.stderr.is_empty());
+        }
+    }
+    for invalid in ["=x", "NO_VALUE", "1NAME=x", "A B=x"] {
+        let result = Command::new(compiler())
+            .arg("build")
+            .arg(&entry)
+            .args(["--env-default", invalid, "--out"])
+            .arg(binary(temp.path(), "invalid"))
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("JSRN0001"));
+    }
+    for options in [
+        ["--env-default", "SETTING=a", "--env-default", "SETTING=b"],
+        ["--env-default", "SETTING=a", "--emit", "ir"],
+    ] {
+        let result = Command::new(compiler())
+            .arg("build")
+            .arg(&entry)
+            .args(options)
+            .arg("--out")
+            .arg(binary(temp.path(), "invalid"))
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("JSRN0001"));
+    }
+}
+
+#[test]
 fn generated_constructors_require_an_exact_precompiled_body() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -3277,6 +3352,7 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-js-prototype-reflection/main.cjs",
         "rust-native-js-eager-export/main.cjs",
         "rust-native-promise-all-settled/promise-handler.ts",
+        "rust-native-promise-all-settled/optional-slot.ts",
         "rust-native-js-function-own-to-string/main.cjs",
         "rust-native-promise-all-settled/main.ts",
         "rust-native-js-reduce-spread-accumulator/main.cjs",

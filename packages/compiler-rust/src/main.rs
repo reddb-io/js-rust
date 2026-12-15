@@ -41,7 +41,7 @@ fn execute() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let command = args
         .next()
-        .ok_or("usage: js-rust build|inspect|diagnose <file.ts|file.js> [--project <tsconfig>] --out <path>; js-rust build <file> [--release] [--crate-bytes N] --out <binary>; js-rust build <file> --emit chunks|chunk-abi [--chunk-bytes N] --out <plan.json>; js-rust survey <manifest.json> --out <report.json>; js-rust builtins")?;
+        .ok_or("usage: js-rust build|inspect|diagnose <file.ts|file.js> [--project <tsconfig>] --out <path>; js-rust build <file> [--release] [--crate-bytes N] [--env-default NAME=VALUE] --out <binary>; js-rust build <file> --emit chunks|chunk-abi [--chunk-bytes N] --out <plan.json>; js-rust survey <manifest.json> --out <report.json>; js-rust builtins")?;
     // Private producer for a staged crate build. Only the parent can run
     // Cargo and publish a binary to the requested destination.
     let producer = command == "__stage-crates";
@@ -92,6 +92,7 @@ fn execute() -> Result<(), String> {
     let mut allow_semantic_errors = false;
     let mut chunk_bytes = 4 * 1024 * 1024usize;
     let mut crate_bytes = None;
+    let mut env_defaults = std::collections::BTreeMap::new();
     while let Some(arg) = args.next() {
         if arg == "--emit" {
             if command != "build" {
@@ -110,6 +111,31 @@ fn execute() -> Result<(), String> {
             out = Some(PathBuf::from(
                 args.next().ok_or("JSRN0001: missing --out value")?,
             ));
+        } else if arg == "--env-default" && command == "build" {
+            let spec = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .ok_or("JSRN0001: --env-default expects NAME=VALUE")?;
+            let (key, value) = spec
+                .split_once('=')
+                .ok_or("JSRN0001: --env-default expects NAME=VALUE")?;
+            if key.is_empty()
+                || !key.bytes().enumerate().all(|(i, c)| {
+                    c == b'_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
+                })
+            {
+                return Err("JSRN0001: invalid environment variable name".into());
+            }
+            if env_defaults.keys().any(|k: &String| {
+                if cfg!(windows) {
+                    k.eq_ignore_ascii_case(key)
+                } else {
+                    k == key
+                }
+            }) {
+                return Err(format!("JSRN0001: duplicate environment default for {key}"));
+            }
+            env_defaults.insert(key.to_owned(), value.to_owned());
         } else if arg == "--crate-bytes" && command == "build" {
             crate_bytes = Some(
                 args.next()
@@ -164,6 +190,9 @@ fn execute() -> Result<(), String> {
     }
     if release && kind != "bin" {
         return Err("JSRN0001: --release requires binary emission".into());
+    }
+    if !env_defaults.is_empty() && !matches!(kind.as_str(), "bin" | "rust") {
+        return Err("JSRN0001: --env-default requires binary or Rust emission".into());
     }
     if producer && crate_bytes.is_none() {
         return Err("JSRN0001: missing crate budget".into());
@@ -405,7 +434,7 @@ fn execute() -> Result<(), String> {
     let stage_ir = || trace_phase("IR serialization", || stage_json(parent, &module));
     let emit_rust = |module| {
         trace_phase("Rust emission", || {
-            emit::rust_owned(module).map_err(|e| format!("JSRN9001: {e}"))
+            emit::rust_with_env_defaults(module, &env_defaults).map_err(|e| format!("JSRN9001: {e}"))
         })
     };
     let (ir_path, rust_path, binary_path) = match kind.as_str() {

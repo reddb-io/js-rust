@@ -2063,6 +2063,43 @@ impl Lowerer<'_> {
         }
         supported(self, statements.last().unwrap().expression())
     }
+
+    /// Both an expression-bodied async arrow and an explicit return adopt
+    /// the live promise arm of T | Promise<T>. Project only after settlement.
+    pub(super) fn async_union_return(
+        &mut self,
+        node: Node,
+        result: &Type,
+    ) -> Result<Option<Expr>, String> {
+        let Ok(Type::Union { union_id }) = self.ty(node) else {
+            return Ok(None);
+        };
+        if !self.unions[union_id]
+            .arms
+            .iter()
+            .any(|arm| matches!(arm, Type::Promise { .. }))
+        {
+            return Ok(None);
+        }
+        let value = self.expression(node)?;
+        self.refuse_thenable(&value.ty(), node)?;
+        let value = self.coerce(value, Type::Dyn, node)?;
+        let promise = Expr::Intrinsic {
+            name: "promise.resolve".into(),
+            args: vec![value],
+            r#type: Type::Promise {
+                inner: Box::new(Type::Dyn),
+            },
+            loc: self.loc(node),
+        };
+        let awaited = Expr::Await {
+            value: Box::new(promise),
+            r#type: Type::Dyn,
+            loc: self.loc(node),
+        };
+        self.coerce(awaited, result.clone(), node).map(Some)
+    }
+
     pub(super) fn terminal_await(&mut self, node: Node, result: &Type) -> Result<Expr, String> {
         if node.is_nil() {
             return Err(self.refuse(node, "await continuation lost its syntax node"));

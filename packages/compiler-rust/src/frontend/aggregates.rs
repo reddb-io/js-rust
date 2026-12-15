@@ -1386,6 +1386,17 @@ impl Lowerer<'_> {
 
     #[track_caller]
     pub(super) fn coerce(&self, value: Expr, target: Type, node: Node) -> Result<Expr, String> {
+        // TypeScript's indexed access can omit undefined even when the
+        // destination explicitly admits it. A missing element belongs to
+        // that arm, so read the live slot before extracting a typed value.
+        if let Type::Union { union_id } = &target
+            && matches!(&value, Expr::ArrayGet { .. })
+            && self.unions[*union_id].arms.contains(&Type::Undefined)
+            && self.unions[*union_id].arms.contains(&value.ty())
+            && let Some(slot) = self.raw_array_element(&value, node)
+        {
+            return self.coerce(slot, target, node);
+        }
         // `const absent = keys()[9]` in JavaScript: the read is dynamic and the
         // checker's element view (string) excludes the absent value the slot
         // (`string | undefined`) admits. Check the live value against the slot
