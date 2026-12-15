@@ -7,6 +7,7 @@ mod frontend;
 mod incremental;
 mod ir;
 mod project;
+mod rewrite;
 mod string_builtins;
 mod survey;
 
@@ -42,7 +43,7 @@ fn execute() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let command = args
         .next()
-        .ok_or("usage: js-rust build|inspect|diagnose <file.ts|file.js> [--project <tsconfig>] --out <path>; js-rust build <file> [--release] [--crate-bytes N] [--env-default NAME=VALUE] --out <binary>; js-rust build <file> --emit chunks|chunk-abi [--chunk-bytes N] --out <plan.json>; js-rust survey <manifest.json> --out <report.json>; js-rust builtins")?;
+        .ok_or("usage: js-rust build <file> [--output bin|library.rs|directory] [--project <tsconfig>]; js-rust build <file> [--release] [--crate-bytes N] [--env-default NAME=VALUE] [--out <binary>]; js-rust build <file> --emit ir|rust|chunks|chunk-abi --out <path>; js-rust inspect|diagnose <file> --out <report.json>; js-rust survey <manifest.json> --out <report.json>; js-rust builtins")?;
     // Private producer for a staged crate build. Only the parent can run
     // Cargo and publish a binary to the requested destination.
     let producer = command == "__stage-crates";
@@ -83,6 +84,8 @@ fn execute() -> Result<(), String> {
     }
     let mut kind = String::from("bin");
     let mut out = None;
+    let mut output = None;
+    let mut explicit_emit = false;
     let mut project_path = None;
     let mut max_units = 100usize;
     let mut start_unit = 0usize;
@@ -92,10 +95,12 @@ fn execute() -> Result<(), String> {
     let mut release = false;
     let mut allow_semantic_errors = false;
     let mut chunk_bytes = 4 * 1024 * 1024usize;
+    let mut explicit_chunks = false;
     let mut crate_bytes = None;
     let mut env_defaults = std::collections::BTreeMap::new();
     while let Some(arg) = args.next() {
         if arg == "--emit" {
+            explicit_emit = true;
             if command != "build" {
                 return Err("JSRN0001: --emit is only for build".into());
             }
@@ -108,6 +113,15 @@ fn execute() -> Result<(), String> {
             project_path = Some(PathBuf::from(
                 args.next().ok_or("JSRN0001: missing --project value")?,
             ));
+        } else if arg == "--output" && command == "build" {
+            if output.is_some() {
+                return Err("JSRN0001: duplicate --output".into());
+            }
+            let value = args
+                .next()
+                .filter(|s| !s.is_empty() && !s.to_string_lossy().starts_with("--"))
+                .ok_or("JSRN0001: missing --output value")?;
+            output = Some(PathBuf::from(value));
         } else if arg == "--out" {
             out = Some(PathBuf::from(
                 args.next().ok_or("JSRN0001: missing --out value")?,
@@ -145,6 +159,7 @@ fn execute() -> Result<(), String> {
                     .ok_or("JSRN0001: --crate-bytes expects a positive integer")?,
             );
         } else if arg == "--chunk-bytes" && command == "build" {
+            explicit_chunks = true;
             chunk_bytes = args
                 .next()
                 .and_then(|arg| arg.to_str().and_then(|value| value.parse().ok()))
@@ -201,7 +216,38 @@ fn execute() -> Result<(), String> {
     if crate_bytes.is_some() && kind != "bin" {
         return Err("JSRN0001: --crate-bytes requires binary emission".into());
     }
-    let out = out.ok_or("JSRN0001: --out is required")?;
+    if output.is_some() && explicit_emit {
+        return Err("JSRN0001: choose --output or --emit with --out".into());
+    }
+    if let Some(destination) = output.filter(|p| p.as_os_str() != "bin") {
+        if out.is_some()
+            || crate_bytes.is_some()
+            || explicit_chunks
+            || release
+            || allow_semantic_errors
+            || !env_defaults.is_empty()
+            || producer
+        {
+            return Err(
+                "JSRN0001: Rust rewrite requires checked sources and no binary or --out options"
+                    .into(),
+            );
+        }
+        return rewrite::run(&input, project_path.as_deref(), destination);
+    }
+    let binary_only = command == "build" && kind == "bin" && out.is_none();
+    let out = match out {
+        Some(out) => out,
+        None if command == "build" && kind == "bin" && !producer => {
+            let mut name = input
+                .file_stem()
+                .ok_or("JSRN0001: invalid entry name")?
+                .to_owned();
+            name.push(std::env::consts::EXE_SUFFIX);
+            PathBuf::from(name)
+        }
+        None => return Err("JSRN0001: --out is required".into()),
+    };
     let out = if out.is_absolute() {
         out
     } else {
@@ -212,7 +258,11 @@ fn execute() -> Result<(), String> {
     if fs::canonicalize(&out).is_ok_and(|path| path == input) {
         return Err("JSRN0001: output would overwrite the input".into());
     }
-    if command == "build"
+    if binary_only {
+        check_implicit_binary(&out)?;
+    }
+    if !binary_only
+        && command == "build"
         && kind == "bin"
         && (out.with_extension("rs") == out || out.with_extension("ir.json") == out)
     {
@@ -351,7 +401,7 @@ fn execute() -> Result<(), String> {
                 limit,
             )
         })?;
-        report(publish_binary(&out, &binary, ir, rs)?);
+        report(publish_binary(&out, &binary, ir, rs, binary_only)?);
         return Ok(());
     }
     // Physical Rust modules need the complete chunk plan. Their diagnostic
@@ -397,6 +447,7 @@ fn execute() -> Result<(), String> {
                 &binary,
                 ir.expect("binary sidecar").into_temp_path(),
                 rust.into_temp_path(),
+                binary_only,
             )?);
         }
         Ok(())
@@ -522,6 +573,7 @@ fn execute() -> Result<(), String> {
             &binary,
             ir.expect("physical binary sidecar").into_temp_path(),
             file.into_temp_path(),
+            binary_only,
         )?);
         return Ok(());
     }
@@ -564,17 +616,49 @@ fn native_target() -> PathBuf {
 
 type Artifacts = (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>);
 
+// The implicit destination may already be a source file (especially on
+// platforms with no executable suffix). Require an explicit --out there.
+fn check_implicit_binary(out: &Path) -> Result<(), String> {
+    use std::io::{ErrorKind, Read};
+    let metadata = match fs::symlink_metadata(out) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("JSRN0001: {}: {e}", out.display())),
+        Ok(m) => m,
+    };
+    let mut header = [0; 4];
+    if metadata.is_file()
+        && fs::File::open(out)
+            .and_then(|mut f| f.read_exact(&mut header))
+            .is_ok()
+        && (header.starts_with(b"MZ")
+            || &header == b"\x7fELF"
+            || matches!(u32::from_le_bytes(header), 0xfeedfacf | 0xfeedface))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "JSRN0001: refusing to overwrite {} by default, choose --out explicitly",
+        out.display()
+    ))
+}
+
 fn publish_binary(
     out: &Path,
     binary: &Path,
     ir_file: tempfile::TempPath,
     rust_file: tempfile::TempPath,
+    binary_only: bool,
 ) -> Result<Artifacts, String> {
     let parent = out.parent().ok_or("output has no parent")?;
     let ir_path = out.with_extension("ir.json");
     let rust_path = out.with_extension("rs");
     let staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     fs::copy(binary, staged.path()).map_err(|e| e.to_string())?;
+    if binary_only {
+        check_implicit_binary(out)?;
+        staged.persist(out).map_err(|e| e.to_string())?;
+        return Ok((None, None, Some(out.into())));
+    }
     ir_file.persist(&ir_path).map_err(|e| e.to_string())?;
     rust_file.persist(&rust_path).map_err(|e| e.to_string())?;
     staged.persist(out).map_err(|e| e.to_string())?;

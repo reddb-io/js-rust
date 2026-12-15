@@ -62,6 +62,7 @@ mod functions;
 mod generators;
 mod helpers;
 pub mod inspect;
+pub(crate) mod rewrite;
 mod inspector_session;
 mod intl;
 mod json_functions;

@@ -12,6 +12,32 @@ fn literal_text(node: Node) -> Option<String> {
     std::str::from_utf8(&bytes).ok().map(str::to_owned)
 }
 
+// The callback keeps detached syntax within the lifetime of the parser.
+pub(super) fn with_expression<T>(
+    text: String,
+    lower: impl FnOnce(Node) -> T,
+) -> Result<T, &'static str> {
+    let parsed = parse_source_file(
+        &SourceFileParseOptions {
+            file_name: "eval.js".into(),
+            ..Default::default()
+        },
+        FileText::new(text, true),
+        ScriptKind::JS,
+    );
+    if !parsed.diagnostics.is_empty() || !parsed.js_diagnostics.is_empty() {
+        return Err("eval source is not valid JavaScript");
+    }
+    let statements = parsed.root.statements().into_iter().collect::<Vec<_>>();
+    let [statement] = statements.as_slice() else {
+        return Err("eval requires one supported expression");
+    };
+    if statement.kind() != SyntaxKind::ExpressionStatement {
+        return Err("eval declarations are not ported");
+    }
+    Ok(lower(statement.expression()))
+}
+
 impl Lowerer<'_> {
     // Fold only side-effect-free strings. Bound both the alias chain and the
     // expanded source so repeated concatenation cannot exhaust the build.
@@ -97,25 +123,8 @@ impl Lowerer<'_> {
         if self.eval_text(*source, &mut text, &mut 512).is_none() {
             return Err(self.refuse(site, "eval source must be known at build time"));
         }
-        let parsed = parse_source_file(
-            &SourceFileParseOptions {
-                file_name: "eval.js".into(),
-                ..Default::default()
-            },
-            FileText::new(text, true),
-            ScriptKind::JS,
-        );
-        if !parsed.diagnostics.is_empty() || !parsed.js_diagnostics.is_empty() {
-            return Err(self.refuse(site, "eval source is not valid JavaScript"));
-        }
-        let statements = parsed.root.statements().into_iter().collect::<Vec<_>>();
-        let [statement] = statements.as_slice() else {
-            return Err(self.refuse(site, "eval requires one supported expression"));
-        };
-        if statement.kind() != SyntaxKind::ExpressionStatement {
-            return Err(self.refuse(site, "eval declarations are not ported"));
-        }
-        let value = self.eval_expression(statement.expression(), site)?;
+        let value = with_expression(text, |expr| self.eval_expression(expr, site))
+            .map_err(|message| self.refuse(site, message))??;
         self.coerce(value, Type::Dyn, site).map(Some)
     }
 

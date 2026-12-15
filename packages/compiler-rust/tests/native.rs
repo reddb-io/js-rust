@@ -1,6 +1,8 @@
 //! Node is exclusively the differential oracle, never a compiler dependency.
 #[path = "native/incremental.rs"]
 mod incremental;
+#[path = "native/rewrite.rs"]
+mod rewrite;
 
 use std::{
     fs,
@@ -3358,6 +3360,7 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-promise-all-settled/optional-slot.ts",
         "rust-native-static-eval/main.cjs",
         "rust-native-static-eval/typed.ts",
+        "rust-native-rewrite/main.mjs",
         "rust-native-js-function-own-to-string/main.cjs",
         "rust-native-promise-all-settled/main.ts",
         "rust-native-js-reduce-spread-accumulator/main.cjs",

@@ -4,6 +4,25 @@ js-rust is a native compiler written in Rust. Its source adapter links a pinned 
 
 The pipeline is source ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ checked source frontend ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ js-rust IR v13 ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ native IR validation ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Rust source ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Cargo/rustc ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ executable. There is no TypeScript/Go compiler fallback and no JavaScript engine. Cargo and the Rust linker/toolchain are required to build output binaries. Primitive numeric formatting uses the Rust `ryu-js` crate, already fetched with the compiler dependency graph; output builds run offline.
 
+## Choosing an output
+
+Use the native driver directly or replace `js-rust` with `pnpm js-rust:native` from the repository root.
+
+```sh
+js-rust build main.js
+js-rust build main.js --output bin
+js-rust build src/library.ts --output rewrite.rs
+js-rust build src/library.ts --output rewrite/
+```
+
+The first two commands build a native executable with the runtime and reachable dependencies. The default destination is the entry stem in the current directory, such as `main.exe` on Windows or `main` on Unix. This mode publishes only the executable. Use `--out <binary>` for an explicit binary name and the existing IR and backend Rust sidecars. The separate `--emit rust --out program.rs` interface emits the complete backend translation for inspection.
+
+For migration, `--output <file.rs>` writes one editable library with inline Rust modules. A directory path produces one Rust file per local source module, preserving paths relative to their common ancestor. The entry file is the library root. In either layout the JSON report gives its `rustPath`. For example, check the single file with `rustc --edition=2024 --crate-type=lib --emit=metadata rewrite.rs`. An existing directory, a new extensionless path, a trailing slash or a quoted `'rewrite/*'` selects the directory layout. Use `bin/` for a directory literally named `bin`.
+
+The migration pass follows static imports, named re-exports and supported CommonJS bindings from the entry. It keeps unused public functions in those files. It omits type-only files and third-party implementations. Calls to external packages become methods of a generated `Dependencies` trait. Supply the adapter in the receiving Rust project. The report lists external specifiers and type assumptions. A repeat export skips identical files and refuses to overwrite handwritten or edited files. It never deletes files from a previous export.
+
+This first migration pass supports synchronous scalar functions, arrow functions, literal constants, local bindings, conditionals, arithmetic, templates, selected string and Math operations, and direct `eval` of a supported expression made from string literals. It requires checked TypeScript. For untyped JavaScript it specializes parameters based on usage, defaulting to `f64` when ambiguous. Review those choices, numeric formatting, Unicode behavior and external signatures before adopting the code. Unsupported constructs such as top-level side effects, objects, async functions and runtime-generated source produce a diagnostic. The exporter checks Rust syntax. Compile and test the result in the receiving project to verify types and behavior.
+
 ## Architecture and phase boundaries
 
 The Rust executable is the destination compiler. The previous CLI, checker bridge and emitters remain an explicit compatibility/reference path while coverage is migrated. Code generation never delegates a refused Rust build to that path. Developer commands are `pnpm build:compiler-rust`, `pnpm test:compiler-rust`, `pnpm js-rust:native --version` and `pnpm js-rust:legacy ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦`; `pnpm js-rust` retains its existing compatibility behavior until the distribution cutover is validated. Installed native programs use the Rust binary directly; pnpm/Node is only a developer launcher or test oracle here.
