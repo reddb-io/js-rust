@@ -569,6 +569,9 @@ pub(crate) fn rust_with_env_defaults(
             function_name(&function.name),
             rust_type(function.call_result(), module)
         ));
+        if module.capture_frames && !function.name.starts_with("native_") {
+            output.push_str(&classes::frame_guard(function, module));
+        }
         if function.generator.is_some() {
             generators::body(function, module, &mut output);
             output.push_str("}\n");
@@ -2368,6 +2371,9 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
             expr(&args[0], function, module),
             expr(&args[1], function, module),
         ),
+        Expr::LibCall { r#fn, args, .. } if r#fn == "querystring.parse" => {
+            format!("native_querystring_parse({})", expr(&args[0], function, module))
+        }
         Expr::LibCall { r#fn, args, .. } if r#fn == "querystring.stringify" => format!(
             "runtime::querystring_stringify(&({}), &runtime::string(\"&\"), &runtime::string(\"=\"))",
             expr(&args[0], function, module),
@@ -2376,6 +2382,11 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
             if r#fn == "http.incomingMessageConstructor" && args.is_empty() =>
         {
             "NativeValue::HttpIncomingMessageConstructor".into()
+        }
+        Expr::LibCall { r#fn, args, .. }
+            if r#fn == "http.serverResponseConstructor" && args.is_empty() =>
+        {
+            "NativeValue::HttpServerResponseConstructor".into()
         }
         Expr::LibCall { r#fn, args, .. } if r#fn == "dns.resolveMx" => format!(
             "native_dns_resolve_mx({})",

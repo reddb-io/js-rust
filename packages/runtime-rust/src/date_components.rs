@@ -1,5 +1,9 @@
 pub fn date_new_components(y: f64, mo: f64, d: f64, h: f64, mi: f64, sec: f64, ms: f64) -> f64 {
     let local = date_components_ms(y, mo, d, h, mi, sec, ms);
+    date_from_local_ms(local)
+}
+
+fn date_from_local_ms(local: f64) -> f64 {
     // IANA zone changes include a skipped day (Apia). Probe both sides of a
     // two-day window, retaining second-precision historical offsets.
     let window = 172_800_000.0;

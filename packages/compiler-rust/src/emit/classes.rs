@@ -59,6 +59,56 @@ fn has_registry_brand(module: &Emission<'_>, class_name: &str) -> bool {
 }
 
 pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
+    if let Some(index) = module.classes.iter().position(|class| class.name == "native_builtin_TextEncoder") {
+        writeln!(output, "fn native_is_text_encoder(value: &NativeValue) -> bool {{ matches!(value, NativeValue::Instance(object) if instance_is_{index}(object.clone())) }}").unwrap();
+    } else {
+        output.push_str("fn native_is_text_encoder(_: &NativeValue) -> bool { false }\n");
+    }
+    output.push_str(include_str!("stack_capture_support.rs"));
+    if let Some(index) = module.classes.iter().position(|class| class.name == "%Error") {
+        writeln!(output, "fn native_stack_option(name: &str) -> Option<NativeValue> {{ native_class_get(NativeClass({index}), &runtime::string(name)) }}").unwrap();
+    } else {
+        output.push_str("fn native_stack_option(_: &str) -> Option<NativeValue> { None }\n");
+    }
+    output.push_str("fn native_stack_exclusion(index: usize) -> Option<&'static str> { match index {\n");
+    if module.capture_frames {
+        for (index, function) in module.functions.iter().enumerate() {
+            if !function.name.starts_with("native_") {
+                writeln!(output, "{index} => Some({:?}),", function.name).unwrap();
+            }
+        }
+    }
+    output.push_str("_ => None } }\n");
+    output.push_str("fn native_builtin_error_call(callee: &NativeValue, args: &[NativeValue]) -> Option<NativeValue> {\n");
+    if module.classes.iter().any(|class| class.name == "%Error") {
+        output.push_str("let class = native_value_class(callee)?; let object = match class.0 {\n");
+        for (index, _) in module.classes.iter().enumerate().filter(|(_, class)| class.runtime) {
+            writeln!(output, "{index} => instance_allocate_{index}(class),").unwrap();
+        }
+        output.push_str(r#"_ => return None,
+        };
+        if let Some(message) = args.first().filter(|v| !matches!(v, NativeValue::Undefined)) {
+            let text = native_value_string(message.clone());
+            object.with_mut(|data| data.error.as_mut().unwrap().message = NativeValue::String(text));
+        }
+        if let Some(options) = args.get(1)
+            && matches!(options, NativeValue::Record(..) | NativeValue::Object(_))
+            && native_value_has_key(options.clone(), runtime::string("cause")) {
+            let cause = native_value_get(options.clone(), runtime::string("cause"));
+            object.with_mut(|data| data.error.as_mut().unwrap().own.push((runtime::string("cause"), cause)));
+        }
+        runtime::error_capture_stack_gc(&object, None);
+        Some(NativeValue::Instance(object))
+        "#);
+    } else {
+        output.push_str("None");
+    }
+    output.push_str("}\n");
+    if let Some(index) = module.classes.iter().position(|class| class.name == "native_builtin_WeakMap") {
+        writeln!(output, "fn native_new_weak_map() -> NativeValue {{ NativeValue::Instance(instance_allocate_{index}(NativeClass({index}))) }}").unwrap();
+    } else {
+        output.push_str("fn native_new_weak_map() -> NativeValue { runtime::throw_type_error(\"WeakMap storage not available\".into()) }\n");
+    }
     if module.classes.is_empty() {
         output.push_str("fn native_value_instanceof_ordinary(value: NativeValue, constructor: NativeValue) -> bool { if let Some(result) = native_builtin_instanceof(&value, &constructor) { return result; } if !native_value_is_function(&constructor) { native_instanceof_not_callable(&constructor) } native_ordinary_instanceof(&value, &constructor) }\nfn native_instanceof_not_callable(constructor: &NativeValue) -> ! { if native_value_test(constructor, \"objectInstance\") { runtime::throw_type_error(\"Right-hand side of 'instanceof' is not callable\".into()) } else { runtime::throw_type_error(\"Right-hand side of 'instanceof' is not an object\".into()) } }\n");
         output.push_str("fn native_dom_event_method(_: &NativeValue, _: &str) -> bool { false }\nfn native_dom_event_invoke(_: &NativeValue, _: &str) -> Option<NativeValue> { None }\n");
@@ -68,6 +118,7 @@ fn native_value_is_stream(_: &NativeValue) -> bool { false }\nfn native_value_st
         output.push_str("fn native_weak_map_owner(_: &NativeValue) -> Option<()> { None }\nfn native_weak_map_invoke(_: &NativeValue, _: &str, _: &[NativeValue]) -> Option<NativeValue> { None }\n");
         output.push_str("fn native_emitter_method(_: &NativeValue, _: &str) -> bool { false }\nfn native_emitter_invoke(_: &NativeValue, _: &str, _: &[NativeValue]) -> Option<NativeValue> { None }\nfn native_emitter_property(_: &NativeValue, _: &runtime::JsString) -> Option<NativeValue> { None }\nfn native_emitter_method_name(_: u8) -> &'static str { \"emit\" }\n");
         output.push_str("fn native_instance_error_names(_: &NativeValue, _: &mut Vec<runtime::JsString>) {}\n");
+        output.push_str("fn native_emitter_invoke_impl(_: &NativeValue, _: &str, _: &[NativeValue], _: bool) -> Option<NativeValue> { None }\n");
         output.push_str("fn native_is_event_emitter_prototype_value(_: &runtime::Gc<NativeRecordData>) -> bool { false }\n");
         return;
     }
@@ -141,6 +192,13 @@ fn native_class_has_method(class: NativeClass, name: &str) -> bool { let mut cur
         }
     }
     output.push_str(") }\nfn native_value_error_string(value: &NativeValue) -> Option<runtime::JsString> { match value { NativeValue::Instance(object) if object.with(|o| o.error.is_some()) => Some(error_string(object.clone())), _ => None } }\nfn native_value_is_instance(value: &NativeValue) -> bool { matches!(value, NativeValue::Instance(_)) }\nfn native_value_is_stream(value: &NativeValue) -> bool { matches!(value, NativeValue::Instance(object) if native_class_is_stream(object.with(|object| object.class))) }\nfn native_value_stream_destroy(value: &NativeValue, args: &[NativeValue]) -> Option<NativeValue> { let NativeValue::Instance(object) = value else { return None; }; if !native_class_is_stream(object.with(|object| object.class)) { return None; } let _ = native_node_stream_destroy(object.clone(), args.first().cloned().unwrap_or(NativeValue::Undefined)); Some(value.clone()) }\n");
+    output.push_str("fn native_runtime_error_class(class: NativeClass) -> bool { matches!(native_class_layout(class), usize::MAX");
+    for (index, class) in module.classes.iter().enumerate() {
+        if class.runtime {
+            write!(output, " | {index}").unwrap();
+        }
+    }
+    output.push_str(") }\n");
     output.push_str("fn native_class_is_error(class: NativeClass) -> bool { matches!(native_class_layout(class), usize::MAX");
     for (index, class) in module.classes.iter().enumerate() {
         if class.name == "%Error" {
@@ -380,6 +438,18 @@ fn native_class_has_method(class: NativeClass, name: &str) -> bool { let mut cur
 /// Capture the original construction site before the Error escapes. Positions
 /// in the source IR are byte offsets. JS columns count UTF-16 code units.
 fn capture_site(loc: &crate::ir::Loc, function: &Function, module: &Emission<'_>) -> String {
+    let frame = source_frame(loc, function, module);
+    if frame.is_empty() { return frame; }
+    format!("{{ let _site = {frame}; runtime::error_capture_stack_gc(&object, None); }}")
+}
+
+pub(super) fn frame_guard(function: &Function, module: &Emission<'_>) -> String {
+    let frame = source_frame(&function.loc, function, module);
+    if frame.is_empty() { return frame; }
+    format!("let _source_frame = {frame};\n")
+}
+
+fn source_frame(loc: &crate::ir::Loc, function: &Function, module: &Emission<'_>) -> String {
     if !module.capture_errors {
         return String::new();
     }
@@ -396,7 +466,8 @@ fn capture_site(loc: &crate::ir::Loc, function: &Function, module: &Emission<'_>
         .and_then(|(_, rest)| rest.split(['(', '<', ' ']).next())
         .filter(|name| !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$')))
         .unwrap_or("");
-    format!("{{ let _site = runtime::source_stack_push({:?}, {name:?}, {:?}, {line}, {column}); runtime::error_capture_stack_gc(&object, None); }}", function.name, loc.file)
+    let name = module.function_names.get(&function.name).map(|item| item.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(name);
+    format!("runtime::source_stack_push({:?}, {name:?}, {:?}, {line}, {column})", function.name, loc.file)
 }
 
 pub(super) fn expression(
@@ -885,14 +956,9 @@ pub(super) fn expression(
             )
         }
         Expr::LibCall { r#fn, args, .. } if r#fn == "error.captureStackTrace" => {
-            let constructor = args
-                .get(1)
-                .map(|value| format!("let _constructor = {};", expr(value, function, module)))
-                .unwrap_or_default();
-            format!(
-                "{{ let _target = {}; {constructor} }}",
-                expr(&args[0], function, module)
-            )
+            let boxed = |value: &Expr| values::boxed(&value.ty(), &expr(value, function, module), module);
+            let constructor = args.get(1).map(boxed).unwrap_or_else(|| "NativeValue::Undefined".into());
+            format!("native_capture_stack({}, {constructor})", boxed(&args[0]))
         }
         Expr::LibCall { r#fn, args, .. } if r#fn == "error.stack" => {
             format!(

@@ -1,3 +1,29 @@
+// Node exposes parsed pairs as own data properties on a null-prototype
+// dictionary. Repeated key values remain arrays in insertion order.
+fn native_querystring_parse(input: NativeValue) -> NativeValue {
+    let mut entries = Vec::new();
+    if let NativeValue::String(text) = input {
+        let pairs = runtime::querystring_parse(
+            &text, &runtime::string("&"), &runtime::string("="), 1000.,
+        );
+        for (key, value) in runtime::map_string_entries_js_order(&pairs) {
+            let value = match value {
+                runtime::QuerystringParsedValue::String(value) => NativeValue::String(value),
+                runtime::QuerystringParsedValue::Strings(values) => NativeValue::Array(
+                    runtime::array_new(runtime::array_values(&values).into_iter().map(NativeValue::String).collect()),
+                ),
+            };
+            entries.push((key, value));
+        }
+    }
+    NativeValue::Object(runtime::Gc::new(NativeMap {
+        null_prototype: true,
+        symbol_properties: None,
+        entries,
+        hash_index: NativeHashIndex::default(),
+    }))
+}
+
 // Native erased Map operations retain owning handles; no source execution.
 fn native_value_same_key(a: &NativeValue, b: &NativeValue) -> bool {
     native_value_eq(a, b)
@@ -206,34 +232,6 @@ fn native_value_method(recv: NativeValue, method: &str) -> NativeValue {
         && matches!(
             method,
             "get" | "has" | "append" | "set" | "delete" | "forEach"
-        )
-    {
-        return recv;
-    }
-    if matches!(&recv, NativeValue::Date(_))
-        && matches!(
-            method,
-            "toString"
-                | "toISOString"
-                | "getTime"
-                | "valueOf"
-                | "getFullYear"
-                | "getUTCFullYear"
-                | "getMonth"
-                | "getUTCMonth"
-                | "getDate"
-                | "getUTCDate"
-                | "getDay"
-                | "getUTCDay"
-                | "getHours"
-                | "getUTCHours"
-                | "getMinutes"
-                | "getUTCMinutes"
-                | "getSeconds"
-                | "getUTCSeconds"
-                | "getMilliseconds"
-                | "getUTCMilliseconds"
-                | "getTimezoneOffset"
         )
     {
         return recv;
@@ -454,37 +452,6 @@ fn native_value_invoke(
             _ => runtime::throw_type_error(format!("{} is not a function", name)),
         };
     }
-    if let NativeValue::Date(value) = &recv {
-        let milliseconds = runtime::date_value_time(value);
-        return match method {
-            "toString" => NativeValue::String(runtime::date_value_to_string(value)),
-            "toISOString" => NativeValue::String(runtime::date_to_iso(milliseconds)),
-            "getTime" | "valueOf" => NativeValue::Number(milliseconds),
-            "getFullYear" => NativeValue::Number(runtime::date_get_full_year(milliseconds, false)),
-            "getUTCFullYear" => {
-                NativeValue::Number(runtime::date_get_full_year(milliseconds, true))
-            }
-            "getMonth" => NativeValue::Number(runtime::date_get_month(milliseconds, false)),
-            "getUTCMonth" => NativeValue::Number(runtime::date_get_month(milliseconds, true)),
-            "getDate" => NativeValue::Number(runtime::date_get_date(milliseconds, false)),
-            "getUTCDate" => NativeValue::Number(runtime::date_get_date(milliseconds, true)),
-            "getDay" => NativeValue::Number(runtime::date_get_day(milliseconds, false)),
-            "getUTCDay" => NativeValue::Number(runtime::date_get_day(milliseconds, true)),
-            "getHours" => NativeValue::Number(runtime::date_get_hours(milliseconds, false)),
-            "getUTCHours" => NativeValue::Number(runtime::date_get_hours(milliseconds, true)),
-            "getMinutes" => NativeValue::Number(runtime::date_get_minutes(milliseconds, false)),
-            "getUTCMinutes" => NativeValue::Number(runtime::date_get_minutes(milliseconds, true)),
-            "getSeconds" => NativeValue::Number(runtime::date_get_seconds(milliseconds, false)),
-            "getUTCSeconds" => NativeValue::Number(runtime::date_get_seconds(milliseconds, true)),
-            "getMilliseconds" | "getUTCMilliseconds" => {
-                NativeValue::Number(runtime::date_get_milliseconds(milliseconds))
-            }
-            "getTimezoneOffset" => {
-                NativeValue::Number(runtime::date_get_timezone_offset(milliseconds))
-            }
-            _ => runtime::throw_type_error(format!("{} is not a function", name)),
-        };
-    }
     if let NativeValue::WebBytesStream(stream) = &recv {
         return match method {
             "getReader" if args.is_empty() => {
@@ -572,6 +539,11 @@ fn native_value_invoke(
             }
             _ => runtime::throw_type_error(format!("{} is not a function", name)),
         };
+    }
+    if native_value_is_function(&holder) && matches!(method, "call" | "apply" | "bind")
+        && let Some(own) = native_function_shadow(&holder, &runtime::string(method))
+    {
+        return native_value_call_with_this(own, holder, args, name);
     }
     if native_value_is_function(&holder) && method == "bind" {
         return native_bind(holder, args);
@@ -693,4 +665,66 @@ fn native_map_for_each(map: &NativeValue, owner: NativeValue, args: Vec<NativeVa
         native_value_call_with_this(callback.clone(), this_arg.clone(), vec![value, key, owner.clone()], "Map.forEach");
     }
     NativeValue::Undefined
+}
+
+const NATIVE_DATE_METHODS: &[&str] = &["toString", "toISOString", "getTime", "valueOf", "getFullYear", "getUTCFullYear", "getMonth", "getUTCMonth", "getDate", "getUTCDate", "getDay", "getUTCDay", "getHours", "getUTCHours", "getMinutes", "getUTCMinutes", "getSeconds", "getUTCSeconds", "getMilliseconds", "getUTCMilliseconds", "getTimezoneOffset", "setTime", "setFullYear", "setMonth", "setDate", "setHours", "setMinutes", "setSeconds", "setMilliseconds", "setUTCFullYear", "setUTCMonth", "setUTCDate", "setUTCHours", "setUTCMinutes", "setUTCSeconds", "setUTCMilliseconds"];
+fn native_date_method(key: &runtime::JsString) -> Option<NativeValue> {
+    let key = key.well_formed_utf8()?;
+    NATIVE_DATE_METHODS.iter().position(|name| *name == key).map(|i| NativeValue::DateMethod(i as u8))
+}
+fn native_date_call(index: u8, receiver: NativeValue, args: Vec<NativeValue>) -> NativeValue {
+    let NativeValue::Date(ref value) = receiver else {
+        runtime::throw_type_error("this is not a Date object.".into());
+    };
+    let method = NATIVE_DATE_METHODS[index as usize];
+    if let Some(setter) = method.strip_prefix("set") {
+        let utc = setter.starts_with("UTC");
+        let first = match setter.trim_start_matches("UTC") {
+            "FullYear" => 0,
+            "Month" => 1,
+            "Date" => 2,
+            "Hours" => 3,
+            "Minutes" => 4,
+            "Seconds" => 5,
+            "Milliseconds" => 6,
+            "Time" => 7,
+            _ => unreachable!(),
+        };
+        let count = match first {
+            0..=2 => 3 - first,
+            7 => 1,
+            _ => 7 - first,
+        };
+        let args: Vec<_> = args.iter().take(count).map(native_compare_number).collect();
+        return NativeValue::Number(runtime::date_value_set(value, utc, first, &args));
+    }
+        let milliseconds = runtime::date_value_time(value);
+        match method {
+            "toString" => NativeValue::String(runtime::date_value_to_string(value)),
+            "toISOString" => NativeValue::String(runtime::date_to_iso(milliseconds)),
+            "getTime" | "valueOf" => NativeValue::Number(milliseconds),
+            "getFullYear" => NativeValue::Number(runtime::date_get_full_year(milliseconds, false)),
+            "getUTCFullYear" => {
+                NativeValue::Number(runtime::date_get_full_year(milliseconds, true))
+            }
+            "getMonth" => NativeValue::Number(runtime::date_get_month(milliseconds, false)),
+            "getUTCMonth" => NativeValue::Number(runtime::date_get_month(milliseconds, true)),
+            "getDate" => NativeValue::Number(runtime::date_get_date(milliseconds, false)),
+            "getUTCDate" => NativeValue::Number(runtime::date_get_date(milliseconds, true)),
+            "getDay" => NativeValue::Number(runtime::date_get_day(milliseconds, false)),
+            "getUTCDay" => NativeValue::Number(runtime::date_get_day(milliseconds, true)),
+            "getHours" => NativeValue::Number(runtime::date_get_hours(milliseconds, false)),
+            "getUTCHours" => NativeValue::Number(runtime::date_get_hours(milliseconds, true)),
+            "getMinutes" => NativeValue::Number(runtime::date_get_minutes(milliseconds, false)),
+            "getUTCMinutes" => NativeValue::Number(runtime::date_get_minutes(milliseconds, true)),
+            "getSeconds" => NativeValue::Number(runtime::date_get_seconds(milliseconds, false)),
+            "getUTCSeconds" => NativeValue::Number(runtime::date_get_seconds(milliseconds, true)),
+            "getMilliseconds" | "getUTCMilliseconds" => {
+                NativeValue::Number(runtime::date_get_milliseconds(milliseconds))
+            }
+            "getTimezoneOffset" => {
+                NativeValue::Number(runtime::date_get_timezone_offset(milliseconds))
+            }
+            _ => unreachable!(),
+        }
 }

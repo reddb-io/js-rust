@@ -273,6 +273,30 @@ impl Lowerer<'_> {
 
     pub(super) fn parameter_type(&mut self, node: Node, ty: Type) -> Result<Type, String> {
         let symbol = self.parameter_symbol(node);
+        // A JS callback that destructures an object or enumerates its own
+        // keys can receive a class instance. Projecting it to a record at
+        // entry loses prototype getters and can reject the instance outright.
+        if matches!(ty, Type::Record { .. })
+            && parameter_abi::is_javascript(node)
+            && node.initializer().is_nil()
+            && (node.name().kind() == SyntaxKind::ObjectBindingPattern
+                || (symbol != 0 && self.enumerates_argument(node.parent().body(), symbol)))
+        {
+            return Ok(Type::Dyn);
+        }
+        // A JS call through an erased function can supply only the required
+        // arguments. A later scalar flag may explicitly compare against
+        // false, which is observably different from an omitted argument.
+        if matches!(ty, Type::Bool | Type::F64 | Type::String)
+            && parameter_abi::is_javascript(node)
+            && node.initializer().is_nil()
+            && node.dot_dot_dot_token().is_nil()
+            && receivers::parameters(node.parent()).into_iter()
+                .take_while(|earlier| *earlier != node)
+                .any(|earlier| !earlier.initializer().is_nil())
+        {
+            return Ok(Type::Dyn);
+        }
         if self.data_bindings.contains(&symbol) {
             return Ok(Type::Dyn);
         }
@@ -281,21 +305,23 @@ impl Lowerer<'_> {
         // callable view so method dispatch observes the actual object.
         if ty == Type::String && parameter_abi::is_javascript(node)
             && node.name().kind() == SyntaxKind::Identifier
-            && node.type_().is_nil()
             && symbol != 0
-            && self.parameter_calls_regex_method(node.parent().body(), symbol)
+            && ((node.type_().is_nil() && self.parameter_calls_regex_method(node.parent().body(), symbol))
+                || self.parameter_needs_js_coercion(node.parent().body(), symbol)
+                || self.parameter_forwarded_to_predicate(node.parent().body(), symbol))
         {
             return Ok(Type::Dyn);
         }
         // An unchecked public JS callback can receive null or undefined
         // through an erased member call even when JSDoc only lists a record.
         // A leading presence check must run before any record projection.
-        if matches!(ty, Type::Record { .. } | Type::String)
+        if matches!(ty, Type::Record { .. } | Type::String | Type::Array { .. })
             && symbol != 0
             && parameter_abi::is_javascript(node)
             && node.initializer().is_nil()
             && node.name().kind() == SyntaxKind::Identifier
-            && self.has_record_presence_guard(node, symbol)
+            && (self.has_record_presence_guard(node, symbol)
+                || (matches!(ty, Type::Array { .. }) && self.guards_array_argument(node, symbol)))
         {
             return Ok(Type::Dyn);
         }
@@ -385,6 +411,106 @@ impl Lowerer<'_> {
             found
         });
         found
+    }
+
+    fn enumerates_argument(&mut self, node: Node, symbol: u32) -> bool {
+        if node.is_nil() {
+            return false;
+        }
+        if node.kind() == SyntaxKind::CallExpression
+            && node.expression().kind() == SyntaxKind::PropertyAccessExpression
+            && matches!(node.expression().name().text().as_ref(), "keys" | "entries" | "values")
+            && let Some(arg) = node.arguments().into_iter().next()
+            && arg.kind() == SyntaxKind::Identifier
+            && self.symbol(arg) == symbol
+            && self.standard_object(node.expression().expression())
+        {
+            return true;
+        }
+        let mut found = false;
+        node.for_each_child(&mut |child| {
+            found = self.enumerates_argument(child, symbol);
+            found
+        });
+        found
+    }
+
+    // JavaScript type guards often forward the original value to several
+    // predicates. Checking a JSDoc string on entry would reject inputs
+    // before the predicates could classify them.
+    fn parameter_forwarded_to_predicate(&mut self, body: Node, symbol: u32) -> bool {
+        fn forwarded(lowerer: &mut Lowerer<'_>, expr: Node, symbol: u32) -> bool {
+            if expr.is_nil() { return false; }
+            let expr = receivers::reference_node(expr);
+            match expr.kind() {
+                SyntaxKind::BinaryExpression if matches!(expr.operator_token().kind(),
+                    SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken) =>
+                    forwarded(lowerer, expr.left(), symbol) || forwarded(lowerer, expr.right(), symbol),
+                SyntaxKind::CallExpression => expr.arguments().into_iter().any(|arg|
+                    arg.kind() == SyntaxKind::Identifier && lowerer.symbol(arg) == symbol),
+                _ => false,
+            }
+        }
+        if body.is_nil() || body.kind() != SyntaxKind::Block { return false; }
+        body.statements().into_iter().any(|stmt| {
+            stmt.kind() == SyntaxKind::ReturnStatement && !stmt.expression().is_nil()
+                && stmt.expression().kind() == SyntaxKind::BinaryExpression
+                && forwarded(self, stmt.expression(), symbol)
+        })
+    }
+
+    // A JSDoc string can arrive as a boolean or another primitive in JS.
+    // Preserve it until the operator applies ToBoolean or the URI builtin
+    // applies ToString. Entry checks would reject it before coercion.
+    pub(super) fn parameter_needs_js_coercion(&mut self, node: Node, symbol: u32) -> bool {
+        if node.is_nil() { return false; }
+        if node.kind() == SyntaxKind::CallExpression
+            && node.expression().kind() == SyntaxKind::Identifier
+            && matches!(node.expression().text().as_ref(),
+                "encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent")
+            && let Some(arg) = node.arguments().into_iter().next()
+            && arg.kind() == SyntaxKind::Identifier && self.symbol(arg) == symbol
+        {
+            let callee = self.symbol(node.expression());
+            if self.primitive_symbol(callee, node.expression().text().as_ref(), None) {
+                return true;
+            }
+        }
+        let condition = match node.kind() {
+            SyntaxKind::ConditionalExpression => node.condition(),
+            SyntaxKind::PrefixUnaryExpression if node.operator() == SyntaxKind::ExclamationToken => node.operand(),
+            _ => Node::NIL,
+        };
+        if !condition.is_nil() && condition.kind() == SyntaxKind::Identifier
+            && self.checker.get_symbol_at_location(condition, false).0 == symbol
+        {
+            return true;
+        }
+        let mut found = false;
+        node.for_each_child(&mut |child| {
+            found = self.parameter_needs_js_coercion(child, symbol);
+            found
+        });
+        found
+    }
+
+    pub(super) fn guards_array_argument(&mut self, parameter: Node, symbol: u32) -> bool {
+        fn condition(lowerer: &mut Lowerer<'_>, node: Node, symbol: u32) -> bool {
+            let node = receivers::reference_node(node);
+            match node.kind() {
+                SyntaxKind::Identifier => lowerer.symbol(node) == symbol,
+                SyntaxKind::PrefixUnaryExpression if node.operator() == SyntaxKind::ExclamationToken =>
+                    condition(lowerer, node.operand(), symbol),
+                SyntaxKind::BinaryExpression if matches!(node.operator_token().kind(),
+                    SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken) =>
+                    condition(lowerer, node.left(), symbol) || condition(lowerer, node.right(), symbol),
+                _ => false,
+            }
+        }
+        let body = parameter.parent().body();
+        !body.is_nil() && body.kind() == SyntaxKind::Block
+            && body.statements().into_iter().any(|stmt| stmt.kind() == SyntaxKind::IfStatement
+                && condition(self, stmt.expression(), symbol))
     }
 
     fn has_record_presence_guard(&mut self, parameter: Node, symbol: u32) -> bool {

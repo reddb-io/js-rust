@@ -43,7 +43,7 @@ fn execute() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let command = args
         .next()
-        .ok_or("usage: js-rust build <file> [--output bin|library.rs|directory] [--project <tsconfig>]; js-rust build <file> [--release | --compact] [--pack] [--crate-bytes N] [--env-default NAME=VALUE] [--out <binary>]; js-rust build <file> --emit ir|rust|chunks|chunk-abi --out <path>; js-rust inspect|diagnose <file> --out <report.json>; js-rust survey <manifest.json> --out <report.json>; js-rust builtins")?;
+        .ok_or("usage: js-rust build <file> [--output bin|library.rs|directory] [--project <tsconfig>]; js-rust build <file> [--release | --compact] [--pack] [--crate-bytes N] [--env-default NAME=VALUE] [--function-profile file.json] [--out <binary>]; js-rust build <file> --emit ir|rust|chunks|chunk-abi --out <path>; js-rust inspect|diagnose <file> --out <report.json>; js-rust survey <manifest.json> --out <report.json>; js-rust builtins")?;
     // Private producer for a staged crate build. Only the parent can run
     // Cargo and publish a binary to the requested destination.
     let producer = command == "__stage-crates";
@@ -99,6 +99,7 @@ fn execute() -> Result<(), String> {
     let mut chunk_bytes = 4 * 1024 * 1024usize;
     let mut explicit_chunks = false;
     let mut crate_bytes = None;
+    let mut function_profile = None;
     let mut env_defaults = std::collections::BTreeMap::new();
     while let Some(arg) = args.next() {
         if arg == "--emit" {
@@ -127,6 +128,13 @@ fn execute() -> Result<(), String> {
         } else if arg == "--out" {
             out = Some(PathBuf::from(
                 args.next().ok_or("JSRN0001: missing --out value")?,
+            ));
+        } else if arg == "--function-profile" && command == "build" {
+            if function_profile.is_some() {
+                return Err("JSRN0001: duplicate --function-profile".into());
+            }
+            function_profile = Some(PathBuf::from(
+                args.next().ok_or("JSRN0001: missing --function-profile file")?,
             ));
         } else if arg == "--env-default" && command == "build" {
             let spec = args
@@ -239,6 +247,7 @@ fn execute() -> Result<(), String> {
             || explicit_chunks
             || release
             || allow_semantic_errors
+            || function_profile.is_some()
             || !env_defaults.is_empty()
             || producer
         {
@@ -425,8 +434,13 @@ fn execute() -> Result<(), String> {
     let physical =
         !producer && std::env::var("JS_RUST_NATIVE_RUST_MODULES").is_ok_and(|v| v == "1");
     // A permissive build must report its semantic diagnostics on every run.
+    // A profile is a separate source input outside the ordinary cache key.
     let mut cache =
-        if !physical && !allow_semantic_errors && matches!(kind.as_str(), "bin" | "rust") {
+        if function_profile.is_none()
+            && !physical
+            && !allow_semantic_errors
+            && matches!(kind.as_str(), "bin" | "rust")
+        {
             incremental::Cache::open(
                 incremental::Settings {
                     entry: &input,
@@ -474,11 +488,12 @@ fn execute() -> Result<(), String> {
         return publish(translation);
     }
     let module = trace_phase("frontend", || {
-        frontend::lower(
+        frontend::lower_with_profile(
             &input,
             work.path(),
             project.as_deref(),
             allow_semantic_errors,
+            function_profile.as_deref(),
         )
     })?;
     if let Some(path) = std::env::var_os("JS_RUST_TRACE_FRONTEND_IR") {

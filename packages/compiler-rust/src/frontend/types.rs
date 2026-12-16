@@ -1279,6 +1279,17 @@ impl Lowerer<'_> {
         }
         if node.parent().kind() == SyntaxKind::VariableDeclaration {
             let initializer = receivers::reference_node(node.parent().initializer());
+            if !initializer.is_nil() && initializer.kind() == SyntaxKind::ThisKeyword
+                && parameter_abi::is_javascript(node)
+                && self.instance_this.as_ref().is_none_or(|local| local.r#type == Type::Dyn)
+                && matches!(self.ty(initializer), Ok(Type::Record { .. }))
+            {
+                // A prototype method may receive a callable as this. A
+                // captured alias must retain that identity and its store.
+                self.var_types.insert(symbol, Type::Dyn);
+                self.native_dynamic_values.insert(symbol);
+                return Ok(Type::Dyn);
+            }
             if !initializer.is_nil() && initializer.kind() == SyntaxKind::CallExpression {
                 let member = receivers::reference_node(initializer.expression());
                 if member.kind() == SyntaxKind::PropertyAccessExpression
@@ -1297,6 +1308,37 @@ impl Lowerer<'_> {
         }
         if node.parent().kind() == SyntaxKind::VariableDeclaration {
             let initializer = receivers::reference_node(node.parent().initializer());
+            if !initializer.is_nil()
+                && initializer.kind() == SyntaxKind::PropertyAccessExpression
+                && initializer.expression().kind() == SyntaxKind::ThisKeyword
+                && parameter_abi::is_javascript(node)
+                && matches!(self.ty(initializer), Ok(Type::Object { .. }))
+                && {
+                    let property = self.checker.get_symbol_at_location(initializer.name(), false);
+                    property.0 != 0 && self.checker.sym(property).flags.intersects(SymbolFlags::ACCESSOR)
+                }
+            {
+                // A getter reads live state. A local used for an instanceof
+                // guard must receive the value before any nominal projection.
+                self.var_types.insert(symbol, Type::Dyn);
+                self.native_dynamic_values.insert(symbol);
+                return Ok(Type::Dyn);
+            }
+            if !initializer.is_nil()
+                && initializer.kind() == SyntaxKind::PropertyAccessExpression
+                && initializer.expression().kind() == SyntaxKind::ThisKeyword
+                && parameter_abi::is_javascript(node)
+                && let Some(Type::Object { class_name }) = self.instance_this.as_ref().map(|local| &local.r#type)
+                && self.field_type(class_name, initializer.name().text()) == Some(Type::Dyn)
+                && matches!(self.ty(initializer), Ok(Type::Array { elem }) if matches!(*elem, Type::Object { .. }))
+            {
+                // A mutable JS stack may be initialized with one subclass
+                // and later contain siblings. Preserve the field's actual
+                // array instead of creating a view restricted to the seed.
+                let ty = Type::Array { elem: Box::new(Type::Dyn) };
+                self.var_types.insert(symbol, ty.clone());
+                return Ok(ty);
+            }
             if !initializer.is_nil()
                 && initializer.kind() == SyntaxKind::PropertyAccessExpression
                 && initializer.expression().kind() == SyntaxKind::ThisKeyword

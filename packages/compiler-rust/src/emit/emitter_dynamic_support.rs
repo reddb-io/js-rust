@@ -79,6 +79,9 @@ fn native_emitter_method(recv: &NativeValue, method: &str) -> bool {
         )
 }
 fn native_emitter_invoke(recv: &NativeValue, method: &str, args: &[NativeValue]) -> Option<NativeValue> {
+    native_emitter_invoke_impl(recv, method, args, false)
+}
+fn native_emitter_invoke_impl(recv: &NativeValue, method: &str, args: &[NativeValue], borrowed: bool) -> Option<NativeValue> {
     if let Some(value) = native_weak_map_invoke(recv, method, args) {
         return Some(value);
     }
@@ -87,7 +90,15 @@ fn native_emitter_invoke(recv: &NativeValue, method: &str, args: &[NativeValue])
             return None;
         }
         owner.with(|object| object.emitter.clone().expect("checked EventEmitter owner"))
-    } else if let Some(object) = native_ordinary_emitter_object(recv) {
+    } else if let Some(object) = native_ordinary_emitter_object(recv).or_else(|| {
+        // A method installed by copying a descriptor uses its invocation
+        // receiver. Such objects need not inherit from EventEmitter.
+        if !borrowed { return None; }
+        match recv {
+            NativeValue::Object(object) | NativeValue::Record(_, object) => Some(object.clone()),
+            _ => native_function_properties(recv),
+        }
+    }) {
         if NATIVE_EMITTER_UNPORTED.contains(&method) {
             runtime::throw_error_code(
                 format!("js-rust: EventEmitter.prototype.{method} on an ordinary object is not ported"),
@@ -255,7 +266,13 @@ fn native_event_emitter_prototype_store() -> runtime::Gc<NativeRecordData> {
                 runtime::Gc::new(NativeRecordData {
                     null_prototype: false,
                     symbol_properties: None,
-                    entries: Vec::new(),
+                    // Reflectable own data properties. Avoid capturing the
+                    // shared prototype as the owner of a borrowed listener.
+                    entries: NATIVE_EMITTER_METHODS.iter().chain(NATIVE_EMITTER_UNPORTED.iter())
+                        .enumerate().map(|(index, name)| (
+                            runtime::string(name),
+                            NativeValue::EmitterMethod(Box::new(NativeValue::Undefined), index as u8)
+                        )).collect(),
                     hash_index: NativeHashIndex::default(),
                 })
             })

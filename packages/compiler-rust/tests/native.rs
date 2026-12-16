@@ -3,6 +3,10 @@
 mod incremental;
 #[path = "native/compact.rs"]
 mod compact;
+#[path = "native/dynamic_builtins.rs"]
+mod dynamic_builtins;
+#[path = "native/function_profiles.rs"]
+mod function_profiles;
 #[path = "native/rewrite.rs"]
 mod rewrite;
 
@@ -356,27 +360,25 @@ fn builtin_import_member_without_native_value_rejects() {
 }
 
 #[test]
-fn computed_class_prototype_write_refuses_when_it_runs() {
-    // Native class prototypes have fixed method tables: a computed prototype
-    // write (grpc-js's makeClientConstructor) throws JSR1031 when executed.
+fn computed_class_prototype_write_matches_node() {
     let temp = tempfile::tempdir().unwrap();
     let target = binary(temp.path(), "computed-prototype-write");
+    let input = root().join("tests/corpus/rust-native-js-computed-prototype-write/main.cjs");
     let build = Command::new(compiler())
         .arg("build")
-        .arg(root().join("tests/corpus/rust-native-js-computed-prototype-write/main.cjs"))
+        .arg(&input)
         .args(["--no-engine", "--out"])
         .arg(&target)
         .output()
         .unwrap();
     success(&build);
     let run = Command::new(&target).arg("install").output().unwrap();
-    assert_eq!(run.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&run.stdout),
-        "closed
-JSR1031 js-rust: computed class prototype write is not ported
-"
-    );
+    let expected = Command::new(oracle()).arg(&input).arg("install").output().unwrap();
+    success(&expected);
+    success(&run);
+    assert_eq!(expected.stdout, b"closed\nfunction\n");
+    assert_eq!(run.stdout, expected.stdout);
+    assert_eq!(run.stderr, expected.stderr);
 }
 
 #[test]
@@ -16852,8 +16854,29 @@ fn prototype_has_own_call_boundaries_preserve_artifacts() {
     metadata_project(temp.path());
     let input = temp.path().join("main.mts");
     let target = binary(temp.path(), "has-own-call-boundary");
+    // Numeric keys use ToPropertyKey. Keep this positive case alongside
+    // rejection of object conversions and unsupported argument lists.
+    fs::write(
+        &input,
+        "console.log(Object.prototype.hasOwnProperty.call({}, 1), Object.prototype.hasOwnProperty.call({1: true}, 1));",
+    )
+    .unwrap();
+    let build = Command::new(compiler())
+        .arg("build")
+        .arg(&input)
+        .args(["--no-engine", "--out"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    success(&build);
+    let run = Command::new(&target).output().unwrap();
+    let expected = Command::new(oracle()).arg(&input).output().unwrap();
+    success(&expected);
+    success(&run);
+    assert_eq!(run.stdout, expected.stdout);
+    assert_eq!(run.stderr, expected.stderr);
     for source in [
-        "Object.prototype.hasOwnProperty.call({}, 1);",
+        "Object.prototype.hasOwnProperty.call({}, {toString() { return 'x'; }});",
         "Object.prototype.hasOwnProperty.call({});",
         "Object.prototype.hasOwnProperty.call({}, 'x', 1);",
         "Object.prototype.hasOwnProperty.call(...[{}, 'x']);",

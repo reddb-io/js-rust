@@ -1,3 +1,4 @@
+const NATIVE_STRING_METHOD_NAMES: &[&str] = &["split", "startsWith", "slice", "includes", "endsWith", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "substring", "substr", "repeat", "charAt", "charCodeAt", "codePointAt", "indexOf", "lastIndexOf", "localeCompare", "isWellFormed", "toWellFormed", "padStart", "padEnd", "match", "replace", "normalize", "toString", "valueOf"];
 // A bound function and all of its callable views share one property store.
 // The weak-key association retains the store only while the bound value lives.
 #[derive(Clone)]
@@ -98,6 +99,24 @@ fn native_set_instance_prototype(
     let key = runtime::WeakKey::new(object);
     runtime::weak_map_set(&key, &key, NativeInstancePrototype(prototype));
 }
+fn native_set_object_prototype(value: NativeValue, prototype: NativeValue) -> NativeValue {
+    let Some(object) = native_getter_store(&value) else {
+        runtime::throw_type_error("Object.setPrototypeOf target must be an object".into())
+    };
+    if !matches!(prototype, NativeValue::Null) && native_getter_store(&prototype).is_none() {
+        runtime::throw_type_error("Object prototype may only be an Object or null".into());
+    }
+    let mut parent = native_getter_store(&prototype);
+    while let Some(store) = parent {
+        if store.ptr_eq(&object) {
+            runtime::throw_type_error("Cyclic __proto__ value".into());
+        }
+        parent = native_instance_prototype(&store).as_ref().and_then(native_getter_store);
+    }
+    object.with_mut(|data| data.null_prototype = matches!(prototype, NativeValue::Null));
+    native_set_instance_prototype(&object, prototype);
+    value
+}
 fn native_null_constructor() -> NativeValue {
     let prototype = NativeValue::Object(runtime::Gc::new(NativeMap { null_prototype: true, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() }));
     let store = runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() });
@@ -121,6 +140,27 @@ fn native_construct_null(constructor: NativeValue) -> NativeValue {
     NativeValue::Object(object)
 }
 
+fn native_function_has_key(value: &NativeValue, key: &runtime::JsString) -> bool {
+    if matches!(key.well_formed_utf8(), Some("name" | "length" | "call" | "apply" | "bind" | "caller" | "arguments"))
+        || native_object_prototype_has_key(key) {
+        return true;
+    }
+    if native_function_properties(value).is_some_and(|store| {
+        store.with(|data| data.entries.iter().any(|(own, _)| own == key))
+    }) {
+        return true;
+    }
+    if let NativeValue::Callable(function) = value {
+        if let Some(original) = function.with(native_callable_original) {
+            return native_value_has_key(original, key.clone());
+        }
+        return key == "prototype" && function.with(native_callable_target_index)
+            .and_then(native_function_metadata).is_some_and(|(_, _, ordinary)| ordinary);
+    }
+    // Built-in slots are synthesized by the native implementation.
+    !matches!(native_value_get(value.clone(), key.clone()), NativeValue::Undefined)
+}
+
 fn native_callable_get(function: runtime::Gc<NativeCallable>, key: runtime::JsString) -> NativeValue {
     let special = matches!(key.well_formed_utf8(), Some("name" | "length" | "prototype"));
     if !special {
@@ -135,6 +175,11 @@ fn native_callable_get(function: runtime::Gc<NativeCallable>, key: runtime::JsSt
         return own;
     }
     if !special {
+        if let Some(prototype) = function.with(|data| data.properties.as_ref().and_then(native_instance_prototype))
+            && !matches!(prototype, NativeValue::Null)
+        {
+            return native_prototype_get(prototype, &key, NativeValue::Callable(function));
+        }
         return NativeValue::Undefined;
     }
     // During a CommonJS cycle a consumer may see the exported function
@@ -146,7 +191,22 @@ fn native_callable_get(function: runtime::Gc<NativeCallable>, key: runtime::JsSt
         return match key.well_formed_utf8() {
             Some("name") => NativeValue::String(runtime::string(name)),
             Some("length") => NativeValue::Number(length as f64),
-            Some("prototype") if ordinary => native_function_prototype(NativeValue::Callable(function)),
+            Some("prototype") if ordinary => {
+                let string = function.with(native_callable_target_index).is_some_and(native_standard_string_function);
+                let prototype = native_function_prototype(NativeValue::Callable(function));
+                if string {
+                    for key in NATIVE_STRING_METHOD_NAMES {
+                        if !key.is_empty() {
+                            let key = runtime::string(key);
+                            native_define_ordinary_data_descriptor(&prototype, &key, runtime::DataDescriptor {
+                                value: Some(native_value_get(NativeValue::String(runtime::string("")), key.clone())),
+                                writable: Some(true), enumerable: Some(false), configurable: Some(true),
+                            });
+                        }
+                    }
+                }
+                prototype
+            }
             _ => NativeValue::Undefined,
         };
     }
@@ -227,13 +287,13 @@ fn native_value_instanceof(value: NativeValue, constructor: NativeValue) -> bool
 }
 
 fn native_ordinary_instanceof(value: &NativeValue, constructor: &NativeValue) -> bool {
-    let NativeValue::Object(object) = value else {
+    let Some(object) = native_getter_store(value) else {
         return false;
     };
     let Some(store) = native_function_properties(constructor) else {
         return false;
     };
-    let Some(NativeValue::Object(target)) = store.with(|data| {
+    let Some(target) = store.with(|data| {
         data.entries
             .iter()
             .find(|(key, _)| key == "prototype")
@@ -241,15 +301,13 @@ fn native_ordinary_instanceof(value: &NativeValue, constructor: &NativeValue) ->
     }) else {
         return false;
     };
-    let mut current = native_instance_prototype(object);
-    let mut steps = 0;
-    while let Some(NativeValue::Object(prototype)) = current {
+    let Some(target) = native_getter_store(&target) else {
+        return false;
+    };
+    let mut current = native_instance_prototype(&object);
+    while let Some(prototype) = current.as_ref().and_then(native_getter_store) {
         if prototype.ptr_eq(&target) {
             return true;
-        }
-        steps += 1;
-        if steps > 10_000 {
-            return false;
         }
         current = native_instance_prototype(&prototype);
     }
@@ -270,6 +328,20 @@ fn native_constructor_result_is_object(value: &NativeValue) -> bool {
 }
 
 fn native_construct_callable(constructor: NativeValue, args: Vec<NativeValue>) -> NativeValue {
+    if matches!(constructor, NativeValue::WebConstructor(52)) {
+        let map = native_new_weak_map();
+        if let Some(source) = args.first().filter(|v| !matches!(v, NativeValue::Null | NativeValue::Undefined)) {
+            for pair in native_value_apply_arguments(source) {
+                let key = native_value_get(pair.clone(), runtime::string("0"));
+                let value = native_value_get(pair, runtime::string("1"));
+                native_weak_map_invoke(&map, "set", &[key, value]);
+            }
+        }
+        return map;
+    }
+    if let Some(error) = native_builtin_error_call(&constructor, &args) {
+        return error;
+    }
     if matches!(constructor, NativeValue::ObjectConstructor) {
         return native_ordinary_object_construct(args);
     }
@@ -322,7 +394,7 @@ fn native_construct_callable(constructor: NativeValue, args: Vec<NativeValue>) -
         runtime::throw_type_error("value is not a constructor".into());
     }
     let prototype = match native_function_prototype(constructor.clone()) {
-        value @ (NativeValue::Object(_) | NativeValue::Record(..)) => value,
+        value if native_getter_store(&value).is_some() => value,
         _ => native_object_prototype_value(),
     };
     let object = runtime::Gc::new(NativeMap {

@@ -4732,6 +4732,12 @@ fn validate_function(
                         Err("invalid native own-property descriptors read".into())
                     };
                 }
+                if r#fn == "dyn.objectNumber" {
+                    if args.len() != 1 || args[0].ty() != Type::Dyn || *r#type != Type::F64 {
+                        return Err("invalid native numeric conversion".into());
+                    }
+                    return expr(&args[0], locals, initialized, functions, module);
+                }
                 if r#fn == "dyn.getOwnPropertyDescriptor" {
                     for arg in args {
                         expr(arg, locals, initialized, functions, module)?;

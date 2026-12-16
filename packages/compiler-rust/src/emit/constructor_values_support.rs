@@ -45,7 +45,39 @@ fn native_builtin_prototype(kind: u8) -> NativeValue {
             },
         );
     };
-    define("constructor", kind);
+    if matches!(kind, 107 | 108) {
+        let ctor = if kind == 107 { NativeValue::HttpIncomingMessageConstructor } else { NativeValue::HttpServerResponseConstructor };
+        native_define_ordinary_data_descriptor(&value, &runtime::string("constructor"), runtime::DataDescriptor {
+            value: Some(ctor), writable: Some(true), enumerable: Some(false), configurable: Some(true),
+        });
+    } else if kind == 78 {
+        for (index, name) in NATIVE_DATE_METHODS.iter().enumerate() {
+            native_define_ordinary_data_descriptor(&value, &runtime::string(name), runtime::DataDescriptor {
+                value: Some(NativeValue::DateMethod(index as u8)),
+                writable: Some(true), enumerable: Some(false), configurable: Some(true),
+            });
+        }
+        native_define_ordinary_data_descriptor(&value, &runtime::string("constructor"), runtime::DataDescriptor {
+            value: Some(NativeValue::DateConstructor),
+            writable: Some(true), enumerable: Some(false), configurable: Some(true),
+        });
+    } else if matches!(kind, 59 | 68) {
+        let end = if kind == 59 { 68 } else { 76 };
+        native_define_ordinary_getter(
+            value.clone(), NativeValue::String(runtime::string("size")),
+            NativeValue::WebConstructor(if kind == 59 { 76 } else { 77 }),
+            NativeValue::Boolean(false), NativeValue::Boolean(true),
+        );
+        native_define_ordinary_data_descriptor(&value, &runtime::string("constructor"), runtime::DataDescriptor {
+            value: Some(if kind == 59 { NativeValue::MapConstructor } else { NativeValue::SetConstructor }),
+            writable: Some(true), enumerable: Some(false), configurable: Some(true),
+        });
+        for op in kind..end {
+            define(COLLECTION_METHODS[(op - 59) as usize], op);
+        }
+    } else {
+        define("constructor", kind);
+    }
     match kind {
         12 => define("toString", 19),
         28 => define("valueOf", 29),
@@ -69,6 +101,7 @@ fn native_builtin_prototype(kind: u8) -> NativeValue {
 fn native_builtin_static(kind: u8, key: &runtime::JsString) -> NativeValue {
     let name = NATIVE_CTOR_NAMES[(kind - 40) as usize];
     match key.well_formed_utf8() {
+        Some("isView") if kind == 40 => NativeValue::WebConstructor(109),
         Some("name") => NativeValue::String(runtime::string(name)),
         Some("prototype") if kind != 56 => native_builtin_prototype(kind),
         Some("length") => NativeValue::Number(match kind {

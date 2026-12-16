@@ -131,6 +131,6 @@ fn native_util_inherits(ctor: NativeValue, super_ctor: NativeValue) -> NativeVal
             "JSR1031",
         );
     };
-    native_set_instance_prototype(&prototype, super_prototype);
+    native_set_object_prototype(NativeValue::Object(prototype), super_prototype);
     NativeValue::Undefined
 }

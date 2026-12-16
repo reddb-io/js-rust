@@ -1,0 +1,18 @@
+[
+  {
+    "name": "ajv",
+    "status": "runtime-error",
+    "peakMiB": 936.9,
+    "bytes": 19583488,
+    "sha256": "11cdcc402cdc94e3927b18525ee1f0265d1119db98f22463740fa06e82c8672d",
+    "error": "Error compiling schema, function code:\nUncaught TypeError: Dynamic Function construction is unavailable without a JavaScript engine"
+  },
+  {
+    "name": "ajv-values",
+    "status": "pass",
+    "peakMiB": 1099.6,
+    "functionSamples": 4,
+    "bytes": 20723712,
+    "sha256": "082af5fa564db395cd1a24b10beeeed71b7f429d348c8f73e025e1d2ec94f999"
+  }
+]

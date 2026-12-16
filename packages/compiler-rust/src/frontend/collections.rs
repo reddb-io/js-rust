@@ -1197,56 +1197,33 @@ impl Lowerer<'_> {
                 return self.dynamic_property_set(node, obj, key);
             }
             let obj = self.coerce(obj, Type::Dyn, member)?;
-            let key = self.dynamic_property_key_expression(member.argument_expression())?;
+            // A JS alias can hold a Symbol even when its checker type is
+            // any. Let the computed write dispatch on the live key tag.
+            let key = if parameter_abi::is_javascript(member) {
+                self.dynamic_read_key_expression(member.argument_expression())?
+            } else {
+                self.dynamic_property_key_expression(member.argument_expression())?
+            };
             return self.dynamic_property_set(node, obj, key);
         }
-        // `ServiceClientImpl.prototype[name] = methodFunc` (grpc-js's
-        // makeClientConstructor): native class prototypes have a fixed method
-        // table, so a computed prototype write evaluates its operands and then
-        // refuses explicitly when it runs.
+        // Class prototypes are ordinary objects. Preserve left-to-right
+        // evaluation of the owner, computed key and RHS, writing to the
+        // same store used by reflective method reads.
         if matches!(obj.ty(), Type::Object { .. })
             && parameter_abi::is_javascript(node)
-            && primitives::primitive_source(member.expression()).kind()
-                == SyntaxKind::PropertyAccessExpression
-            && primitives::primitive_source(member.expression())
-                .name()
-                .text()
-                == "prototype"
+            && let prototype = primitives::primitive_source(member.expression())
+            && prototype.kind() == SyntaxKind::PropertyAccessExpression
+            && prototype.name().text() == "prototype"
         {
-            let loc = self.loc(node);
-            // The prototype object has no native instance view; evaluate the
-            // class expression that owns it instead of reading it.
-            drop(obj);
-            let owner = primitives::primitive_source(member.expression()).expression();
-            let obj = self.expression(owner)?;
-            let key = self.expression(member.argument_expression())?;
-            let value = self.expression(node.right())?;
-            let refusal = Expr::LibCall {
-                r#fn: "dyn.unportedConstruct".into(),
-                args: vec![Expr::DynFrom {
-                    value: Box::new(Expr::StrLit {
-                        value: "computed class prototype write".into(),
-                        r#type: Type::String,
-                        loc: loc.clone(),
-                    }),
-                    r#type: Type::Dyn,
-                    loc: loc.clone(),
-                }],
-                r#type: Type::Dyn,
-                loc: loc.clone(),
-            };
-            return Ok(Stmt::Block {
-                body: [obj, key, value, refusal]
-                    .into_iter()
-                    .map(|expr| Stmt::Expression {
-                        expr,
-                        loc: loc.clone(),
-                    })
-                    .collect(),
-                loc,
+            let owner = self.expression(prototype.expression())?;
+            let owner = self.coerce(owner, Type::Dyn, prototype.expression())?;
+            let prototype = self.dynamic_get(prototype, owner, Expr::StrLit {
+                value: "prototype".into(), r#type: Type::String, loc: self.loc(prototype),
             });
+            let key = self.dynamic_property_key_expression(member.argument_expression())?;
+            return self.dynamic_property_set(node, prototype, key);
         }
-        if matches!(obj.ty(), Type::Object { .. }) && parameter_abi::is_javascript(node) {
+        if matches!(obj.ty(), Type::Object { .. } | Type::Classval { .. }) && parameter_abi::is_javascript(node) {
             // `this[consoleMap[i].n] = _consoleFunc(...)` (OpenTelemetry's
             // DiagConsoleLogger constructor): a JavaScript instance gains own
             // properties under computed names.
@@ -1279,7 +1256,11 @@ impl Lowerer<'_> {
                 // expando. Ordinary records share one owning property store,
                 // so perform the write through its dynamic identity. Later
                 // typed reads validate the value currently in that slot.
-                let key = self.property_key_expression(member.argument_expression())?;
+                let key = if parameter_abi::is_javascript(node) {
+                    self.dynamic_read_key_expression(member.argument_expression())?
+                } else {
+                    self.property_key_expression(member.argument_expression())?
+                };
                 let obj = self.coerce(obj, Type::Dyn, member)?;
                 return self.dynamic_property_set(node, obj, key);
             }

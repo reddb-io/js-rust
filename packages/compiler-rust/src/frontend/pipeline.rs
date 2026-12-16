@@ -260,13 +260,24 @@ enum Outcome {
     Diagnostics(Diagnostics),
 }
 
+#[cfg(test)]
 pub fn lower(
     input: &Path,
     work: &Path,
     project: Option<&Path>,
     allow_semantic_errors: bool,
 ) -> Result<Module, String> {
-    match lower_internal(input, work, project, None, allow_semantic_errors)? {
+    lower_with_profile(input, work, project, allow_semantic_errors, None)
+}
+
+pub fn lower_with_profile(
+    input: &Path,
+    work: &Path,
+    project: Option<&Path>,
+    allow_semantic_errors: bool,
+    profile: Option<&Path>,
+) -> Result<Module, String> {
+    match lower_internal(input, work, project, None, allow_semantic_errors, profile)? {
         Outcome::Module(module) => Ok(module),
         Outcome::Diagnostics(_) => unreachable!("ordinary lowering produces a module"),
     }
@@ -287,7 +298,7 @@ pub fn diagnose(
     project: Option<&Path>,
     options: DiagnosticOptions,
 ) -> Result<Diagnostics, String> {
-    match lower_internal(input, work, project, Some(options), false)? {
+    match lower_internal(input, work, project, Some(options), false, None)? {
         Outcome::Diagnostics(report) => Ok(report),
         Outcome::Module(_) => unreachable!("diagnostic lowering never produces a module"),
     }
@@ -299,6 +310,7 @@ fn lower_internal(
     project: Option<&Path>,
     diagnostic: Option<DiagnosticOptions>,
     allow_semantic_errors: bool,
+    profile: Option<&Path>,
 ) -> Result<Outcome, String> {
     if input.to_str().is_none() {
         return Err("JSRN0001: non-Unicode input paths are not ported".into());
@@ -332,8 +344,19 @@ fn lower_internal(
             eprintln!("{diagnostic}");
         }
     }
+    // Only the separate execution view can see the generated module.
+    let dispatch = profile
+        .map(|path| function_profiles::prepare(path, work))
+        .transpose()?;
     let execution = crate::trace_phase("frontend execution view", || {
-        Ok(needs_execution_view().then(|| crate::project::execution_view(options.clone())))
+        let mut opts = options.clone();
+        if let Some(file) = &dispatch {
+            let mut roots = opts.config.parsed_config.file_names.clone();
+            roots.push(file.clone());
+            opts.config = std::rc::Rc::new(opts.config.with_file_names(roots));
+        }
+        Ok((dispatch.is_some() || needs_execution_view())
+            .then(|| crate::project::execution_view(opts)))
     })?;
     if execution.is_some() {
         drop(checked_scope.take());
@@ -369,7 +392,7 @@ fn lower_internal(
             let roots = program::source_files()
                 .into_iter()
                 .map(|f| source_file_info(f).file_name.to_string())
-                .filter(|f| !is_declaration(f))
+                .filter(|f| !is_declaration(f) && Some(f) != dispatch.as_ref())
                 .collect();
             let method_demands = crate::trace_phase("frontend member demands", || {
                 declarations::member_demands(&source)
@@ -570,6 +593,9 @@ fn lower_internal(
                 })?;
                 crate::trace_phase("frontend declaration inventory", || {
                     lowerer.inventory(&plan.modules);
+                    if let Some(path) = &dispatch {
+                        lowerer.register_profile(path)?;
+                    }
                     Ok(())
                 })?;
                 crate::trace_phase("frontend enum inventory", || {
@@ -1099,6 +1125,7 @@ fn lower_internal(
         let mut dynamic_receivers_scanned = 0;
         let mut skipped_dynamic_methods = HashSet::<(usize, String)>::new();
         let mut demanded_dynamic_methods = HashSet::new();
+        let mut boxed_setters = std::collections::BTreeMap::new();
         loop {
             for (interface, names) in lowerer.classes.take_deferred_interface_methods() {
                 for (_, class) in lowerer.classes.source_class_candidates() {
@@ -1235,6 +1262,9 @@ fn lower_internal(
                 // Dynamic reads of a getter on a boxed instance (for example
                 // `cache.size` through an interface field) need the getter.
                 for class_name in &boxed_classes {
+                    if let Some(index) = lowerer.classes.definition_index_for_name(class_name) {
+                        lowerer.classes.collect_setters(index, &mut boxed_setters);
+                    }
                     for name in &invoked_methods {
                         if let Some((owner, getter)) =
                             lowerer.classes.getter_candidate(class_name, name)
@@ -1243,6 +1273,17 @@ fn lower_internal(
                         {
                             requested = true;
                         }
+                    }
+                }
+                // A dynamic write and the boxed receiver can be discovered
+                // in different passes. Demand a setter even if no statically
+                // typed assignment referenced its body.
+                for ((owner, name), &setter) in &boxed_setters {
+                    if lowerer.classes.dynamic_writes.contains(name)
+                        && demanded_dynamic_methods.insert((*owner, format!("set:{name}")))
+                        && lowerer.request_accessor(*owner, name, true, setter).is_ok()
+                    {
+                        requested = true;
                     }
                 }
                 if requested {

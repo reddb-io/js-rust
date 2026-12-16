@@ -536,6 +536,15 @@ impl Lowerer<'_> {
     // Keep the evaluated property read (including its constructor identity).
     fn descriptor_target(&mut self, node: Node) -> Result<Expr, String> {
         let target = self.expression(node)?;
+        // TypeScript models built-in prototypes as instances. A descriptor
+        // query needs the actual prototype, which lacks collection slots.
+        if node.kind() == SyntaxKind::PropertyAccessExpression
+            && node.name().text() == "prototype"
+            && let Expr::DynCheck { value, r#type: Type::Set { .. } | Type::Map { .. }, .. } = &target
+            && matches!(value.as_ref(), Expr::DynKeyGet { .. })
+        {
+            return Ok(*value.clone());
+        }
         if node.kind() == SyntaxKind::PropertyAccessExpression
             && node.name().text() == "prototype"
             && let Expr::DynCheck {

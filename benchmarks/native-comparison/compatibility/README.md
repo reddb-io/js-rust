@@ -17,9 +17,27 @@ One MB is 1,000,000 bytes. One MiB is 1,048,576 bytes. [Exact bytes, revisions, 
 
 The measured jobs missed both translation caches and rebuilt all 51 and 75 application units respectively. Previously built toolchain and runtime dependencies were available. After a CommonJS symbol fix for Recker, the Raffel repeat reused 51 units and produced the same SHA-256 digest. For each CLI we copied the packed file alone to a temporary location, cleared PATH, used an empty working directory and compared exit status and stdout/stderr hashes to the earlier Node runs. Coverage includes `--help` and `--version` on Raffel and `--help` and `version short` on Recker. Server, network and other commands remain unverified.
 
-## Package matrix after the compatibility changes
+## Runtime verification of the 21 linked cases
 
-[Current results](results-current.json) include size, SHA-256 and job peak for each executable, plus the first failure for each unsuccessful case. All 36 Node references completed. The Rust compiler linked 21 executables. Of those, 15 matched Node and six failed in execution. The remaining 15 failed during compilation. All 12 previous passes still passed. The five new executables are dotenv, mime-types, qs, Axios and Express. The debug case also started matching Node. The 53 selected compiler tests passed, including strict TypeScript and standalone JavaScript checks. This run did not include the two full workspace test lanes.
+The [runtime results](results-runtime.json) cover the same 21 entry programs that linked in the [previous 36-case run](results-current.json). All 21 linked and matched Node, up from 15. Twenty used ordinary builds, including Axios, Express, qs, Day.js and date-fns. Ajv used a separately recorded function profile. Each row covers one entry program. The two jose entries use the same package. The other 15 entries that failed to build in the earlier run were outside this retest. The [checklist](runtime-checks.md) separates package behavior, local requests and individual JavaScript features.
+
+The runner copied each executable into a fresh directory, cleared PATH, ran it with an empty working directory, and compared its exit status, stdout and stderr with Node. Every build used `--compact --no-engine` with a warm build cache, no external FFI, no ignored semantic diagnostics and no UPX. The 21 executables total 298,773,504 bytes. The largest measured job peak was 1,199.2 MiB. These measurements include the compiler and child processes for each build. They do not establish a cold-cache peak.
+
+| Entry | MB | Peak MiB | Observed behavior |
+| --- | ---: | ---: | --- |
+| Axios | 26.03 | 1,176.2 | Created a client, resolved a URL with encoded parameters and classified an ordinary error. |
+| Express | 31.30 | 1,199.2 | Created an app, disabled a setting and registered a route. |
+| Ajv | 20.72 | 1,065.5 | Used four profiled functions to compile a numeric schema and validate 42. Printed `true`. |
+
+Two [additional request cases](results-requests.json) exercise more of Axios and Express without opening sockets. They are separate from the original 21. The Axios interceptor sets a query parameter, a local adapter returns JSON, and the client prints `200 true https://example.test/v1/items?q=red+db`. Express dispatches through `app.handle` and prints `GET 42 test true` from a route handler. Both matched Node. The binaries measured 26.10 MB and 31.31 MB, with peaks of 1,177.4 MiB and 1,199.7 MiB respectively. These cases do not test network transport or a listening HTTP server.
+
+The unmodified Ajv 8.20.0 entry builds its validator with `new Function(self, scope, sourceCode)`. A second Node run recorded four parameter lists and bodies using the [optional recorder](../../../scripts/record-function-profile.cjs). The compiler received those strings as [source inputs](../../../packages/compiler-rust/README.md#optional-function-profiles) and compiled the functions to Rust. The uninstrumented Node process was the oracle. Unknown source still throws a TypeError. Coverage is limited to the recorded generator outputs. In the [control runs](results-profile-checks.json), the ordinary Ajv build linked but failed at runtime. A separate [four-value test](cases/ajv-values.cjs) reused the original profile and matched Node for 42, "42", false and -0.5. That test used the same schema and a different entry program.
+
+The final native compiler was built separately with a peak of 2,054.1 MiB. Targeted checks covered 91 distinct native integration tests across development revisions, including repeats after corrections, plus two compiler and three runtime unit tests. These results exclude the full plain and sanitized workspace gates.
+
+## Earlier package matrix after the compatibility changes
+
+[Earlier results](results-current.json) include size, SHA-256 and job peak for each executable, plus the first failure for each unsuccessful case. All 36 Node references completed. The Rust compiler linked 21 executables. Of those, 15 matched Node and six failed in execution. The remaining 15 failed during compilation. All 12 previous passes still passed. The five new executables are dotenv, mime-types, qs, Axios and Express. The debug case also started matching Node. The 53 selected compiler tests passed, including strict TypeScript and standalone JavaScript checks. This run did not include the two full workspace test lanes.
 
 | Case | Linked MB | Job peak MiB | Observed behavior in an empty directory with PATH cleared |
 | --- | ---: | ---: | --- |
@@ -66,10 +84,15 @@ node scripts/run-resource-limited.mjs -- $compiler build "$recker/src/cli/bootst
 $bench = "benchmarks/native-comparison/compatibility"
 Copy-Item "$bench/cases" "$scratch/cases" -Recurse
 Copy-Item "$bench/run.mjs" "$scratch/run.mjs"
+Copy-Item "$bench/results-current.json" "$scratch/results-current.json"
 npm ci --ignore-scripts --include=dev --prefix "$scratch/cases"
 node "$scratch/run.mjs" $compiler "$scratch/results"
+node "$scratch/run.mjs" $compiler "$scratch/linked-results" --linked
+node "$scratch/run.mjs" $compiler "$scratch/profiled" --record-functions ajv
+node "$scratch/run.mjs" $compiler "$scratch/reuse" --function-profile "$scratch/profiled/ajv.functions.json" ajv-values
+node "$scratch/run.mjs" $compiler "$scratch/request-results" axios-local express-local
 node scripts/run-resource-limited.mjs -- $compiler diagnose "$scratch/cases/axios.cjs" --project "$scratch/cases/axios.config.json" --linked --max-units 10000 --out "$scratch/results/axios.diag.json"
 node scripts/run-resource-limited.mjs -- $compiler diagnose "$scratch/cases/express.cjs" --linked --max-units 10000 --out "$scratch/results/express.diag.json"
 ```
 
-The matrix runner accepts optional case names after the destination, writes each build log and a JSON report, and saves expected and actual output on execution failures. It copies the extensionless CDK launcher byte for byte to a sibling `.cjs` file in the scratch install. Each run writes its own results. Use a second destination for a repeat measurement.
+The matrix runner accepts optional case names after the destination. Use `--linked` to rerun the 21 cases that produced binaries in `results-current.json`. The default run does not record functions. The published runtime table uses the profiled row for Ajv. Use `--record-functions` only on trusted tests in a fresh destination. The runner writes each build log, records the SHA-256 of each executable in the JSON report and saves expected and actual output on execution failures. It copies the extensionless CDK launcher byte for byte to a sibling `.cjs` file in the scratch install. Each run writes its own results. Use a second destination for a repeat measurement.

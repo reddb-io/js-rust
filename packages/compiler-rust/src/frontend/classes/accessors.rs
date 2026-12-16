@@ -3,6 +3,32 @@
 use super::*;
 
 impl ClassGraph {
+    pub(in crate::frontend) fn collect_setters(
+        &self,
+        mut index: usize,
+        setters: &mut std::collections::BTreeMap<(usize, String), Node>,
+    ) {
+        let receiver = index;
+        for _ in 0..self.definitions.len() {
+            let class = &self.definitions[index];
+            if class.node.is_nil() {
+                break;
+            }
+            for member in class.node.members() {
+                if member.kind() == SyntaxKind::SetAccessor
+                    && !member.modifier_flags().intersects(ModifierFlags::STATIC)
+                    && member.name().kind() == SyntaxKind::Identifier
+                    && self.accessor(receiver, member.name().text())
+                        .is_some_and(|(_, _, setter)| setter == member)
+                {
+                    setters.insert((index, member.name().text().to_string()), member);
+                }
+            }
+            let Some(base) = class.base else { break };
+            index = base;
+        }
+    }
+
     pub(super) fn abstract_property(&self, mut owner: usize, name: &str) -> Option<(usize, Node)> {
         for _ in 0..=self.definitions.len() {
             let definition = &self.definitions[owner];
@@ -252,6 +278,17 @@ impl Lowerer<'_> {
         } else {
             self.ty(receiver).ok()
         };
+        // An unannotated receiver can be represented by a concrete class
+        // even when the checker reports any. Resolve descriptors before
+        // class_set can turn the property into an own field.
+        let ty = if matches!(ty, None | Some(Type::Dyn | Type::Union { .. }))
+            && receiver.kind() == SyntaxKind::Identifier
+            && parameter_abi::is_javascript(node)
+        {
+            self.binding(receiver).ok().map(|local| local.r#type).or(ty)
+        } else {
+            ty
+        };
         let Some(Type::Object { class_name }) = ty else {
             return Ok(None);
         };
@@ -347,6 +384,28 @@ impl Lowerer<'_> {
         let signature = self.function_signature(node, owner);
         self.file = file;
         let mut signature = signature?;
+        // A JS setter can replace an initial instance with a sibling class.
+        // Its parameter must not be constrained by the inferred getter type.
+        if write && parameter_abi::is_javascript(node)
+            && matches!(signature.params[0].r#type, Type::Object { .. })
+        {
+            signature.params[0].r#type = Type::Dyn;
+        }
+        if !write && parameter_abi::is_javascript(node)
+            && matches!(signature.return_type, Type::Object { .. })
+        {
+            let mut returns = Vec::new();
+            parameter_abi::collect_returns(node.body(), &mut returns);
+            // A computed index into a JS array need not have the nominal
+            // type inferred from the first item, and can also be absent.
+            if returns.iter().any(|value| !value.is_nil()
+                && value.kind() == SyntaxKind::ElementAccessExpression
+                && value.argument_expression().kind() != SyntaxKind::NumericLiteral
+                && matches!(self.ty(value.expression()), Ok(Type::Array { .. })))
+            {
+                signature.return_type = Type::Dyn;
+            }
+        }
         if write && signature.return_type != Type::Void {
             return Err(self.refuse(node, "setter return values are not ported"));
         }

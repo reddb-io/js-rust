@@ -1,7 +1,6 @@
 'use strict';
-// grpc-js's makeClientConstructor installs methods with computed keys on a
-// class prototype: compiled natively that write refuses with JSR1031 when it
-// runs (`node main.cjs install`); the rest of the class keeps working.
+// The install argument exercises computed writes of methods and their
+// metadata on a freshly constructed subclass prototype.
 class Client {
   close() {
     return 'closed';

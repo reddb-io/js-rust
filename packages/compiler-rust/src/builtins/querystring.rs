@@ -4,6 +4,19 @@ pub(super) fn apis() -> Vec<Api> {
     vec![
         Api::native(
             "querystring",
+            "parse",
+            Lowering::Direct,
+            vec![Builtin {
+                ir: "querystring.parse",
+                args: vec![Type::Dyn],
+                result: Type::Dyn,
+                implementation: Implementation::Emitter("values"),
+            }],
+            "One-argument query parsing with default delimiters, 1000 pairs, repeated keys and a null prototype",
+            &["packages/compiler-rust/tests/native/dynamic_builtins.rs"],
+        ),
+        Api::native(
+            "querystring",
             "stringify",
             Lowering::Direct,
             vec![Builtin {

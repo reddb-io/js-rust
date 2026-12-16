@@ -665,6 +665,12 @@ impl Lowerer<'_> {
         let receiver_node = node.expression().expression();
         let receiver = self.expression(receiver_node)?;
         let receiver = self.live_member_receiver(receiver_node, receiver);
+        // Keep the nullish arm until join_receiver resolves the property.
+        // Narrowing to the array here would panic before JavaScript could
+        // catch the TypeError, including for optional declaration parameters.
+        if self.nullable_array_element(&receiver.ty()).is_some() {
+            return self.array_join_value(node, receiver);
+        }
         let receiver = self.checked_array_value(receiver_node, receiver, false)?;
         self.array_join_value(node, receiver)
     }

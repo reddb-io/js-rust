@@ -690,13 +690,8 @@ impl Lowerer<'_> {
                     // iterable: check that representation at the spread.
                     self.coerce(source, iterable, source_node)?
                 } else if source.ty() == Type::Dyn {
-                    // Unannotated JS parameters commonly retain `any` even
-                    // when every reachable call passes the path as a dynamic
-                    // native array. Array-literal spread already performs an
-                    // iterable brand check at runtime; arrays and strings keep
-                    // that represented path. Any other erased value (a
-                    // FormData iterator, a user iterable) is drained through
-                    // the iterator protocol, as spread does.
+                    // Only arrays have the native array layout. Drain strings
+                    // by code point and other values by the iterator protocol.
                     let loc = self.loc(source_node);
                     let array = Type::Array {
                         elem: Box::new(Type::Dyn),
@@ -710,9 +705,9 @@ impl Lowerer<'_> {
                         r#type: array.clone(),
                         loc: loc.clone(),
                     };
-                    let test = |kind: &str| Expr::DynTest {
-                        value: Box::new(value.clone()),
-                        test: kind.into(),
+                    let is_array = Expr::DynTest {
+                        value: Box::new(value),
+                        test: "array".into(),
                         negated: false,
                         r#type: Type::Bool,
                         loc: loc.clone(),
@@ -720,13 +715,7 @@ impl Lowerer<'_> {
                     Expr::Sequence {
                         stmts,
                         result: Box::new(Expr::Ternary {
-                            cond: Box::new(Expr::Logical {
-                                op: "||".into(),
-                                left: Box::new(test("array")),
-                                right: Box::new(test("string")),
-                                r#type: Type::Bool,
-                                loc: loc.clone(),
-                            }),
+                            cond: Box::new(is_array),
                             then: Box::new(represented),
                             else_: Box::new(drained),
                             r#type: array.clone(),
@@ -2133,7 +2122,15 @@ impl Lowerer<'_> {
 
     fn array_pop(&mut self, node: Node) -> Result<Expr, String> {
         let source = node.expression().expression();
-        let mut receiver = self.checked_array_receiver(source)?;
+        let mut receiver = if parameter_abi::is_javascript(node)
+            && node.parent().kind() == SyntaxKind::ExpressionStatement
+        {
+            // An ignored pop still mutates the array. An erased array does
+            // not need to project the removed element to its inferred class.
+            self.checked_mutating_array_receiver(source)?
+        } else {
+            self.checked_array_receiver(source)?
+        };
         let Type::Array { elem } = receiver.ty() else {
             return Err(self.refuse(node, "pop needs a non-null native array"));
         };

@@ -15,6 +15,20 @@ pub(super) fn apis() -> Vec<Api> {
         &["packages/compiler-rust/tests/native.rs"],
     );
     incoming.access = Access::Property;
+    let mut response = Api::native(
+        "http",
+        "ServerResponse",
+        Lowering::Property,
+        vec![Builtin {
+            ir: "http.serverResponseConstructor",
+            args: vec![],
+            result: Type::Dyn,
+            implementation: Implementation::Emitter("values"),
+        }],
+        "Stable native ServerResponse constructor and prototype identity for reflection",
+        &["packages/compiler-rust/tests/native/dynamic_builtins.rs"],
+    );
+    response.access = Access::Property;
     let server = Api::native(
         "http",
         "createServer",
@@ -83,5 +97,5 @@ pub(super) fn apis() -> Vec<Api> {
             &["tests/corpus/rust-native-http-client/main.mjs"],
         )
     };
-    vec![incoming, server, secure_server, request("http"), request("https")]
+    vec![incoming, response, server, secure_server, request("http"), request("https")]
 }

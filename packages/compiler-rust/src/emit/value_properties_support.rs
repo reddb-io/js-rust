@@ -12,10 +12,19 @@ fn native_legacy_unescape(args: Vec<NativeValue>) -> NativeValue {
     NativeValue::String(runtime::string_unescape(&native_value_string(first)))
 }
 
+fn native_function_shadow(value: &NativeValue, key: &runtime::JsString) -> Option<NativeValue> {
+    if !matches!(key.well_formed_utf8(), Some("bind" | "call" | "apply")) {
+        return None;
+    }
+    native_function_properties(value)?.with(|data| {
+        data.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    })
+}
+
 fn native_function_data_key(key: &runtime::JsString) {
     // `toString`/`valueOf` are ordinary writable data on a function (they live
     // on Function.prototype); an own slot shadows them (@protobufjs/codegen).
-    if matches!(key.well_formed_utf8(), Some("name" | "length" | "bind" | "call" | "apply" | "caller" | "arguments" | "constructor" | "__proto__" | "hasOwnProperty" | "isPrototypeOf" | "propertyIsEnumerable" | "toLocaleString")) {
+    if matches!(key.well_formed_utf8(), Some("name" | "length" | "caller" | "arguments" | "constructor" | "__proto__" | "hasOwnProperty" | "isPrototypeOf" | "propertyIsEnumerable" | "toLocaleString")) {
         runtime::throw_type_error("js-rust: intrinsic function properties require their native member contract".into());
     }
 }
@@ -27,6 +36,9 @@ fn native_prototype_get(
     key: &runtime::JsString,
     receiver: NativeValue,
 ) -> NativeValue {
+    if matches!(prototype, NativeValue::Null) {
+        return NativeValue::Undefined;
+    }
     if let Some(found) = native_getter_read_with_receiver(&prototype, key, receiver.clone()) {
         return found;
     }
@@ -215,6 +227,18 @@ fn native_value_has_own(value: NativeValue, key: runtime::JsString) -> bool {
     }
     if key == "length" && native_value_is_array(&value) { return true; }
     if key == "raw" && native_array_own_descriptor(&value, &key).is_some() { return true; }
+    if native_value_is_function(&value) {
+        if key == "name" || key == "length" { return true; }
+        if key == "prototype" {
+            return !matches!(native_value_get(value, key), NativeValue::Undefined);
+        }
+        if native_function_properties(&value).is_none() {
+            if matches!(key.well_formed_utf8(), Some("bind" | "call" | "apply" | "toString" | "valueOf" | "constructor")) {
+                return false;
+            }
+            return !matches!(native_value_get(value, key), NativeValue::Undefined);
+        }
+    }
     if let Some(properties) = native_function_properties(&value) {
         native_function_data_key(&key);
         return properties.with(|data| data.entries.iter().any(|(name, _)| *name == key));

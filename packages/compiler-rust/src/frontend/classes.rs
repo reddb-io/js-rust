@@ -91,6 +91,7 @@ pub(super) struct ClassGraph {
     method_queue: VecDeque<Signature>,
     deferred_erased_methods: Vec<(Node, String)>,
     dynamic_extracted_names: HashSet<String>,
+    pub(super) dynamic_writes: std::collections::BTreeSet<String>,
     deferred_interface_methods: Vec<(TypeId, Vec<String>)>,
     boxed_slots: Vec<(String, ir::Global)>,
 }

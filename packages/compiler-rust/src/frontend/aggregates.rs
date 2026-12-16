@@ -532,6 +532,18 @@ impl Lowerer<'_> {
             {
                 return Some(Type::Dyn);
             }
+            // Inferred arrays of heterogeneous records can cross a JS
+            // callback boundary with different structural tags per item.
+            // Keep a single array owner instead of narrowing the entire
+            // array to one element-union layout.
+            if [".cjs", ".js", ".mjs"].iter().any(|ext| self.file.ends_with(ext))
+                && arms.len() > 1 && arms.iter().all(|arm| {
+                let Type::Array { elem } = arm else { return false };
+                let Type::Union { union_id } = **elem else { return false };
+                self.unions[union_id].arms.iter().any(|item| matches!(item, Type::Record { .. }))
+            }) {
+                return Some(Type::Array { elem: Box::new(Type::Dyn) });
+            }
             return self.intern_union(arms);
         }
         if !flags.intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION)
@@ -1079,7 +1091,16 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn intern_union(&mut self, arms: Vec<Type>) -> Option<Type> {
-        let arms = self.union_arms(arms)?;
+        let mut arms = self.union_arms(arms)?;
+        // JS flow inference can widen string[] to any[] after a branch.
+        // A narrowing read cannot recover a different array layout by tag.
+        // Pick one representation at the join, including for hoisted vars.
+        if [".cjs", ".js", ".mjs"].iter().any(|ext| self.file.ends_with(ext))
+            && arms.iter().any(|arm| matches!(arm, Type::Array { elem } if **elem == Type::Dyn))
+            && arms.iter().all(|arm| matches!(arm, Type::Array { .. } | Type::Undefined | Type::Null))
+        {
+            arms.retain(|arm| !matches!(arm, Type::Array { elem } if **elem != Type::Dyn));
+        }
         if arms.len() == 1 {
             return Some(arms[0].clone());
         }
@@ -1386,6 +1407,15 @@ impl Lowerer<'_> {
 
     #[track_caller]
     pub(super) fn coerce(&self, value: Expr, target: Type, node: Node) -> Result<Expr, String> {
+        // When a JS value flows straight back into an erased slot, a
+        // transient nominal view must not force a borrowed prototype (or
+        // an alias of it) to have instance storage.
+        if target == Type::Dyn && parameter_abi::is_javascript(node)
+            && let Expr::DynCheck { value: inner, r#type: Type::Object { .. } | Type::Set { .. } | Type::Map { .. }, .. } = &value
+            && inner.ty() == Type::Dyn
+        {
+            return Ok(*inner.clone());
+        }
         // TypeScript's indexed access can omit undefined even when the
         // destination explicitly admits it. A missing element belongs to
         // that arm, so read the live slot before extracting a typed value.
@@ -6463,7 +6493,7 @@ impl Lowerer<'_> {
                 // In unchecked JavaScript a mutable static singleton can
                 // start as null and later contain an instance. Read the live
                 // property even when the checker sees only its initializer.
-                if (constructed || matches!(ty, Type::Null | Type::Undefined))
+                if (constructed || node.name().text() == "prototype" || matches!(ty, Type::Null | Type::Undefined))
                     && parameter_abi::is_javascript(node)
                 {
                     return Ok(value);
@@ -6471,9 +6501,6 @@ impl Lowerer<'_> {
                 if !finite_constructors
                     && self.native_type_contains(&ty, |part| matches!(part, Type::Classval { .. }))
                 {
-                    if parameter_abi::is_javascript(node) && node.name().text() == "prototype" {
-                        return Ok(value);
-                    }
                     return Err(self.refuse(node, "mutable class constructor properties require dynamic construction identity"));
                 }
                 self.coerce(value, ty, node)

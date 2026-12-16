@@ -141,6 +141,9 @@ impl Lowerer<'_> {
                 ));
             }
         }
+        if let Expr::StrLit { value: name, .. } = &key {
+            self.classes.dynamic_writes.insert(name.clone());
+        }
         let computed = matches!(key.ty(), Type::Symbol | Type::Dyn);
         let strict = receivers::strict(node);
         let key = if computed {

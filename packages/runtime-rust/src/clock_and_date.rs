@@ -178,6 +178,11 @@ fn date_components_ms(
     seconds: f64,
     ms: f64,
 ) -> f64 {
+    let year = if (0.0..=99.0).contains(&year.trunc()) { year.trunc() + 1900.0 } else { year };
+    date_calendar_ms([year, month, date, hours, minutes, seconds, ms])
+}
+
+fn date_calendar_ms([year, month, date, hours, minutes, seconds, ms]: [f64; 7]) -> f64 {
     if !year.is_finite()
         || !month.is_finite()
         || !date.is_finite()
@@ -188,7 +193,7 @@ fn date_components_ms(
     {
         return f64::NAN;
     }
-    let mut year = year.trunc();
+    let year = year.trunc();
     let month = month.trunc();
     let date = date.trunc();
     let hours = hours.trunc();
@@ -197,9 +202,6 @@ fn date_components_ms(
     let ms = ms.trunc();
     if year.abs() > 1_000_000.0 || month.abs() > 10_000_000.0 {
         return f64::NAN;
-    }
-    if (0.0..=99.0).contains(&year) {
-        year += 1_900.0;
     }
     let month_cycles = (month / 12.0).floor();
     let normalized_year = year + month_cycles;

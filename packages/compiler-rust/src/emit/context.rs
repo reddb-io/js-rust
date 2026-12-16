@@ -5,6 +5,7 @@ use std::collections::HashMap;
 pub(super) struct Emission<'a> {
     module: &'a Module,
     pub(super) capture_errors: bool,
+    pub(super) capture_frames: bool,
     pub(super) buffer_objects: bool,
     pub(super) cached_namespaces: bool,
     pub(super) generated: generated_functions::Catalog,
@@ -35,6 +36,7 @@ impl<'a> Emission<'a> {
             stamp = std::time::Instant::now();
         };
         let mut capture_errors = false;
+        let mut capture_frames = false;
         let mut buffer_objects = false;
         let mut cached_namespaces = false;
         let mut lookup = false;
@@ -42,6 +44,7 @@ impl<'a> Emission<'a> {
         module.visit_expressions(&mut |value| {
             cached_namespaces |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "dyn.cachedNamespace");
             capture_errors |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "error.stack");
+            capture_frames |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "error.captureStackTrace");
             buffer_objects |= matches!(value, Expr::Intrinsic { name, .. } if matches!(name.as_str(), "global.bufferConstructor" | "global.bufferModule"));
             lookup |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "function.precompiled");
             if let Expr::Closure { fn_name, .. } = value {
@@ -83,7 +86,8 @@ impl<'a> Emission<'a> {
         mark("record storage");
         Self {
             module,
-            capture_errors,
+            capture_errors: capture_errors || capture_frames,
+            capture_frames,
             buffer_objects,
             cached_namespaces,
             generated: if lookup {
@@ -133,6 +137,7 @@ impl<'a> Emission<'a> {
                 &self.function_types,
                 &self.record_tags,
                 self.capture_errors,
+                self.capture_frames,
                 self.generated.is_empty(),
             ),
         )

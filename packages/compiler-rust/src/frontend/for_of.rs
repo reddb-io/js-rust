@@ -491,7 +491,9 @@ impl Lowerer<'_> {
         };
 
         let value = self.expression(node.expression())?;
-        if matches!(value.ty(), Type::Null | Type::Undefined | Type::Void) {
+        if matches!(value.ty(), Type::Null | Type::Undefined | Type::Void)
+            && !parameter_abi::is_javascript(node)
+        {
             return Err(self.refuse(
                 node.expression(),
                 "for-in requires an object-coercible value",
@@ -574,24 +576,39 @@ impl Lowerer<'_> {
                     init: value,
                     loc: loc.clone(),
                 },
-                Stmt::VarDecl {
-                    local_id: keys.id,
-                    init: Expr::LibCall {
-                        r#fn: "dyn.objKeys".into(),
-                        args: vec![read(&source, &loc)],
-                        r#type: Type::Dyn,
+                // for-in skips a nullish receiver. Object.keys itself must
+                // still throw on null or undefined. Evaluate the source once.
+                Stmt::If {
+                    cond: Expr::DynTest {
+                        value: Box::new(read(&source, &loc)),
+                        test: "nullish".into(),
+                        negated: true,
+                        r#type: Type::Bool,
                         loc: loc.clone(),
                     },
-                    loc: loc.clone(),
-                },
-                Stmt::VarDecl {
-                    local_id: index.id.clone(),
-                    init: number(0.0, &loc),
-                    loc: loc.clone(),
-                },
-                Stmt::While {
-                    cond: binary("<", read(&index, &loc), length, &loc),
-                    body,
+                    then: vec![
+                        Stmt::VarDecl {
+                            local_id: keys.id,
+                            init: Expr::LibCall {
+                                r#fn: "dyn.objKeys".into(),
+                                args: vec![read(&source, &loc)],
+                                r#type: Type::Dyn,
+                                loc: loc.clone(),
+                            },
+                            loc: loc.clone(),
+                        },
+                        Stmt::VarDecl {
+                            local_id: index.id.clone(),
+                            init: number(0.0, &loc),
+                            loc: loc.clone(),
+                        },
+                        Stmt::While {
+                            cond: binary("<", read(&index, &loc), length, &loc),
+                            body,
+                            loc: loc.clone(),
+                        },
+                    ],
+                    else_: None,
                     loc: loc.clone(),
                 },
             ],

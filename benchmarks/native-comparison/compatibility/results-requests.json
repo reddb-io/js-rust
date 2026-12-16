@@ -1,0 +1,16 @@
+[
+  {
+    "name": "axios-local",
+    "status": "pass",
+    "peakMiB": 1177.4,
+    "bytes": 26104320,
+    "sha256": "7686c7d38ec07d0c69938c0b7d0f31f3f22e007cf7bf25f625483366fd1cb59e"
+  },
+  {
+    "name": "express-local",
+    "status": "pass",
+    "peakMiB": 1199.7,
+    "bytes": 31313408,
+    "sha256": "207d7e6e9ccdaf292c731d0e632b8401b2d8da034525963b9347cd7001cdb2e7"
+  }
+]

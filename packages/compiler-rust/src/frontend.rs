@@ -56,6 +56,7 @@ mod filesystem_reads;
 mod filesystem_writes;
 mod for_of;
 mod function_completion;
+mod function_profiles;
 mod function_properties;
 mod function_reflection;
 mod functions;
@@ -143,7 +144,9 @@ pub(crate) fn path_for_frontend(path: &Path) -> String {
     }
 }
 
-pub use pipeline::{DiagnosticOptions, diagnose, lower};
+#[cfg(test)]
+pub use pipeline::lower;
+pub use pipeline::{DiagnosticOptions, diagnose, lower_with_profile};
 
 fn needs_execution_view() -> bool {
     fn has_literal_require(node: Node) -> bool {
@@ -236,6 +239,7 @@ struct Signature {
 
 struct Lowerer<'a> {
     diagnostic_errors: Option<Vec<String>>,
+    profile_dispatchers: HashMap<usize, u32>,
     checker: &'a mut Checker,
     console_prelude: Option<String>,
     console_global: Option<(ir::Global, Expr)>,
@@ -417,6 +421,7 @@ impl<'a> Lowerer<'a> {
         }
         fork!(
             diagnostic_errors,
+            profile_dispatchers,
             console_prelude,
             console_global,
             entry_file,
@@ -587,6 +592,7 @@ impl<'a> Lowerer<'a> {
     fn new(checker: &'a mut Checker, file: String, console_prelude: Option<String>) -> Self {
         Self {
             diagnostic_errors: None,
+            profile_dispatchers: HashMap::new(),
             checker,
             console_prelude,
             console_global: None,
@@ -843,6 +849,16 @@ impl<'a> Lowerer<'a> {
         if pattern.kind() == SyntaxKind::Identifier {
             let native = self.native_symbol(pattern);
             let binding = self.native_functions.get(&native).cloned();
+            // A destructured data export needs the same object as a
+            // namespace read. It is not a reference to a function.
+            if let Some((module, member)) = &binding
+                && (*module, member.as_str()) == ("http", "METHODS")
+            {
+                let namespace = self.native_module_namespace_value(pattern, module)?;
+                return Ok(self.dynamic_get(pattern, namespace, Expr::StrLit {
+                    value: member.clone(), r#type: Type::String, loc: self.loc(pattern),
+                }));
+            }
             let class = match binding
                 .as_ref()
                 .map(|(module, member)| (*module, member.as_str()))
@@ -1662,7 +1678,42 @@ impl<'a> Lowerer<'a> {
         }
         let mut fields = Vec::new();
         let mut named = Vec::new();
+        if module == "zlib" {
+            named.push("constants");
+            fields.push(ir::DynamicField {
+                key: Expr::StrLit {
+                    value: "constants".into(),
+                    r#type: Type::String,
+                    loc: self.loc(node),
+                },
+                value: Expr::Intrinsic {
+                    name: "zlib.constants".into(),
+                    args: vec![],
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                },
+            });
+        }
         if module == "http" {
+            for (member, operation) in [
+                ("IncomingMessage", "http.incomingMessageConstructor"),
+                ("ServerResponse", "http.serverResponseConstructor"),
+            ] {
+                named.push(member);
+                fields.push(ir::DynamicField {
+                    key: Expr::StrLit {
+                        value: member.into(),
+                        r#type: Type::String,
+                        loc: self.loc(node),
+                    },
+                    value: Expr::LibCall {
+                        r#fn: operation.into(),
+                        args: vec![],
+                        r#type: Type::Dyn,
+                        loc: self.loc(node),
+                    },
+                });
+            }
             // Node 24's sorted set of methods exposed by the HTTP parser.
             // Store it on the cached namespace so aliases see the same array.
             let elems = [
@@ -3325,7 +3376,7 @@ impl<'a> Lowerer<'a> {
                             })
                             .unwrap_or(published),
                         // A slot the declarations leave unrepresented (or
-                        // disagree on, zod v3's `addIssueToContext(ctx, ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦)`)
+                        // disagree on, zod v3's `addIssueToContext(ctx, ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦)`)
                         // is the JavaScript function's own dynamic slot.
                         None => self
                             .js_parameter_types
@@ -4987,6 +5038,26 @@ impl<'a> Lowerer<'a> {
                         let init = self.coerce(init, Type::Dyn, source_initializer)?;
                         self.native_dynamic_values.insert(symbol);
                         (Type::Dyn, init)
+                    } else if parameter_abi::is_javascript(declaration)
+                        && declaration.type_().is_nil()
+                        && !source_initializer.is_nil()
+                        && source_initializer.kind() == SyntaxKind::PropertyAccessExpression
+                        && source_initializer.expression().kind() == SyntaxKind::ThisKeyword
+                        && matches!(&storage, Ok(Type::Dyn | Type::Object { .. }))
+                        && matches!(self.ty(source_initializer), Ok(Type::Object { .. }))
+                    {
+                        // An erased method can run with a different receiver.
+                        // Read its live property before checking an inferred
+                        // class, including when a getter returns a sibling.
+                        let value = self.condition_value(source_initializer)?;
+                        let ty = if value.ty() == Type::Dyn { Type::Dyn } else { storage? };
+                        let init = self.coerce(value, ty.clone(), source_initializer)?;
+                        if ty == Type::Dyn {
+                            self.var_types.insert(symbol, Type::Dyn);
+                            self.var_defined.remove(&symbol);
+                            self.native_dynamic_values.insert(symbol);
+                        }
+                        (ty, init)
                     } else if tls_peer_value {
                         let init = self.expression(source_initializer)?;
                         let init = self.coerce(init, Type::Dyn, source_initializer)?;
@@ -6494,10 +6565,11 @@ impl<'a> Lowerer<'a> {
                     return self.class_index_get(node, obj);
                 }
                 if matches!(obj.ty(), Type::Classval { .. })
-                    && self.class_symbol_key(node.argument_expression()).is_some()
+                    && (parameter_abi::is_javascript(node)
+                        || self.class_symbol_key(node.argument_expression()).is_some())
                 {
                     let obj = self.coerce(obj, Type::Dyn, node.expression())?;
-                    let key = self.expression(node.argument_expression())?;
+                    let key = self.dynamic_read_key_expression(node.argument_expression())?;
                     return Ok(self.dynamic_get(node, obj, key));
                 }
                 if matches!(obj.ty(), Type::Bytes { .. }) {
@@ -6649,8 +6721,9 @@ impl<'a> Lowerer<'a> {
                 // A symbol key on an ordinary record (`plain[kByteLength]` in
                 // ws's Sender) reads the shared property store; it never names
                 // one of the record's string fields.
-                if matches!(obj.ty(), Type::Record { .. })
-                    && self.ty(node.argument_expression()).ok() == Some(Type::Symbol)
+                if matches!(obj.ty(), Type::Record { shape_id }
+                    if (parameter_abi::is_javascript(node) && self.records[shape_id].index_value.is_none())
+                        || self.ty(node.argument_expression()).ok() == Some(Type::Symbol))
                 {
                     let key = self.dynamic_read_key_expression(node.argument_expression())?;
                     return self.dictionary_get(node, obj, key);
@@ -6907,6 +6980,21 @@ impl<'a> Lowerer<'a> {
                         loc: self.loc(node),
                     });
                 }
+                if node.name().text() == "prototype"
+                    && node.expression().kind() == SyntaxKind::Identifier
+                    && parameter_abi::is_javascript(node)
+                    && node.expression().text() == "String"
+                    && {
+                        let symbol = self.symbol(node.expression());
+                        self.primitive_symbol(symbol, "String", None)
+                    }
+                {
+                    let constructor = self.expression(node.expression())?;
+                    let owner = self.coerce(constructor, Type::Dyn, node.expression())?;
+                    return Ok(self.dynamic_get(node, owner, Expr::StrLit {
+                        value: "prototype".into(), r#type: Type::String, loc: self.loc(node),
+                    }));
+                }
                 if node.expression().kind() == SyntaxKind::Identifier
                     && self.standard_object(node.expression())
                     && matches!(
@@ -6938,18 +7026,20 @@ impl<'a> Lowerer<'a> {
                     && !(node.parent().kind() == SyntaxKind::CallExpression
                         && node.parent().expression() == node)
                 {
-                    if node.name().text() == "getPrototypeOf" {
+                    if matches!(node.name().text(), "getPrototypeOf" | "getOwnPropertyDescriptor" | "getOwnPropertyDescriptors") {
+                        let method = node.name().text();
+                        let params = vec![Type::Dyn; if method == "getOwnPropertyDescriptor" { 2 } else { 1 }];
                         let mut helper = helpers::Helper::new(
-                            "object_get_prototype_of_value",
-                            vec![Type::Dyn],
+                            &format!("object_{method}_value"),
+                            params.clone(),
                             Type::Dyn,
                             self.loc(node),
                         );
-                        let input = helper.read(&helper.param(0));
+                        let args = (0..params.len()).map(|i| helper.read(&helper.param(i))).collect();
                         helper.function.body.push(Stmt::Return {
                             value: Some(Expr::LibCall {
-                                r#fn: "dyn.getPrototypeOf".into(),
-                                args: vec![input],
+                                r#fn: format!("dyn.{method}"),
+                                args,
                                 r#type: Type::Dyn,
                                 loc: helper.loc(),
                             }),
@@ -6960,7 +7050,7 @@ impl<'a> Lowerer<'a> {
                             captures: vec![],
                             r#type: Type::Func {
                                 rest: false,
-                                params: vec![Type::Dyn],
+                                params,
                                 ret: Box::new(Type::Dyn),
                             },
                             loc: self.loc(node),

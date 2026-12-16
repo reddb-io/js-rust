@@ -1,10 +1,20 @@
 #[derive(Clone)]
-struct SourceStackFrame {
+pub struct SourceStackFrame {
     function: &'static str,
-    name: &'static str,
-    file: &'static str,
-    line: u32,
-    column: u32,
+    pub name: &'static str,
+    pub file: &'static str,
+    pub line: u32,
+    pub column: u32,
+}
+
+impl std::fmt::Display for SourceStackFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.name.is_empty() {
+            write!(f, "{}:{}:{}", self.file, self.line, self.column)
+        } else {
+            write!(f, "{} ({}:{}:{})", self.name, self.file, self.line, self.column)
+        }
+    }
 }
 
 struct ErrorStackCapture {
@@ -85,13 +95,17 @@ pub fn source_stack_push(function: &'static str, name: &'static str, file: &'sta
     })
 }
 
+pub fn source_stack_frames(exclude: Option<&str>, limit: usize) -> Vec<SourceStackFrame> {
+    SOURCE_STACK.with(|stack| {
+        let stack = stack.borrow();
+        let end = exclude.map_or(stack.len(), |function| stack.iter().rposition(|frame| frame.function == function).unwrap_or(0));
+        stack[..end].iter().rev().take(limit).cloned().collect()
+    })
+}
+
 fn source_stack_capture(exclude: Option<&str>) -> ErrorStackCapture {
     ErrorStackCapture {
-        frames: SOURCE_STACK.with(|stack| {
-            let stack = stack.borrow();
-            let end = exclude.map_or(stack.len(), |function| stack.iter().rposition(|frame| frame.function == function).unwrap_or(0));
-            stack[..end].iter().rev().take(10).cloned().collect()
-        }),
+        frames: source_stack_frames(exclude, 10),
         formatted: None,
     }
 }

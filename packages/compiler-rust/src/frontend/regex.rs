@@ -412,8 +412,23 @@ impl Lowerer<'_> {
                 "RegExp receiver may be undefined; guard it before use",
             ));
         }
-        let arg =
-            self.expected_expression(node.arguments().into_iter().next().unwrap(), Type::String)?;
+        let input = node.arguments().into_iter().next().unwrap();
+        let arg = if parameter_abi::is_javascript(node) {
+            // RegExpBuiltinExec observes ToString, including for an
+            // out-of-bounds element at the end of a scanner's input.
+            let value = self.condition_value(input)?;
+            if value.ty() == Type::String {
+                value
+            } else {
+                Expr::ToString {
+                    operand: Box::new(self.coerce(value, Type::Dyn, input)?),
+                    r#type: Type::String,
+                    loc: self.loc(input),
+                }
+            }
+        } else {
+            self.expected_expression(input, Type::String)?
+        };
         let result = if member.name().text() == "exec" {
             let array = self.regex_capture_array();
             self.intern_union(vec![array, Type::Null])

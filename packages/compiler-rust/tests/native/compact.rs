@@ -1,7 +1,7 @@
 use super::{binary, compiler, oracle, success};
 use std::{fs, process::Command};
 
-fn check_js(source: &str) {
+pub(super) fn check_js(source: &str) {
     check_js_with_dependency(source, "module.exports = {value: 17};");
 }
 

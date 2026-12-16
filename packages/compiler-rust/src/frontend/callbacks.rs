@@ -1290,7 +1290,8 @@ impl Lowerer<'_> {
             // contextual callable view was cached before absence planning.
             for (parameter, slot) in receivers::parameters(node).into_iter().zip(params) {
                 let symbol = self.parameter_symbol(parameter);
-                if symbol != 0 && self.js_absence_parameters.contains(&symbol)
+                if symbol != 0 && (self.js_absence_parameters.contains(&symbol)
+                    || (matches!(slot, Type::Array { .. }) && self.guards_array_argument(parameter, symbol)))
                     && parameter.initializer().is_nil() && !self.optional_storage(slot)
                 {
                     *slot = Type::Dyn;
@@ -1450,6 +1451,23 @@ impl Lowerer<'_> {
                 ret: Box::new(generator),
                 rest,
             };
+        }
+        // Forwarding a decorated factory through a closure must preserve
+        // the same return ABI as calling it directly. A contextual JSDoc
+        // class describes the public surface, not the callable's layout.
+        if parameter_abi::is_javascript(node) && !is_async && !is_generator
+            && let Type::Func { ret, .. } = &mut ty
+            && matches!(**ret, Type::Object { .. })
+        {
+            let mut returns = Vec::new();
+            if node.body().kind() == SyntaxKind::Block {
+                parameter_abi::collect_returns(node.body(), &mut returns);
+            } else {
+                returns.push(node.body());
+            }
+            if returns.into_iter().any(|value| !value.is_nil() && self.owning_function_result_call(value)) {
+                **ret = Type::Dyn;
+            }
         }
         // A contextual function view (e.g. an object literal property)
         // must not narrow the JS implementation back to its JSDoc string.
@@ -2139,6 +2157,32 @@ impl Lowerer<'_> {
         }))
     }
 
+    /// Snapshot the base once, before looking up the method or evaluating
+    /// spread arguments. Callable projections do not erase the JS reference.
+    fn spread_receiver(
+        &mut self,
+        member: Node,
+        callee: &mut Expr,
+        stmts: &mut Vec<Stmt>,
+    ) -> Result<Option<Expr>, String> {
+        if !matches!(member.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression) {
+            return Ok(None);
+        }
+        let mut reference = callee;
+        while let Expr::DynFrom { value, .. } | Expr::DynCheck { value, .. } = reference {
+            reference = value.as_mut();
+        }
+        let base = match reference {
+            Expr::DynKeyGet { value, .. } => value,
+            Expr::RecordGet { obj, .. } | Expr::RecordKeyGet { obj, .. } | Expr::FieldGet { obj, .. } => obj,
+            Expr::ArrayGet { arr, .. } => arr,
+            _ => return Ok(None),
+        };
+        let temp = self.update_temp((**base).clone(), stmts, member.expression());
+        **base = temp.clone();
+        self.coerce(temp, Type::Dyn, member.expression()).map(Some)
+    }
+
     pub(super) fn call_value(&mut self, node: Node) -> Result<Expr, String> {
         if let Some(value) = self.nullable_call(node)? {
             return Ok(value);
@@ -2560,17 +2604,22 @@ impl Lowerer<'_> {
                 // effects and produces the exact vector consumed by the
                 // dynamic native call boundary.
                 let mut stmts = Vec::new();
+                let receiver = self.spread_receiver(member, &mut callee, &mut stmts)?;
                 let callee = self.update_temp(callee, &mut stmts, node.expression());
                 let argument_type = Type::Array {
                     elem: Box::new(Type::Dyn),
                 };
                 let args =
                     self.array_spread_elements(node, source_arguments, argument_type.clone())?;
+                let (operation, args) = match receiver {
+                    Some(receiver) => ("dyn.callWithThisSpread", vec![callee, receiver, args]),
+                    None => ("dyn.callSpread", vec![callee, args]),
+                };
                 return Ok(Expr::Sequence {
                     stmts,
                     result: Box::new(Expr::LibCall {
-                        r#fn: "dyn.callSpread".into(),
-                        args: vec![callee, args],
+                        r#fn: operation.into(),
+                        args,
                         r#type: Type::Dyn,
                         loc: self.loc(node),
                     }),
@@ -2613,8 +2662,9 @@ impl Lowerer<'_> {
             // wrappers). Invoke the same Rust closure through NativeValue so
             // JavaScript argument truncation/defaulting remains centralized.
             let result_type = (*ret).clone();
-            let callee = self.coerce(callee, Type::Dyn, node.expression())?;
+            let mut callee = self.coerce(callee, Type::Dyn, node.expression())?;
             let mut stmts = Vec::new();
+            let receiver = self.spread_receiver(member, &mut callee, &mut stmts)?;
             let callee = self.update_temp(callee, &mut stmts, node.expression());
             let arguments = self.array_spread_elements(
                 node,
@@ -2623,9 +2673,13 @@ impl Lowerer<'_> {
                     elem: Box::new(Type::Dyn),
                 },
             )?;
+            let (operation, args) = match receiver {
+                Some(receiver) => ("dyn.callWithThisSpread", vec![callee, receiver, arguments]),
+                None => ("dyn.callSpread", vec![callee, arguments]),
+            };
             let result = Expr::LibCall {
-                r#fn: "dyn.callSpread".into(),
-                args: vec![callee, arguments],
+                r#fn: operation.into(),
+                args,
                 r#type: Type::Dyn,
                 loc: self.loc(node),
             };

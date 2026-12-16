@@ -1,0 +1,150 @@
+[
+  {
+    "name": "axios",
+    "status": "pass",
+    "peakMiB": 1176.2,
+    "bytes": 26025984,
+    "sha256": "8ff22744dbcb8dd84ef0448cdfa3264d491dfd551d26f592ce0fb14ab5460b7d"
+  },
+  {
+    "name": "express",
+    "status": "pass",
+    "peakMiB": 1199.2,
+    "bytes": 31300608,
+    "sha256": "6cdde0364304409a157dfd061589cd07b3cee20b598a1a558ad50e1e24ef9593"
+  },
+  {
+    "name": "qs",
+    "status": "pass",
+    "peakMiB": 704.1,
+    "bytes": 14386688,
+    "sha256": "06faf70fa4e9412d0d8cc16b95bb257b57fa7e115bdc010324baaf486fe7f768"
+  },
+  {
+    "name": "dayjs",
+    "status": "pass",
+    "peakMiB": 596.5,
+    "bytes": 11386368,
+    "sha256": "4a90b704f8a7b2b9b6a1a795195cc580e630ea2b9c0263499f1fb78a18cd443c"
+  },
+  {
+    "name": "date-fns",
+    "status": "pass",
+    "peakMiB": 552.2,
+    "bytes": 10148864,
+    "sha256": "dd1f1989a060ff57536efddd1b6211f4163cdc9ce439d2eddad3ae88c2dcff2e"
+  },
+  {
+    "name": "jose",
+    "status": "pass",
+    "peakMiB": 693.9,
+    "bytes": 13521920,
+    "sha256": "cdcf4fea22728d82706a1278891ba3907182e0098c4764fc3f3075cfce150dfa"
+  },
+  {
+    "name": "jose-base64",
+    "status": "pass",
+    "peakMiB": 680.6,
+    "bytes": 11944960,
+    "sha256": "f16017f56066e39a739d1dcd9c4d45745f7481acf92088b383a2502c8523c947"
+  },
+  {
+    "name": "dotenv",
+    "status": "pass",
+    "peakMiB": 630.2,
+    "bytes": 11890176,
+    "sha256": "cbd8ec67f9e553db3433217c960b36821599b3bb786af62ef4752fd97f2c626f"
+  },
+  {
+    "name": "debug",
+    "status": "pass",
+    "peakMiB": 586,
+    "bytes": 10988544,
+    "sha256": "73693a39bd502a06877d7018aa3153d7ceebf6fff357bdee1e3bbbc7da6d5b5c"
+  },
+  {
+    "name": "yaml",
+    "status": "pass",
+    "peakMiB": 1042.4,
+    "bytes": 21708800,
+    "sha256": "d7f4a5849c18c730a0fe6f36fb6d1f0e294b5fdd47a243df97a9ffde5cc5a1c2"
+  },
+  {
+    "name": "kleur",
+    "status": "pass",
+    "peakMiB": 553.5,
+    "bytes": 10305024,
+    "sha256": "b2066a4f90527ea540bf7c20a655e79f033edf5239839a9f771a20a99880e385"
+  },
+  {
+    "name": "nanoid",
+    "status": "pass",
+    "peakMiB": 555.4,
+    "bytes": 10264576,
+    "sha256": "1848b9480d07aaf7bb0fdd4cdf2b535302ac93185e1098b0b93850a088817ed4"
+  },
+  {
+    "name": "mime-types",
+    "status": "pass",
+    "peakMiB": 999.6,
+    "bytes": 14943744,
+    "sha256": "f7129d92301c38c3ba06864366971a3fdcd48dc5042c364748f57e0e9a03002c"
+  },
+  {
+    "name": "fast-deep-equal",
+    "status": "pass",
+    "peakMiB": 559,
+    "bytes": 10204672,
+    "sha256": "26e17f76e9f063dbf3c921b42f8c8c1f49fd6aa049bb86c169c22d5c6d69f5be"
+  },
+  {
+    "name": "escape-html",
+    "status": "pass",
+    "peakMiB": 546.1,
+    "bytes": 10106880,
+    "sha256": "a48b6da21aee35dfd4acaad2cfa06d82fb79833f555bd3e16f091b759e6f8e74"
+  },
+  {
+    "name": "bytes",
+    "status": "pass",
+    "peakMiB": 570.1,
+    "bytes": 10483712,
+    "sha256": "c552de964a0949a7083eaa9ce957452017964d64b7ca3d800f3b0831d19d01c6"
+  },
+  {
+    "name": "ms",
+    "status": "pass",
+    "peakMiB": 553.9,
+    "bytes": 10290688,
+    "sha256": "dd2d8c2e229b7ee125d491eaa3c5ab555adf3f0973b1f73d8c678b90d47dee5e"
+  },
+  {
+    "name": "cookie",
+    "status": "pass",
+    "peakMiB": 555.8,
+    "bytes": 10294272,
+    "sha256": "3c4771f97f846df3e9ffabf8cb0a53034014678cc799c30cea7b4be57b3d1c67"
+  },
+  {
+    "name": "lodash-array",
+    "status": "pass",
+    "peakMiB": 567.3,
+    "bytes": 10449920,
+    "sha256": "e5c66c9e6abdbff04ec352ad1fc4b5df824e791f49cb334eb50a52fc0ef69554"
+  },
+  {
+    "name": "protobufjs",
+    "status": "pass",
+    "peakMiB": 794.5,
+    "bytes": 17407488,
+    "sha256": "97d8cadfee342df5174865421926984ced1bab587123dad944a63ff94fb63e42"
+  },
+  {
+    "name": "ajv",
+    "status": "pass",
+    "peakMiB": 1065.5,
+    "functionSamples": 4,
+    "bytes": 20719616,
+    "sha256": "acd35a2fc0146268b10057a1b78655932684bba578fcbdfbbc57bdaba58591dd"
+  }
+]

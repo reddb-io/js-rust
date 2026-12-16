@@ -192,11 +192,15 @@ impl Lowerer<'_> {
             else_: None,
             loc: helper.loc(),
         });
-        body.push(failure(if allow_bigint {
-            "js-rust: Number object coercion hooks are not ported"
-        } else {
-            "js-rust: numeric object coercion hooks are not ported"
-        }));
+        body.push(Stmt::Return {
+            value: Some(Expr::LibCall {
+                r#fn: "dyn.objectNumber".into(),
+                args: vec![helper.read(&value)],
+                r#type: Type::F64,
+                loc: helper.loc(),
+            }),
+            loc: helper.loc(),
+        });
         helper.function.body.extend(body);
         Ok(Expr::Call {
             callee: self.install_helper(helper.function),

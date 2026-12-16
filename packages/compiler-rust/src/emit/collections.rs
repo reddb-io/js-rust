@@ -47,7 +47,7 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
     }
     out.push_str("_ => None } }\n");
     write!(out, "fn native_map_cursor(owner: &NativeValue) -> Option<NativeMapCursor> {{ match owner {{ {cursors} _ => None }} }}\n").unwrap();
-    out.push_str("fn native_map_values_next(iterator: runtime::Gc<NativeMapValuesIterator>) -> NativeValue { let value = iterator.with_mut(|iterator| { let Some(owner) = &iterator.owner else { return None }; let cursor = iterator.cursor.as_ref().expect(\"live Map iterator cursor\"); let index = cursor.index.get(); let kind = iterator.kind; let value = native_map_entry_at(owner, index).map(|(key, value)| match kind { 1 => key, 2 => NativeValue::Array(runtime::array_new(vec![key, value])), _ => value }); if value.is_some() { cursor.index.set(index + 1); } else { iterator.owner = None; iterator.cursor = None; } value }); match value { Some(value) => native_iterator_result(value, false), None => native_iterator_result(NativeValue::Undefined, true) } }\n");
+    out.push_str(include_str!("collection_iterator_support.rs"));
     for ty in needed {
         let Type::Map { key, .. } = &ty else {
             unreachable!("validated Map iterator")

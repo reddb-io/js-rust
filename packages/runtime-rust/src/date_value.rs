@@ -33,6 +33,36 @@ pub fn date_value_new(milliseconds: f64) -> JsDate {
 pub fn date_value_time(value: &JsDate) -> f64 {
     value.0.get()
 }
+
+/// Update the shared [[DateValue]] slot. The caller converts only the supplied
+/// arguments, so an omitted optional field differs from explicit undefined.
+pub fn date_value_set(value: &JsDate, utc: bool, first: usize, args: &[f64]) -> f64 {
+    let time = date_value_time(value);
+    let next = if first == 7 {
+        crate::date_new_ms(args.first().copied().unwrap_or(f64::NAN))
+    } else {
+        let parts = if first == 0 && time.is_nan() {
+            crate::date_parts(0.0, true)
+        } else {
+            crate::date_parts(time, utc)
+        };
+        let Some(parts) = parts else { return f64::NAN };
+        let mut fields = [
+            parts.year as f64, parts.month as f64, parts.date as f64,
+            parts.hours as f64, parts.minutes as f64, parts.seconds as f64,
+            parts.milliseconds as f64,
+        ];
+        let end = if first < 3 { 3 } else { 7 };
+        fields[first] = f64::NAN;
+        for (dest, arg) in fields[first..end].iter_mut().zip(args) {
+            *dest = *arg;
+        }
+        let ms = crate::date_calendar_ms(fields);
+        if utc { crate::date_new_ms(ms) } else { crate::date_from_local_ms(ms) }
+    };
+    value.0.set(next);
+    next
+}
 pub fn date_value_identity(value: &JsDate) -> usize {
     Rc::as_ptr(&value.0) as usize
 }
@@ -64,6 +94,23 @@ impl JsonValue for JsDate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn setters_preserve_aliases_and_full_years_below_100() {
+        let date = date_value_new(0.);
+        let alias = date.clone();
+        let copy = date_value_copy(&date);
+        let ms = date_value_set(&date, true, 0, &[42., 1., 28.]);
+        assert_eq!(date_value_time(&alias), ms);
+        assert_eq!(date_value_time(&copy), 0.);
+        assert_eq!(crate::date_get_full_year(ms, true), 42.);
+        let ms = date_value_set(&date, true, 2, &[29.]);
+        assert_eq!(crate::date_get_month(ms, true), 2.);
+        assert_eq!(crate::date_get_date(ms, true), 1.);
+        assert!(date_value_set(&date, true, 6, &[]).is_nan());
+        assert!(date_value_set(&date, true, 2, &[1.]).is_nan());
+        assert_eq!(date_value_set(&date, true, 0, &[1970.]), 0.);
+    }
+
     #[test]
     fn aliases_share_identity_but_copies_do_not() {
         let date = date_value_new(1.9);

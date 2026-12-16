@@ -125,8 +125,12 @@ fn function_index_static(function: &runtime::Gc<NativeFunctionStatic>) -> Option
         }
     }
     let mut table = String::new();
+    let mut strings = String::new();
     for (index, function) in module.functions.iter().enumerate() {
-        if let Some(metadata) = module.function_names.get(&function.name) {
+        if function.name.starts_with("native_standard_string_") {
+            write!(strings, " | {index}").unwrap();
+            write!(table, "{index} => Some((\"String\", 1, true)), ").unwrap();
+        } else if let Some(metadata) = module.function_names.get(&function.name) {
             write!(
                 table,
                 "{index} => Some(({:?}, {}, {})), ",
@@ -135,6 +139,7 @@ fn function_index_static(function: &runtime::Gc<NativeFunctionStatic>) -> Option
             .unwrap();
         }
     }
+    writeln!(output, "fn native_standard_string_function(index: usize) -> bool {{ matches!(index, usize::MAX{strings}) }}").unwrap();
     writeln!(output, "fn native_function_metadata(index: usize) -> Option<(&'static str, usize, bool)> {{ match index {{ {table}_ => None }} }}").unwrap();
 }
 

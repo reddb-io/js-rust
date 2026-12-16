@@ -2518,44 +2518,23 @@ impl Lowerer<'_> {
             });
         }
         if key.kind() != SyntaxKind::StringLiteral {
-            // `ServiceClientImpl.prototype[name]` (grpc-js): computed reads of
-            // a native class prototype refuse when they run, like the writes.
+            // Computed class prototype reads share the property store used
+            // by indexed writes and Object.defineProperty. Lower the owner
+            // before the key and keep the result callable through aliases.
             let receiver = primitives::primitive_source(node.expression());
             if parameter_abi::is_javascript(node)
                 && receiver.kind() == SyntaxKind::PropertyAccessExpression
                 && receiver.name().text() == "prototype"
             {
-                let loc = self.loc(node);
                 let owner = self.expression(receiver.expression())?;
-                let key = self.expression(key)?;
-                return Ok(Expr::Sequence {
-                    stmts: vec![
-                        Stmt::Expression {
-                            expr: owner,
-                            loc: loc.clone(),
-                        },
-                        Stmt::Expression {
-                            expr: key,
-                            loc: loc.clone(),
-                        },
-                    ],
-                    result: Box::new(Expr::LibCall {
-                        r#fn: "dyn.unportedConstruct".into(),
-                        args: vec![Expr::DynFrom {
-                            value: Box::new(Expr::StrLit {
-                                value: "computed class prototype read".into(),
-                                r#type: Type::String,
-                                loc: loc.clone(),
-                            }),
-                            r#type: Type::Dyn,
-                            loc: loc.clone(),
-                        }],
-                        r#type: Type::Dyn,
-                        loc: loc.clone(),
-                    }),
-                    r#type: Type::Dyn,
-                    loc,
+                let owner = self.coerce(owner, Type::Dyn, receiver.expression())?;
+                let prototype = self.dynamic_get(receiver, owner, Expr::StrLit {
+                    value: "prototype".into(),
+                    r#type: Type::String,
+                    loc: self.loc(receiver),
                 });
+                let key = self.dynamic_read_key_expression(key)?;
+                return Ok(self.dynamic_get(node, prototype, key));
             }
             // `client[method.toLowerCase() as 'get'](url)` (Recker's MCP diff
             // tool): a computed method call on a class instance. Every
@@ -2712,6 +2691,23 @@ impl Lowerer<'_> {
         // Probe the type without lowering the receiver twice (calls can enqueue helpers).
         let stored = if node.expression().kind() == SyntaxKind::Identifier {
             let symbol = self.symbol(node.expression());
+            if self.native_dynamic_values.contains(&symbol)
+                && self.var_types.get(&symbol) == Some(&Type::Dyn)
+                && parameter_abi::is_javascript(node)
+                && node.question_dot_token().is_nil()
+                && matches!(self.ty(node.expression()), Ok(Type::Object { .. }))
+            {
+                // A factory can return a decorated function in place of
+                // its JSDoc class. Its reads must use the same live property
+                // store as its writes, even for known instance field names.
+                let owner = self.expression(node.expression())?;
+                let key = Expr::StrLit {
+                    value: node.name().text().into(),
+                    r#type: Type::String,
+                    loc: self.loc(node),
+                };
+                return Ok(Some(self.dynamic_get(node, owner, key)));
+            }
             self.bindings
                 .get(&symbol)
                 .or_else(|| self.module_bindings.get(&symbol))
@@ -2805,6 +2801,13 @@ impl Lowerer<'_> {
         }
         let mut obj = if node.expression().kind() == SyntaxKind::SuperKeyword {
             self.this_expression(node.expression())?
+        } else if parameter_abi::is_javascript(node)
+            && node.expression().kind() == SyntaxKind::PropertyAccessExpression
+            && node.question_dot_token().is_nil()
+            && node.expression().question_dot_token().is_nil()
+            && node.expression().expression().kind() == SyntaxKind::ThisKeyword
+        {
+            self.condition_value(node.expression())?
         } else {
             self.expression(node.expression())?
         };
@@ -2815,6 +2818,21 @@ impl Lowerer<'_> {
         }
         if matches!(obj.ty(), Type::Record { .. }) && self.namespace_capsule(&checker_ty) {
             return Ok(None);
+        }
+        if obj.ty() == Type::Dyn && parameter_abi::is_javascript(node)
+            && node.expression().kind() == SyntaxKind::PropertyAccessExpression
+            && node.question_dot_token().is_nil()
+            && matches!(&checker_ty, Type::Object { .. })
+        {
+            // An unchecked getter can return a different class from the
+            // one inferred from its initial contents. Keep the live receiver
+            // and evaluate it once before reading the nested data field.
+            let key = Expr::StrLit {
+                value: node.name().text().into(),
+                r#type: Type::String,
+                loc: self.loc(node),
+            };
+            return Ok(Some(self.dynamic_get(node, obj, key)));
         }
         if !matches!(obj.ty(), Type::Object { .. }) {
             // A caught binding or an owning union can reach this path through
@@ -3187,6 +3205,9 @@ impl Lowerer<'_> {
         };
         if self.classes.accessor(lookup, &field).is_some() {
             let value = self.accessor_call(node, obj, &field, None)?.unwrap();
+            if parameter_abi::is_javascript(node) && value.ty() == Type::Dyn {
+                return Ok(Some(value));
+            }
             return Ok(Some(self.narrowed(value, node)?));
         }
         if let Some(value) = self.abstract_property_get(node, obj.clone(), &field)? {
@@ -3207,8 +3228,46 @@ impl Lowerer<'_> {
             SyntaxKind::PrefixUnaryExpression => parent.operator() == SyntaxKind::ExclamationToken,
             _ => false,
         };
-        if (parameter_abi::is_javascript(self.classes.definitions[index].node) || method_guard)
-            && self.classes.method(lookup, &field).is_some()
+        let js_class = parameter_abi::is_javascript(self.classes.definitions[index].node);
+        if js_class && self.checker_any(node) && self.field_type(&class_name, &field).is_none() {
+            // An instanceof guard only proves the base class. If a subclass
+            // supplies the property through a getter, reserving a data slot
+            // on the base would bypass that getter for every derived object.
+            let mut getters = Vec::new();
+            for child in 0..self.classes.definitions.len() {
+                if child != index && self.classes.subclass_at(child, &class_name)
+                    && let Some((owner, getter, _)) = self.classes.accessor(child, &field)
+                    && owner == child && !getter.is_nil()
+                {
+                    getters.push((owner, getter));
+                }
+            }
+            if !getters.is_empty() {
+                for (owner, getter) in getters {
+                    self.request_accessor(owner, &field, false, getter)?;
+                }
+                let value = self.coerce(obj, Type::Dyn, node.expression())?;
+                return Ok(Some(self.dynamic_get(node, value, Expr::StrLit {
+                    value: field,
+                    r#type: Type::String,
+                    loc: self.loc(node),
+                })));
+            }
+        }
+        // A JavaScript factory can return a subclass through a base-class
+        // signature. A method introduced only on the subclass must remain
+        // reachable before checker-any reads allocate new data fields.
+        let has_method = self.classes.method(lookup, &field).is_some();
+        let derived_method = js_class
+            && !has_method
+            && parent.kind() == SyntaxKind::CallExpression
+            && parent.expression() == node
+            && self.field_type(&class_name, &field).is_none()
+            && self.classes.definitions.iter().enumerate().any(|(child, _)| {
+                child != index && self.classes.subclass_at(child, &class_name)
+                    && self.classes.method(child, &field).is_some()
+            });
+        if derived_method || ((js_class || method_guard) && has_method)
         {
             self.layout_class(index)?;
             let methods = self.classes.dynamic_method_candidates_for_type(

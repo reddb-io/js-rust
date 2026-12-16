@@ -351,7 +351,7 @@ pub(crate) fn compile(
 // Small accessors can be optimized cheaply. Very large bodies with thousands
 // of match arms put much more pressure on the optimizer per function.
 fn large_codegen_unit(source: &str) -> bool {
-    if source.len() < 2_000_000 {
+    if source.len() < 400_000 {
         return false;
     }
     let body = source
@@ -359,9 +359,14 @@ fn large_codegen_unit(source: &str) -> bool {
         .map_or(source, |(s, _)| s);
     // A dense dispatch function among ordinary helpers can dominate LLVM's
     // memory even if the total library is well below the byte budget.
-    let dense_dispatch = body
-        .split("\npub fn ")
-        .any(|item| item.len() >= 400_000 && item.matches("=>").take(3_000).count() == 3_000);
+    // A JS object literal (including imported JSON) may produce thousands
+    // of consecutive property writes in one function without any match
+    // arms. LLVM can exhaust its optimizer stack even in a small crate.
+    let dense_dispatch = body.split("\npub fn ").any(|item| {
+        item.len() >= 400_000
+            && (item.matches("=>").take(3_000).count() == 3_000
+                || item.matches("native_value_set(").take(3_000).count() == 3_000)
+    });
     dense_dispatch
         || source.len() >= 5_000_000
         || (source.len() >= 3_000_000
@@ -383,5 +388,14 @@ mod profile_tests {
         let tiny = "\npub fn get() -> i32 { 1 }".repeat(100_000);
         assert!(!super::large_codegen_unit(&tiny));
         assert!(!super::large_codegen_unit("fn main() {}"));
+    }
+
+    #[test]
+    fn compact_profile_limits_large_object_initializers_per_function() {
+        let write = format!("native_value_set(object.clone(), key, value);{}", " ".repeat(100));
+        let init = format!("\npub fn init() {{ {} }}", write.repeat(3_100));
+        assert!(super::large_codegen_unit(&init));
+        let small = format!("\npub fn init() {{ {} }}", write.repeat(100));
+        assert!(!super::large_codegen_unit(&small.repeat(31)));
     }
 }

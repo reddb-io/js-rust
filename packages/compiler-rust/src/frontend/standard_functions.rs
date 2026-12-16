@@ -338,6 +338,12 @@ impl Lowerer<'_> {
         let mut stmts = Vec::new();
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
         let mut inputs = Vec::new();
+        if direct
+            && let Some(&symbol) = self.profile_dispatchers.get(&arguments.len())
+            && arguments.iter().all(|arg| arg.kind() != SyntaxKind::SpreadElement)
+        {
+            return self.profiled_function(node, symbol, &arguments);
+        }
         if direct && let [source] = arguments.as_slice()
             && source.kind() != SyntaxKind::SpreadElement
         {
@@ -823,7 +829,20 @@ impl Lowerer<'_> {
             if arguments.len() != 1 || arguments[0].kind() == SyntaxKind::SpreadElement {
                 return Err(self.refuse(node, "URI coding requires exactly one ordinary value"));
             }
-            let receiver = self.expected_expression(arguments[0], Type::String)?;
+            let receiver = if parameter_abi::is_javascript(node) {
+                let value = self.condition_value(arguments[0])?;
+                if value.ty() == Type::String {
+                    value
+                } else {
+                    Expr::ToString {
+                        operand: Box::new(self.coerce(value, Type::Dyn, arguments[0])?),
+                        r#type: Type::String,
+                        loc: self.loc(arguments[0]),
+                    }
+                }
+            } else {
+                self.expected_expression(arguments[0], Type::String)?
+            };
             return Ok(Some(Expr::StringIntrinsic {
                 method: callee.text().to_string(),
                 receiver: Box::new(receiver),

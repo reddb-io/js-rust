@@ -347,8 +347,24 @@ impl Lowerer<'_> {
         // what lets a private JS helper forward a source-class instance through
         // one or more unannotated parameters without erasing its methods (and,
         // in particular, generator channels).
+        if node.kind() == SyntaxKind::PropertyAccessExpression
+            && node.name().text() == "prototype" && is_javascript(node)
+        {
+            return Some(Type::Dyn);
+        }
         if node.kind() == SyntaxKind::Identifier {
             let symbol = self.symbol(node);
+            if symbol != 0 {
+                let declaration = self.checker.sym(SymbolId(symbol)).value_declaration;
+                if !declaration.is_nil() && declaration.kind() == SyntaxKind::VariableDeclaration
+                    && is_javascript(declaration) && !declaration.initializer().is_nil()
+                {
+                    let initial = receivers::reference_node(declaration.initializer());
+                    if initial.kind() == SyntaxKind::PropertyAccessExpression && initial.name().text() == "prototype" {
+                        return Some(Type::Dyn);
+                    }
+                }
+            }
             if let Some(ty) = self.js_parameter_types.get(&symbol) {
                 return Some(ty.clone());
             }
@@ -1600,8 +1616,20 @@ impl Lowerer<'_> {
                                 if self.unions[*union_id].arms.iter().any(|arm|
                                     matches!(arm, Type::Record { shape_id }
                                         if self.records[*shape_id].index_value.is_some())));
-                        callback_width_mismatch
+                        let js_coercion = matches!(actual, Type::Dyn | Type::Bool)
+                            && expected == Type::String && parameter.initializer().is_nil()
+                            && {
+                                let id = self.parameter_symbol(parameter);
+                                id != 0 && self.parameter_needs_js_coercion(function.body(), id)
+                            };
+                        callback_width_mismatch || js_coercion
                             || indexed_object_union
+                            // A dynamic options argument can still be absent.
+                            // Projecting it to a JSDoc dictionary on entry
+                            // prevents the callee from applying its defaults.
+                            || (matches!(actual, Type::Dyn)
+                                && matches!(&expected, Type::Record { shape_id }
+                                    if self.records[*shape_id].index_value.is_some()))
                             || !self.contextual_result_compatible(actual, &expected)
                     }) {
                         let symbol = self.parameter_symbol(parameter);
@@ -1927,7 +1955,13 @@ impl Lowerer<'_> {
                 }
                 let checked = self.checker.get_type_at_location(expression);
                 self.type_id(checked).is_some_and(|actual| {
-                    !self.contextual_result_compatible(&actual, implementation_result)
+                    // A JS factory may advertise an instance while returning a
+                    // function with copied properties. A dynamic result can
+                    // cross a contextual call boundary, but that does not
+                    // prove the nominal layout required for instance storage.
+                    (matches!(implementation_result, Type::Object { .. })
+                        && matches!(actual, Type::Dyn | Type::Func { .. }))
+                        || !self.contextual_result_compatible(&actual, implementation_result)
                 })
             });
             if std::env::var_os("JS_RUST_TRACE_RETURN_ABI").is_some() {
@@ -2242,6 +2276,22 @@ impl Lowerer<'_> {
                                         if params.len() == 1 && **ret == Type::Void)
                             })
                     });
+                // Public JavaScript methods can also be invoked through an
+                // erased receiver. The observed calls are not a closed set:
+                // propagating one concrete class down a forwarding chain
+                // would reject another class at a downstream constructor.
+                if erased
+                    && is_javascript(function)
+                    && function.kind() == SyntaxKind::MethodDeclaration
+                    && !function.modifier_flags().intersects(ModifierFlags::PRIVATE)
+                    && function.name().kind() == SyntaxKind::Identifier
+                    && matches!(selected, Some(Type::Object { .. }))
+                {
+                    if self.js_parameter_types.insert(symbol, Type::Dyn) != Some(Type::Dyn) {
+                        changed = true;
+                    }
+                    continue;
+                }
                 let published_concrete = valid
                     && parameter_index.is_some_and(|index| {
                         self.declared(function)
@@ -2591,6 +2641,38 @@ impl Lowerer<'_> {
         }
         match node.kind() {
             SyntaxKind::NonNullExpression => self.argument_may_be_absent(node.expression(), seen),
+            // A contextual JSDoc schema can hide the actual initializer of
+            // a property on a local object. Follow that initializer before
+            // committing a JS call to a non-nullable scalar parameter.
+            SyntaxKind::PropertyAccessExpression if is_javascript(node) => {
+                let receiver = receivers::reference_node(node.expression());
+                if receiver.kind() != SyntaxKind::Identifier {
+                    return false;
+                }
+                let symbol = self.symbol(receiver);
+                if symbol == 0 || !seen.insert(symbol) {
+                    return false;
+                }
+                let declaration = self.checker.sym(SymbolId(symbol)).value_declaration;
+                if declaration.is_nil() || declaration.kind() != SyntaxKind::VariableDeclaration
+                    || declaration.initializer().is_nil()
+                {
+                    return false;
+                }
+                let initial = receivers::reference_node(declaration.initializer());
+                if initial.kind() != SyntaxKind::ObjectLiteralExpression {
+                    return false;
+                }
+                for field in initial.properties() {
+                    if field.kind() == SyntaxKind::PropertyAssignment
+                        && field.name().kind() == SyntaxKind::Identifier
+                        && field.name().text() == node.name().text()
+                    {
+                        return self.argument_may_be_absent(field.initializer(), seen);
+                    }
+                }
+                false
+            }
             SyntaxKind::VoidExpression => true,
             SyntaxKind::CallExpression => {
                 let target = self.call_target(node.expression(), &mut HashSet::new());
@@ -2653,6 +2735,18 @@ impl Lowerer<'_> {
             SyntaxKind::ConditionalExpression => {
                 self.argument_may_be_absent(node.when_true(), &mut seen.clone())
                     || self.argument_may_be_absent(node.when_false(), seen)
+            }
+            SyntaxKind::BinaryExpression if is_javascript(node) => {
+                match node.operator_token().kind() {
+                    SyntaxKind::BarBarToken | SyntaxKind::QuestionQuestionToken => {
+                        self.argument_may_be_absent(node.right(), seen)
+                    }
+                    SyntaxKind::AmpersandAmpersandToken => {
+                        self.argument_may_be_absent(node.left(), &mut seen.clone())
+                            || self.argument_may_be_absent(node.right(), seen)
+                    }
+                    _ => false,
+                }
             }
             _ => false,
         }
