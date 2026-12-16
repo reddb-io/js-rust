@@ -1,0 +1,34 @@
+case,observed_in,source,start,end,code,diagnostic,affected_units
+axios,build,node_modules/axios/dist/node/axios.cjs,62342,62379,JSRN1001,effectful class heritage has no exact native identity,1
+express,build,node_modules/send/index.js,1737,1757,JSRN1001,native library call 'stream.call' is not ported,2
+axios,isolated,node_modules/axios/dist/node/axios.cjs,28915,28932,JSRN1001,"property receiver has no closed record representation: String; checker view: Some(String); receiver: path; alias source: None; storage: Some(""symbol=145612, binding=Some(Dyn), planned=None, owned=None, declaration=Some(Parameter), initializer=None/None, initializer_view=None"")",1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,41765,42189,JSRN1001,non-void function fallthrough is not ported,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,42084,42099,JSRN1001,native representation coercion is not ported: Regex -> String,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,55600,55690,JSRN1001,non-void function fallthrough is not ported,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,56258,56274,JSRN1001,"computed assignment expressions require an erased or ordinary record receiver (got Classval { class_name: ""native_class_13"" })",1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,69308,69345,JSRN1001,effectful class heritage has no exact native identity,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,86205,86215,JSRN1001,native representation coercion is not ported: Undefined -> String; identifier: undefined,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,120392,121077,JSRN1001,ReadableStream currently supports one start-only underlying source,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,138354,138376,JSRN1001,compound class field is not represented,1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,144903,145313,JSRN1001,"property assignment requires a closed record, got Promise { inner: Dyn }",1
+axios,isolated,node_modules/axios/dist/node/axios.cjs,149771,149788,JSRN1001,mutable class constructor properties require dynamic construction identity,1
+axios,isolated,node_modules/proxy-from-env/index.js,1577,3007,JSRN1001,non-void function fallthrough is not ported,1
+axios,isolated,node_modules/proxy-from-env/index.js,2165,3003,JSRN1001,callback can fall through,1
+express,isolated,node_modules/body-parser/lib/types/json.js,4065,4070,JSRN1001,Object.getOwnPropertyNames requires represented own-key storage,1
+express,isolated,node_modules/content-disposition/index.js,7879,8115,JSRN1001,non-void function fallthrough is not ported,1
+express,isolated,node_modules/content-disposition/index.js,9959,10162,JSRN1001,non-void function fallthrough is not ported,1
+express,isolated,node_modules/content-type/index.js,4457,4851,JSRN1001,non-void function fallthrough is not ported,1
+express,isolated,node_modules/depd/index.js,4855,4892,JSRN1001,native library call 'process.emit' is not ported,1
+express,isolated,node_modules/depd/index.js,5110,5117,JSRN1001,process stream completion callback needs a native function representation,1
+express,isolated,node_modules/encodeurl/index.js,794,1637,JSRN1001,non-void function fallthrough is not ported,4
+express,isolated,node_modules/etag/index.js,631,690,JSRN1001,native hash update requires one string or byte argument,3
+express,isolated,node_modules/etag/index.js,1679,2226,JSRN1001,non-void function fallthrough is not ported,3
+express,isolated,node_modules/express/lib/utils.js,4405,4661,JSRN1001,callback can fall through,1
+express,isolated,node_modules/finalhandler/index.js,2797,3325,JSRN1001,non-void function fallthrough is not ported,1
+express,isolated,node_modules/object-inspect/index.js,18371,18447,JSRN1001,non-void function fallthrough is not ported,1
+express,isolated,node_modules/object-inspect/index.js,25669,25720,JSRN1001,"compound += operand may change numeric storage to string: storage=Union { union_id: 5 }, right=Dyn, checker=Some(F64)",1
+express,isolated,node_modules/raw-body/index.js,5718,5755,JSRN1001,"compound assignment requires mutable numeric, erased primitive, or string += storage",6
+express,isolated,node_modules/raw-body/index.js,6185,6216,JSRN1001,numeric object coercion hooks are not ported,6
+express,isolated,node_modules/router/lib/layer.js,7890,7905,JSRN1001,builtin Error properties require dynamic access,2
+express,isolated,node_modules/type-is/index.js,3309,4114,JSRN1001,non-void function fallthrough is not ported,6
+express,isolated,node_modules/type-is/index.js,5108,5395,JSRN1001,non-void function fallthrough is not ported,6

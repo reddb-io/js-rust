@@ -6493,7 +6493,12 @@ impl Lowerer<'_> {
         // A JavaScript parameter whose checker view is `any` but whose planned
         // storage is a typed array (`buf.buffer`, `buf.byteOffset`, `buf._pos`
         // in ssh2's utils): the live typed array answers the read.
-        if matches!(obj.ty(), Type::Bytes { .. }) && parameter_abi::is_javascript(node) {
+        // A property access on null or undefined must throw inside the
+        // program's try/catch, even if its result is discarded.
+        if (matches!(obj.ty(), Type::Bytes { .. } | Type::Null | Type::Undefined)
+            || (matches!(obj.ty(), Type::Array { .. }) && (matches!(node.name().text(), "join" | "toString" | "splice") || self.symbol(node.name()) == 0)))
+            && parameter_abi::is_javascript(node)
+        {
             let receiver = self.coerce(obj, Type::Dyn, node.expression())?;
             let key = Expr::StrLit {
                 value: node.name().text().to_string(),
@@ -6613,7 +6618,9 @@ impl Lowerer<'_> {
                 return self.dictionary_get(node, obj, key);
             }
             let shape = &self.records[shape_id];
-            if shape.tuple || self.enum_shape(shape_id) || self.callables.contains_key(&shape_id) {
+            if (shape.tuple || self.enum_shape(shape_id) || self.callables.contains_key(&shape_id))
+                && !parameter_abi::is_javascript(node)
+            {
                 return Err(self.refuse(node, "unknown native record field"));
             }
             let obj = self.coerce(obj, Type::Dyn, node)?;
@@ -6679,6 +6686,21 @@ impl Lowerer<'_> {
         let member = node.left();
         if member.name().text() == "__proto__" {
             if parameter_abi::is_javascript(node) {
+                if node.right().kind() == SyntaxKind::ObjectLiteralExpression {
+                    let target = self.expression(member.expression())?;
+                    let target = self.coerce(target, Type::Dyn, member.expression())?;
+                    let prototype = self.expression(node.right())?;
+                    let prototype = self.coerce(prototype, Type::Dyn, node.right())?;
+                    return Ok(Stmt::Expression {
+                        expr: Expr::Intrinsic {
+                            name: "object.setPrototype".into(),
+                            args: vec![target, prototype],
+                            r#type: Type::Dyn,
+                            loc: self.loc(node),
+                        },
+                        loc: self.loc(node),
+                    });
+                }
                 // `d.__proto__ = b` (TypeScript's `__extends` fallback when
                 // Object.setPrototypeOf is missing): receiver and value are
                 // evaluated, then the prototype write throws JSR1031.

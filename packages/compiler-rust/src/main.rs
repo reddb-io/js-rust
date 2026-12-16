@@ -43,7 +43,7 @@ fn execute() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let command = args
         .next()
-        .ok_or("usage: js-rust build <file> [--output bin|library.rs|directory] [--project <tsconfig>]; js-rust build <file> [--release] [--crate-bytes N] [--env-default NAME=VALUE] [--out <binary>]; js-rust build <file> --emit ir|rust|chunks|chunk-abi --out <path>; js-rust inspect|diagnose <file> --out <report.json>; js-rust survey <manifest.json> --out <report.json>; js-rust builtins")?;
+        .ok_or("usage: js-rust build <file> [--output bin|library.rs|directory] [--project <tsconfig>]; js-rust build <file> [--release | --compact] [--pack] [--crate-bytes N] [--env-default NAME=VALUE] [--out <binary>]; js-rust build <file> --emit ir|rust|chunks|chunk-abi --out <path>; js-rust inspect|diagnose <file> --out <report.json>; js-rust survey <manifest.json> --out <report.json>; js-rust builtins")?;
     // Private producer for a staged crate build. Only the parent can run
     // Cargo and publish a binary to the requested destination.
     let producer = command == "__stage-crates";
@@ -93,6 +93,8 @@ fn execute() -> Result<(), String> {
     let mut with_declarations = false;
     let mut diagnostic_files = Vec::new();
     let mut release = false;
+    let mut compact = false;
+    let mut pack = false;
     let mut allow_semantic_errors = false;
     let mut chunk_bytes = 4 * 1024 * 1024usize;
     let mut explicit_chunks = false;
@@ -165,6 +167,11 @@ fn execute() -> Result<(), String> {
                 .and_then(|arg| arg.to_str().and_then(|value| value.parse().ok()))
                 .filter(|value| *value > 0)
                 .ok_or("JSRN0001: --chunk-bytes expects a positive integer")?;
+        } else if arg == "--compact" && command == "build" {
+            compact = true;
+            release = true;
+        } else if arg == "--pack" && command == "build" {
+            pack = true;
         } else if arg == "--release" && command == "build" {
             release = true;
         } else if arg == "--allow-semantic-errors" && command == "build" {
@@ -204,6 +211,12 @@ fn execute() -> Result<(), String> {
     ) {
         return Err("JSRN0001: --emit expects bin, ir, rust, chunks or chunk-abi".into());
     }
+    if compact {
+        crate_bytes.get_or_insert(2_300_000);
+    }
+    if pack && kind != "bin" {
+        return Err("JSRN0001: --pack requires binary emission".into());
+    }
     if release && kind != "bin" {
         return Err("JSRN0001: --release requires binary emission".into());
     }
@@ -221,6 +234,7 @@ fn execute() -> Result<(), String> {
     }
     if let Some(destination) = output.filter(|p| p.as_os_str() != "bin") {
         if out.is_some()
+            || pack
             || crate_bytes.is_some()
             || explicit_chunks
             || release
@@ -375,6 +389,7 @@ fn execute() -> Result<(), String> {
         "frontendRevision": frontend::REVISION, "irVersion": ir::VERSION,
         "project": project, "profile": if release { "release" } else { "dev" },
         "irPath": ir_path, "rustPath": rust_path, "binaryPath": binary_path,
+        "compact": compact, "packed": pack,
         "semanticDiagnosticsAccepted": allow_semantic_errors })
         );
     };
@@ -399,9 +414,10 @@ fn execute() -> Result<(), String> {
                 summary.uses_runtime,
                 release,
                 limit,
+                compact,
             )
         })?;
-        report(publish_binary(&out, &binary, ir, rs, binary_only)?);
+        report(publish_binary(&out, &binary, ir, rs, binary_only, pack)?);
         return Ok(());
     }
     // Physical Rust modules need the complete chunk plan. Their diagnostic
@@ -448,6 +464,7 @@ fn execute() -> Result<(), String> {
                 ir.expect("binary sidecar").into_temp_path(),
                 rust.into_temp_path(),
                 binary_only,
+                pack,
             )?);
         }
         Ok(())
@@ -574,6 +591,7 @@ fn execute() -> Result<(), String> {
             ir.expect("physical binary sidecar").into_temp_path(),
             file.into_temp_path(),
             binary_only,
+            pack,
         )?);
         return Ok(());
     }
@@ -648,12 +666,17 @@ fn publish_binary(
     ir_file: tempfile::TempPath,
     rust_file: tempfile::TempPath,
     binary_only: bool,
+    pack: bool,
 ) -> Result<Artifacts, String> {
     let parent = out.parent().ok_or("output has no parent")?;
     let ir_path = out.with_extension("ir.json");
     let rust_path = out.with_extension("rs");
     let staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    fs::copy(binary, staged.path()).map_err(|e| e.to_string())?;
+    if pack {
+        trace_phase("pack", || pack_binary(binary, staged.path(), parent))?;
+    } else {
+        fs::copy(binary, staged.path()).map_err(|e| e.to_string())?;
+    }
     if binary_only {
         check_implicit_binary(out)?;
         staged.persist(out).map_err(|e| e.to_string())?;
@@ -663,6 +686,47 @@ fn publish_binary(
     rust_file.persist(&rust_path).map_err(|e| e.to_string())?;
     staged.persist(out).map_err(|e| e.to_string())?;
     Ok((Some(ir_path), Some(rust_path), Some(out.into())))
+}
+
+// Pack a private output. Cargo cache entries, previous executables and source
+// sidecars must survive a failed packer or a failed integrity check.
+fn pack_binary(binary: &Path, staged: &Path, parent: &Path) -> Result<(), String> {
+    let dir = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let packed = dir.path().join(if cfg!(windows) {
+        "packed.exe"
+    } else {
+        "packed"
+    });
+    let tool = std::env::var_os("JS_RUST_UPX")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "upx".into());
+    for test in [false, true] {
+        let mut command = Command::new(&tool);
+        command.env_remove("UPX");
+        if test {
+            command.arg("-t").arg(&packed);
+        } else {
+            command.args(["-6", "-o"]).arg(&packed).arg(binary);
+        }
+        let result = command
+            .output()
+            .map_err(|e| format!("JSRN0003: --pack requires UPX on PATH or JS_RUST_UPX: {e}"))?;
+        if !result.status.success() {
+            return Err(format!(
+                "JSRN0003: UPX {} failed ({}): {}{}",
+                if test {
+                    "integrity check"
+                } else {
+                    "compression"
+                },
+                result.status,
+                String::from_utf8_lossy(&result.stderr),
+                String::from_utf8_lossy(&result.stdout)
+            ));
+        }
+    }
+    fs::copy(packed, staged).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Milliseconds since the first trace query in this process.

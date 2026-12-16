@@ -664,6 +664,36 @@ impl Lowerer<'_> {
         node: Node,
     ) -> Result<Stmt, String> {
         let symbol = self.symbol(name);
+        if name.parent().kind() == SyntaxKind::BindingElement {
+            let mut root = name.parent();
+            while matches!(
+                root.kind(),
+                SyntaxKind::BindingElement
+                    | SyntaxKind::ObjectBindingPattern
+                    | SyntaxKind::ArrayBindingPattern
+            ) {
+                root = root.parent();
+            }
+            if root.kind() == SyntaxKind::VariableDeclaration
+                && root.name().kind() == SyntaxKind::ObjectBindingPattern
+                && root.parent().kind() == SyntaxKind::VariableDeclarationList
+                && !root
+                    .parent()
+                    .flags()
+                    .intersects(NodeFlags::LET | NodeFlags::CONST)
+                && parameter_abi::is_javascript(root)
+            {
+                let local = self.binding(name)?;
+                let value = self.coerce(value, local.r#type, node)?;
+                self.var_assignment_fact(symbol, &value);
+                return Ok(Stmt::Assign {
+                    local_id: local.id,
+                    initializes_global: false,
+                    value,
+                    loc: self.loc(node),
+                });
+            }
+        }
         if let Some(storage) = self.recursive_functions.get(&symbol).cloned()
             && let Some(local) = self.bindings.get(&symbol).cloned()
             && local.r#type == Type::Dyn

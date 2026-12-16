@@ -403,7 +403,7 @@ impl Lowerer<'_> {
     }
 }
 
-fn numeric_type_error(message: &str, loc: Loc) -> Stmt {
+pub(super) fn numeric_type_error(message: &str, loc: Loc) -> Stmt {
     Stmt::Throw {
         value: Expr::LibCall {
             r#fn: "error.new".into(),

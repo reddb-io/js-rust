@@ -571,7 +571,18 @@ impl Lowerer<'_> {
         let member = node.expression();
         if member.kind() != SyntaxKind::PropertyAccessExpression
             || member.name().text() != "getPrototypeOf"
-            || !self.standard_object(member.expression())
+            || !(self.standard_object(member.expression()) || {
+                let receiver = member.expression();
+                if receiver.kind() == SyntaxKind::Identifier && parameter_abi::is_javascript(receiver) {
+                    let id = self.symbol(receiver);
+                    let decl = if id == 0 { Node::NIL } else {
+                        self.checker.sym(source_frontend::prelude::SymbolId(id)).value_declaration
+                    };
+                    !decl.is_nil() && decl.kind() == SyntaxKind::VariableDeclaration
+                        && decl.parent().flags().intersects(NodeFlags::CONST)
+                        && !decl.initializer().is_nil() && self.standard_object(decl.initializer())
+                } else { false }
+            })
         {
             return Ok(None);
         }

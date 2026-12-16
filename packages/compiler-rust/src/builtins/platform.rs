@@ -68,6 +68,45 @@ pub(super) fn apis() -> Vec<Api> {
     ));
     entries.push(Api::native(
         "url",
+        "parse",
+        Lowering::Direct,
+        vec![Builtin {
+            ir: "url.parseLegacy",
+            args: vec![Type::Dyn],
+            result: Type::Dyn,
+            implementation: Implementation::NativeHelper("native_legacy_url_parse"),
+        }],
+        "One string argument, ASCII http(s) URLs or relative paths. Credentials, IPv6, escaping and other schemes are unsupported.",
+        &["tests/corpus/rust-native-url-parse/main.cjs"],
+    ));
+    entries.push(Api::native(
+        "url",
+        "format",
+        Lowering::Direct,
+        vec![Builtin {
+            ir: "url.formatLegacy",
+            args: vec![Type::Dyn],
+            result: Type::String,
+            implementation: Implementation::NativeHelper("native_legacy_url_format"),
+        }],
+        "HTTP(S) URL objects with string components and raw query text",
+        &["tests/corpus/rust-native-url-parse/main.cjs"],
+    ));
+    entries.push(Api::native(
+        "url",
+        "resolve",
+        Lowering::Direct,
+        vec![Builtin {
+            ir: "url.resolveLegacy",
+            args: vec![Type::Dyn, Type::Dyn],
+            result: Type::String,
+            implementation: Implementation::NativeHelper("native_legacy_url_resolve"),
+        }],
+        "Relative references on simple absolute HTTP(S) bases",
+        &["tests/corpus/rust-native-url-parse/main.cjs"],
+    ));
+    entries.push(Api::native(
+        "url",
         "fileURLToPath",
         Lowering::Direct,
         vec![call!(

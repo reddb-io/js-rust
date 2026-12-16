@@ -330,6 +330,9 @@ fn native_value_invoke(
         };
         return NativeValue::ArrayBuffer(runtime::array_buffer_slice(storage, bound(0), bound(1)));
     }
+    if matches!(&recv, NativeValue::Regex(_)) && method == "exec" {
+        return native_regex_exec_call(recv, args);
+    }
     if let NativeValue::Regex(regex) = &recv
         && method == "test"
     {

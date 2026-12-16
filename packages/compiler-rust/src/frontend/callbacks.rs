@@ -1283,6 +1283,20 @@ impl Lowerer<'_> {
         } else {
             requested.clone()
         };
+        if parameter_abi::is_javascript(node)
+            && let Type::Func { params, rest: false, .. } = &mut implementation_requested
+        {
+            // Keep omitted arguments observable in the body even when a
+            // contextual callable view was cached before absence planning.
+            for (parameter, slot) in receivers::parameters(node).into_iter().zip(params) {
+                let symbol = self.parameter_symbol(parameter);
+                if symbol != 0 && self.js_absence_parameters.contains(&symbol)
+                    && parameter.initializer().is_nil() && !self.optional_storage(slot)
+                {
+                    *slot = Type::Dyn;
+                }
+            }
+        }
         if self.parametric_callback_argument(node)
             && let Type::Func { params, rest, .. } = &implementation_requested
         {
@@ -2609,7 +2623,14 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             });
         }
-        if !rest && source_arguments.len() > params.len() && parameter_abi::is_javascript(node) {
+        let needs_missing_arguments = params.iter().skip(source_arguments.len())
+            .any(|ty| *ty != Type::Dyn && self.undefined_tag(ty).is_none());
+        if !rest && (source_arguments.len() > params.len() || needs_missing_arguments)
+            && parameter_abi::is_javascript(node)
+        {
+            // A fixed view from JSDoc can also require a parameter that the
+            // caller omitted. Preserve actual arity and let the function's
+            // owning adapter bind the missing arguments to undefined.
             // A JavaScript callee may observe trailing values through its
             // `arguments` object even when the projected view is fixed
             // (`holder.count(1)` over `function count() { return

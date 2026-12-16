@@ -109,8 +109,9 @@ pub(crate) fn compile(
     uses_runtime: bool,
     release: bool,
     limit: usize,
+    compact: bool,
 ) -> Result<PathBuf, String> {
-    let plan = split::split(&source, limit, &owners)
+    let plan = split::partition(&source, limit, &owners, compact)
         .map_err(|e| format!("JSRN9001: crate partition: {e}"))?;
     let sqlite = source.contains("runtime::sqlite_");
     drop(source);
@@ -162,7 +163,11 @@ pub(crate) fn compile(
     let count = plan.libs.len();
     let bridge_count = plan.bridges.len();
     let mut deps_by_part = Vec::with_capacity(count);
+    let mut large_parts = Vec::new();
     for (i, src) in plan.libs.into_iter().enumerate() {
+        if compact && large_codegen_unit(&src) {
+            large_parts.push(i);
+        }
         let name = format!("{base}_p{i}");
         let deps = if i == 0 { "" } else { &interface };
         let lib = format!(
@@ -194,6 +199,14 @@ pub(crate) fn compile(
     }
     manifest.push_str(&patches);
     manifest.push_str("[profile.dev]\ndebug=0\nincremental=false\n[profile.release]\ndebug=0\nincremental=false\n");
+    if compact {
+        manifest.push_str("opt-level=\"z\"\nlto=\"off\"\ncodegen-units=64\n");
+        for i in &large_parts {
+            manifest.push_str(&format!(
+                "[profile.release.package.{base}_p{i}]\nopt-level=0\ncodegen-units=16\n"
+            ));
+        }
+    }
     for i in 0..count {
         manifest.push_str(&format!(
             "[profile.dev.package.{base}_p{i}]\ncodegen-units=16\n"
@@ -210,6 +223,9 @@ pub(crate) fn compile(
     }
     let trace = std::env::var("JS_RUST_TRACE_PHASES").is_ok_and(|v| v == "1");
     if trace {
+        if compact {
+            eprintln!("js-rust: compact reduced optimization for libraries {large_parts:?}");
+        }
         eprintln!(
             "js-rust: {count} libraries, {} typed imports, {bridge_count} bridges, {} bytes in root, {}",
             plan.imports,
@@ -328,4 +344,44 @@ pub(crate) fn compile(
     fs::copy(exe.ok_or("Cargo did not produce an executable")?, &dest)
         .map_err(|e| e.to_string())?;
     Ok(dest)
+}
+
+// Count the entire translation unit including typed imports. LLVM sees the
+// shared layouts and large dispatch tables even when the body budget is met.
+// Small accessors can be optimized cheaply. Very large bodies with thousands
+// of match arms put much more pressure on the optimizer per function.
+fn large_codegen_unit(source: &str) -> bool {
+    if source.len() < 2_000_000 {
+        return false;
+    }
+    let body = source
+        .split_once("pub struct JsLinks_")
+        .map_or(source, |(s, _)| s);
+    // A dense dispatch function among ordinary helpers can dominate LLVM's
+    // memory even if the total library is well below the byte budget.
+    let dense_dispatch = body
+        .split("\npub fn ")
+        .any(|item| item.len() >= 400_000 && item.matches("=>").take(3_000).count() == 3_000);
+    dense_dispatch
+        || source.len() >= 5_000_000
+        || (source.len() >= 3_000_000
+            && body.len() >= 1_750_000
+            && body.matches("\npub fn ").count() < 150
+            && body.matches("=>").count() >= 8000)
+}
+
+#[cfg(test)]
+mod profile_tests {
+    #[test]
+    fn large_dispatch_is_distinct_from_many_small_accessors() {
+        let dense = format!(
+            "{}\npub fn table() {{ {} }}",
+            " ".repeat(1_700_000),
+            "a => 1, ".repeat(55_000)
+        );
+        assert!(super::large_codegen_unit(&dense));
+        let tiny = "\npub fn get() -> i32 { 1 }".repeat(100_000);
+        assert!(!super::large_codegen_unit(&tiny));
+        assert!(!super::large_codegen_unit("fn main() {}"));
+    }
 }

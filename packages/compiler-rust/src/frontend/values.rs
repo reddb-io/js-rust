@@ -178,6 +178,18 @@ impl Lowerer<'_> {
         })
     }
 
+    pub(super) fn javascript_null_dictionary(&mut self, node: Node) -> bool {
+        !node.is_nil()
+            && node.kind() == SyntaxKind::ObjectLiteralExpression
+            && parameter_abi::is_javascript(node)
+            && node.properties().into_iter().any(|property| {
+                property.kind() == SyntaxKind::PropertyAssignment
+                    && property.initializer().kind() == SyntaxKind::NullKeyword
+                    && property.name().kind() != SyntaxKind::ComputedPropertyName
+                    && self.data_property_name(property.name()).as_deref() == Some("__proto__")
+            })
+    }
+
     fn dynamic_null_prototype_literal(&mut self, node: Node) -> Result<Expr, String> {
         let target = self.construction_local(Type::Dyn, false);
         let mut stmts = vec![Stmt::VarDecl {
@@ -193,6 +205,10 @@ impl Lowerer<'_> {
         let mut names = HashSet::new();
         let mut saw_prototype = false;
         for property in node.properties() {
+            if property.kind() == SyntaxKind::SpreadAssignment {
+                self.append_dynamic_spread(&mut stmts, &target, property)?;
+                continue;
+            }
             if property.kind() == SyntaxKind::PropertyAssignment
                 && self.data_property_name(property.name()).as_deref() == Some("__proto__")
             {

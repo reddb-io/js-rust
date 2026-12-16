@@ -516,6 +516,15 @@ fn lower_internal(
                         let name = declaration.name();
                         let symbol = lowerer.checker.get_symbol_at_location(name, false).0;
                         lowerer.commonjs.local_symbols.insert(symbol);
+                        // Conditional var initializers must run at the declaration
+                        // site. An alias would expose the module even on the path
+                        // where require() never runs.
+                        let list = declaration.parent();
+                        if !list.flags().intersects(NodeFlags::LET | NodeFlags::CONST)
+                            && list.parent().parent().kind() != SyntaxKind::SourceFile
+                        {
+                            continue;
+                        }
                         lowerer
                             .commonjs
                             .native_declarations

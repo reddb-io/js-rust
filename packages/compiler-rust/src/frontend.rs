@@ -1662,6 +1662,67 @@ impl<'a> Lowerer<'a> {
         }
         let mut fields = Vec::new();
         let mut named = Vec::new();
+        if module == "http" {
+            // Node 24's sorted set of methods exposed by the HTTP parser.
+            // Store it on the cached namespace so aliases see the same array.
+            let elems = [
+                "ACL",
+                "BIND",
+                "CHECKOUT",
+                "CONNECT",
+                "COPY",
+                "DELETE",
+                "GET",
+                "HEAD",
+                "LINK",
+                "LOCK",
+                "M-SEARCH",
+                "MERGE",
+                "MKACTIVITY",
+                "MKCALENDAR",
+                "MKCOL",
+                "MOVE",
+                "NOTIFY",
+                "OPTIONS",
+                "PATCH",
+                "POST",
+                "PROPFIND",
+                "PROPPATCH",
+                "PURGE",
+                "PUT",
+                "QUERY",
+                "REBIND",
+                "REPORT",
+                "SEARCH",
+                "SOURCE",
+                "SUBSCRIBE",
+                "TRACE",
+                "UNBIND",
+                "UNLINK",
+                "UNLOCK",
+                "UNSUBSCRIBE",
+            ]
+            .into_iter()
+            .map(|value| Expr::StrLit {
+                value: value.into(),
+                r#type: Type::String,
+                loc: self.loc(node),
+            })
+            .collect();
+            let methods = Expr::ArrayLit {
+                elems,
+                r#type: builtins::strings(),
+                loc: self.loc(node),
+            };
+            fields.push(ir::DynamicField {
+                key: Expr::StrLit {
+                    value: "METHODS".into(),
+                    r#type: Type::String,
+                    loc: self.loc(node),
+                },
+                value: self.coerce(methods, Type::Dyn, node)?,
+            });
+        }
         for member in builtins::direct_value_members(module) {
             let Some(value) = self.native_function_binding_value(node, module, member)? else {
                 continue;
@@ -2896,7 +2957,11 @@ impl<'a> Lowerer<'a> {
                 // An erased byte argument (`isUtf8(chunk)` in JavaScript) is
                 // checked as the native byte view, rejecting other values.
                 let erased_bytes = arg.ty() == Type::Dyn && *expected == Type::bytes();
-                if !erased_bytes
+                let erased_path = parameter_abi::is_javascript(node)
+                    && matches!(module, "path" | "path/win32" | "path/posix")
+                    && *expected == Type::String
+                    && matches!(arg.ty(), Type::Dyn | Type::Union { .. });
+                if !erased_bytes && !erased_path
                     && (arg.ty() == *expected
                         || !matches!(expected, Type::String | Type::F64 | Type::Bool)
                         || !matches!(arg.ty(), Type::Union { .. } | Type::Dyn)
@@ -4707,6 +4772,7 @@ impl<'a> Lowerer<'a> {
                         || (!initializer.is_nil()
                             && (self.native_dynamic_result_call(initializer)
                                 || self.native_computed_symbol_result_call(initializer)
+                                || self.erased_regex_exec(initializer)
                                 || self.timer_optional_method_value(initializer)))
                     {
                         Ok(Type::Dyn)
@@ -4872,6 +4938,7 @@ impl<'a> Lowerer<'a> {
                         self.native_dynamic_values.insert(symbol);
                         (Type::Dyn, init)
                     } else if self.native_computed_symbol_result_call(source_initializer)
+                        || self.erased_regex_exec(source_initializer)
                         || self.timer_optional_method_value(source_initializer)
                     {
                         // A computed protocol call returns a NativeValue owner.
@@ -5145,9 +5212,20 @@ impl<'a> Lowerer<'a> {
                             // An inferred slot retains an index lookup's actual
                             // owning ABI (including dynamic/undefined), even if
                             // the checker projects a different flow type.
-                            self.var_types.insert(symbol, init.ty());
+                            // A mutable JS lookup may subsequently hold values
+                            // outside the initial string/undefined union.
+                            let ty = if flags.intersects(NodeFlags::LET)
+                                && parameter_abi::is_javascript(declaration)
+                                && self.optional_storage(&init.ty())
+                            {
+                                Type::Dyn
+                            } else {
+                                init.ty()
+                            };
+                            let init = self.coerce(init, ty.clone(), source_initializer)?;
+                            self.var_types.insert(symbol, ty.clone());
                             self.var_defined.remove(&symbol);
-                            (init.ty(), init)
+                            (ty, init)
                         } else {
                             let ty = storage?;
                             let init = self.coerce(init, ty.clone(), declaration.initializer())?;
@@ -5518,9 +5596,15 @@ impl<'a> Lowerer<'a> {
             // With unchecked indexed access, TypeScript can report a
             // primitive for items[i]?.field even when the element is absent.
             // Preserve the undefined branch of the lowered optional read.
-            let optional_index_read = node.kind() == SyntaxKind::PropertyAccessExpression
+            let optional_index_read = (node.kind() == SyntaxKind::PropertyAccessExpression
                 && node.flags().intersects(NodeFlags::OPTIONAL_CHAIN)
-                && node.expression().kind() == SyntaxKind::ElementAccessExpression;
+                && node.expression().kind() == SyntaxKind::ElementAccessExpression)
+                || (node.kind() == SyntaxKind::ElementAccessExpression
+                    && parameter_abi::is_javascript(node)
+                    && matches!(&value, Expr::DynKeyGet { .. })
+                    // An indexed read on a dynamic JS value can return undefined,
+                    // even when the declarations claim every slot is filled.
+                    && node.argument_expression().kind() == SyntaxKind::NumericLiteral);
             let owning_dynamic_array_search = matches!(
                 &value,
                 Expr::DynInvoke { method, r#type: Type::Dyn, .. } if method == "indexOf"
@@ -5564,6 +5648,11 @@ impl<'a> Lowerer<'a> {
                 && !owning_prototype_value
                 && !owning_tls_metadata
                 && !self.native_computed_symbol_result_call(node)
+                && !self.erased_regex_exec(node)
+                && !(node.kind() == SyntaxKind::PropertyAccessExpression
+                    && matches!(node.name().text(), "splice" | "join" | "toString")
+                    && parameter_abi::is_javascript(node)
+                    && matches!(&value, Expr::DynKeyGet { .. }))
                 && !self.timer_optional_method_value(node)
                 && !self.native_reflect_dynamic_result_call(node)
                 && !self.bind_intrinsic_value(node, &mut HashSet::new())
@@ -5663,6 +5752,23 @@ impl<'a> Lowerer<'a> {
         }
         if let Some(value) = self.dynamic_import_property(node)? {
             return Ok(value);
+        }
+        if node.kind() == SyntaxKind::PropertyAccessExpression
+            && node.expression().kind() == SyntaxKind::PropertyAccessExpression
+            && node.expression().name().text() == "prototype"
+            && let constructor = node.expression().expression()
+            && constructor.kind() == SyntaxKind::Identifier
+            && matches!(constructor.text(), "WeakMap" | "WeakSet" | "WeakRef" | "Symbol" | "BigInt")
+            && self.standard_constructor_typeof(constructor)
+        {
+            let object = self.expression(constructor)?;
+            let key = |name: &str| Expr::StrLit {
+                value: name.into(),
+                r#type: Type::String,
+                loc: self.loc(node),
+            };
+            let proto = self.dynamic_get(node.expression(), object, key("prototype"));
+            return Ok(self.dynamic_get(node, proto, key(node.name().text())));
         }
         if let Some(value) = self.boxed_get(node)? {
             return Ok(value);
@@ -6002,7 +6108,7 @@ impl<'a> Lowerer<'a> {
                     let symbol = self.symbol(node.expression());
                     let ambient_global = self.ambient_reference(symbol);
                     if ambient_global {
-                        if node.arguments().len() != 0 {
+                        if !parameter_abi::is_javascript(node) && node.arguments().len() != 0 {
                             return Err(self.refuse(
                                 node,
                                 "FormData construction from a form element is not ported",
@@ -6010,7 +6116,7 @@ impl<'a> Lowerer<'a> {
                         }
                         return Ok(Expr::Intrinsic {
                             name: "formData.new".into(),
-                            args: vec![],
+                            args: self.dynamic_call_arguments(node)?,
                             r#type: Type::Dyn,
                             loc,
                         });
@@ -6604,6 +6710,15 @@ impl<'a> Lowerer<'a> {
                 {
                     return Ok(snapshot);
                 }
+                // JSDoc casts to a structural object view do not change
+                // the identity or the prototype of an array literal.
+                if parameter_abi::is_javascript(node)
+                    && node.expression().kind() == SyntaxKind::ArrayLiteralExpression
+                    && let Ok(Type::Record { shape_id }) = self.ty(node)
+                    && !self.records[shape_id].tuple
+                {
+                    return self.dynamic_literal(node.expression());
+                }
                 if self.optional_probe_assertion(node) {
                     return self.expression(node.expression());
                 }
@@ -6641,6 +6756,37 @@ impl<'a> Lowerer<'a> {
                 self.expression(node.name())
             }
             SyntaxKind::PropertyAccessExpression => {
+                if parameter_abi::is_javascript(node)
+                    && (node.name().text() == "__proto__" && node.expression().kind() == SyntaxKind::ArrayLiteralExpression
+                        || matches!(node.name().text(), "trim" | "trimStart" | "trimEnd" | "toUpperCase" | "toLowerCase" | "charAt" | "charCodeAt" | "indexOf" | "replace" | "includes" | "startsWith" | "endsWith" | "slice" | "split")
+                            && self.ty(node.expression()).ok() == Some(Type::String))
+                {
+                    let receiver = self.expression(node.expression())?;
+                    let value = self.coerce(receiver, Type::Dyn, node.expression())?;
+                    let key = Expr::StrLit { value: node.name().text().into(), r#type: Type::String, loc: loc.clone() };
+                    return Ok(self.dynamic_get(node, value, key));
+                }
+                // In strict functions, reading the implicit arguments.callee
+                // throws at the access site, including inside a feature probe.
+                if node.name().text() == "callee"
+                    && node.expression().kind() == SyntaxKind::Identifier
+                    && node.expression().text() == "arguments"
+                    && receivers::strict(node)
+                {
+                    let symbol = self.symbol(node.expression());
+                    if symbol == 0 || self.checker.sym(source_frontend::prelude::SymbolId(symbol)).value_declaration.is_nil() {
+                        self.ensure_exception_classes(node)?;
+                        let message = "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them";
+                        let mut helper = helpers::Helper::new("strict_callee", vec![], Type::Dyn, loc.clone());
+                        helper.function.body.push(numeric_binary::numeric_type_error(message, loc.clone()));
+                        return Ok(Expr::Call {
+                            callee: self.install_helper(helper.function),
+                            args: vec![],
+                            r#type: Type::Dyn,
+                            loc,
+                        });
+                    }
+                }
                 // `require.main === undefined` (pino's transport preload check):
                 // a compiled binary is its own main module. `require.main` is one
                 // stable object; reading Module fields from it throws JSR1031.
@@ -6977,6 +7123,30 @@ impl<'a> Lowerer<'a> {
                         "Uint8Array" => Some("global.uint8ArrayConstructor"),
                         // `util.Array !== Array` (protobufjs's writer).
                         "Array" => Some("global.arrayConstructor"),
+                        "Math" if self.primitive_symbol(symbol, "Math", None) => Some("global.math"),
+                        "JSON" if self.primitive_symbol(symbol, "JSON", None) => Some("global.json"),
+                        "eval" if self.primitive_symbol(symbol, "eval", None) => Some("global.eval"),
+                        "BigInt" if self.standard_bigint_value(node) => Some("global.bigintConstructor"),
+                        "ArrayBuffer" => Some("global.arrayBufferConstructor"),
+                        "DataView" => Some("global.dataViewConstructor"),
+                        "Float32Array" => Some("global.float32ArrayConstructor"),
+                        "Float64Array" => Some("global.float64ArrayConstructor"),
+                        "Int8Array" => Some("global.int8ArrayConstructor"),
+                        "Int16Array" => Some("global.int16ArrayConstructor"),
+                        "Int32Array" => Some("global.int32ArrayConstructor"),
+                        "Uint8ClampedArray" => Some("global.uint8ClampedArrayConstructor"),
+                        "Uint16Array" => Some("global.uint16ArrayConstructor"),
+                        "Uint32Array" => Some("global.uint32ArrayConstructor"),
+                        "BigInt64Array" => Some("global.bigInt64ArrayConstructor"),
+                        "BigUint64Array" => Some("global.bigUint64ArrayConstructor"),
+                        "WeakMap" => Some("global.weakMapConstructor"),
+                        "WeakSet" => Some("global.weakSetConstructor"),
+                        "WeakRef" => Some("global.weakRefConstructor"),
+                        "FinalizationRegistry" => Some("global.finalizationRegistryConstructor"),
+                        "Proxy" => Some("global.proxyConstructor"),
+                        "Symbol" if self.standard_symbol(node) => Some("global.symbolConstructor"),
+                        "Reflect" => Some("global.reflect"),
+                        "Object" if self.standard_object(node) => Some("global.objectConstructor"),
                         _ => None,
                     }
                 {

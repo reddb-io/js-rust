@@ -423,6 +423,22 @@ impl Lowerer<'_> {
             if symbol == 0 || !visited.insert(symbol) {
                 return None;
             }
+            // A destructured require owns a local value cell. Only the
+            // computed key's identity comes from the exporting declaration.
+            let id = source_frontend::prelude::SymbolId(symbol);
+            if self.commonjs.local_symbols.contains(&symbol)
+                && self.checker.sym(id).flags.intersects(SymbolFlags::ALIAS)
+            {
+                let exported = self.checker.get_aliased_symbol(id);
+                if exported.0 != 0 {
+                    let declarations = self.checker.sym(exported).declarations.clone();
+                    if declarations.len() == 1
+                        && self.imported_commonjs_symbol(expression, declarations[0])
+                    {
+                        return Some(SymbolMethodKey::Unique(exported.0));
+                    }
+                }
+            }
             let declarations = self
                 .checker
                 .sym(source_frontend::prelude::SymbolId(symbol))

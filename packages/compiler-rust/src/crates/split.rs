@@ -193,21 +193,67 @@ fn boundary(signature: &str) -> Result<(String, String, String, String), String>
     ))
 }
 
-fn references(unit: &mut Unit, index: usize, ids: &HashMap<&str, usize>, bodies: &[Body<'_>]) {
+fn visit_references(source: &str, ids: &HashMap<&str, usize>, mut visit: impl FnMut(usize)) {
     let mut pos = 0;
-    for token in tokenize(&unit.src) {
+    for token in tokenize(source) {
         let next = pos + token.len;
         if token.kind == K::Ident
-            && let Some(&id) = ids.get(&unit.src[pos..next])
-            && bodies[id].owner != index
+            && let Some(&id) = ids.get(&source[pos..next])
         {
-            unit.imports.insert(id);
+            visit(id);
         }
         pos = next;
     }
 }
 
+fn references(unit: &mut Unit, index: usize, ids: &HashMap<&str, usize>, bodies: &[Body<'_>]) {
+    visit_references(&unit.src, ids, |id| {
+        if bodies[id].owner != index {
+            unit.imports.insert(id);
+        }
+    });
+}
+
+// Taking an address in a generated import table retains even a dead recursive
+// component at link time. Trace before building those tables. Root all shared
+// items (including impls, statics and aliases) and follow identifiers, not
+// just calls, so function values and references in suspension frames survive.
+fn reachable(main: &str, shared: &str, bodies: &[Body<'_>]) -> Result<Vec<bool>, String> {
+    let mut ids = HashMap::new();
+    for (id, body) in bodies.iter().enumerate() {
+        if ids.insert(body.name, id).is_some() {
+            return Err(format!("duplicate function {}", body.name));
+        }
+    }
+    let mut live = vec![false; bodies.len()];
+    let mut stack = Vec::new();
+    let mut scan = |source: &str, stack: &mut Vec<usize>| {
+        visit_references(source, &ids, |id| {
+            if !std::mem::replace(&mut live[id], true) {
+                stack.push(id);
+            }
+        });
+    };
+    scan(main, &mut stack);
+    scan(shared, &mut stack);
+    while let Some(id) = stack.pop() {
+        scan(bodies[id].source, &mut stack);
+        scan(bodies[id].frames, &mut stack);
+    }
+    Ok(live)
+}
+
+#[cfg(test)]
 pub(super) fn split(source: &str, limit: usize, owners: &[super::Owner]) -> Result<Plan, String> {
+    partition(source, limit, owners, false)
+}
+
+pub(super) fn partition(
+    source: &str,
+    limit: usize,
+    owners: &[super::Owner],
+    compact: bool,
+) -> Result<Plan, String> {
     let mut types = Unit::default();
     let mut bodies = Vec::new();
     let mut main = None;
@@ -271,11 +317,27 @@ pub(super) fn split(source: &str, limit: usize, owners: &[super::Owner]) -> Resu
         });
         Ok(())
     })?;
+    let main = main.ok_or("missing native entry")?;
+    let live = if compact {
+        reachable(&main, &types.src, &bodies)?
+    } else {
+        vec![true; bodies.len()]
+    };
+    if compact && std::env::var("JS_RUST_TRACE_PHASES").is_ok_and(|s| s == "1") {
+        eprintln!(
+            "js-rust: removed {} of {} functions before linking",
+            live.iter().filter(|&&b| !b).count(),
+            live.len()
+        );
+    }
     let mut units = vec![types];
     let mut ids = HashMap::new();
     for members in groups.values() {
         let mut current: Option<usize> = None;
         for &id in members {
+            if !live[id] {
+                continue;
+            }
             let body = &mut bodies[id];
             if aliases.contains(body.name) {
                 let at = body
@@ -310,7 +372,6 @@ pub(super) fn split(source: &str, limit: usize, owners: &[super::Owner]) -> Resu
         }
     }
     let mut root = format!("{PREAMBLE}use js_part_0::*;\n");
-    let main = main.ok_or("missing native entry")?;
     let mut entry = Unit {
         src: main,
         ..Unit::default()
@@ -397,6 +458,26 @@ pub(super) fn split(source: &str, limit: usize, owners: &[super::Owner]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_keeps_function_values_and_removes_unreachable_cycles() {
+        let src = r#"
+            static INIT: fn() = start;
+            fn start() { invoke(callback); }
+            fn invoke(f: fn()) { f(); }
+            fn callback() {}
+            fn dead1() { dead2(); }
+            fn dead2() { dead1(); }
+            fn main() { let _ = "dead1"; INIT(); }
+        "#;
+        let plan = partition(src, 1, &[], true).unwrap();
+        let all = plan.libs.join("\n");
+        assert!(all.contains("pub fn callback"));
+        assert!(all.contains("pub fn invoke"));
+        assert!(!all.contains("dead1"));
+        assert!(!all.contains("dead2"));
+        assert_eq!(plan.libs.len(), 4);
+    }
 
     #[test]
     fn nested_tokens_and_cycles_use_typed_links() {

@@ -429,6 +429,17 @@ impl Lowerer<'_> {
             loc: self.loc(node),
         }))
     }
+    pub(super) fn erased_regex_exec(&mut self, node: Node) -> bool {
+        if node.is_nil() || !parameter_abi::is_javascript(node)
+            || node.kind() != SyntaxKind::PropertyAccessExpression
+            || node.name().text() != "exec"
+        {
+            return false;
+        }
+        let symbol = self.symbol(node.name());
+        self.primitive_symbol(symbol, "exec", Some("RegExp"))
+    }
+
     pub(super) fn regex_get(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if self.ty(node.expression()).ok() != Some(Type::Regex) {
             return Ok(None);
@@ -483,6 +494,16 @@ impl Lowerer<'_> {
         }
         if method == "test" {
             return self.regex_test_value(node, receiver).map(Some);
+        }
+        let symbol = self.symbol(node.name());
+        if method == "exec" && self.primitive_symbol(symbol, "exec", Some("RegExp")) {
+            let receiver = self.coerce(receiver, Type::Dyn, receiver_node)?;
+            let key = Expr::StrLit {
+                value: method.to_string(),
+                r#type: Type::String,
+                loc: self.loc(node.name()),
+            };
+            return Ok(Some(self.dynamic_get(node, receiver, key)));
         }
         if method == "constructor" {
             return Ok(Some(Expr::Sequence {

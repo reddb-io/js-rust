@@ -655,19 +655,11 @@ impl Lowerer<'_> {
             ));
         }
         let target = node.expression();
-        let checked_target = self.checker.get_type_at_location(target);
-        let checked_arities = self
-            .checker
-            .get_signatures_of_type(
-                checked_target,
-                source_frontend::prelude::SignatureKind::CALL,
-            )
-            .into_iter()
-            .map(|signature| self.checker.sig(signature).parameters.len())
-            .collect::<Vec<_>>();
+        // Constructor forwarding can synthesize a call without a checker
+        // target. Only query call signatures for an actual diagnostic.
         let argument_caller = std::panic::Location::caller();
-        let (member_name, receiver_detail) = if target.kind()
-            == SyntaxKind::PropertyAccessExpression
+        let (member_name, receiver_detail) = if !target.is_nil()
+            && target.kind() == SyntaxKind::PropertyAccessExpression
         {
             let receiver = target.expression();
             let symbol = self.symbol(receiver);
@@ -731,12 +723,21 @@ impl Lowerer<'_> {
                         node,
                     )
                 } else {
+                    let checked_target = (!target.is_nil() && target.kind() != SyntaxKind::SuperKeyword)
+                        .then(|| self.checker.get_type_at_location(target));
+                    let checked_arities = checked_target.map(|ty| {
+                        self.checker
+                            .get_signatures_of_type(ty, source_frontend::prelude::SignatureKind::CALL)
+                            .into_iter()
+                            .map(|sig| self.checker.sig(sig).parameters.len())
+                            .collect::<Vec<_>>()
+                    });
                     let message = format!(
                             "missing argument {index} has no native undefined representation for {}; call node {:?}, target {:?}/{:?}.{:?}, checker type {:?}, checker call arities {:?}; {}; argument ABI requested at {}:{}:{}",
                             self.contextual_type_description(ty),
                             node.kind(),
-                            target.kind(),
-                            target.text(),
+                            (!target.is_nil()).then(|| target.kind()),
+                            (!target.is_nil()).then(|| target.text()),
                             member_name,
                             checked_target,
                             checked_arities,

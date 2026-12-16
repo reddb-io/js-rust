@@ -428,12 +428,13 @@ impl Lowerer<'_> {
         if contextual {
             let (slots, ret) = if let Some(Type::Func { params, ret, rest }) = abi {
                 if rest != signature.rest {
-                    return Err(self.refuse(
-                        site,
-                        "JavaScript function rest ABI conflicts with contextual native ABI",
-                    ));
+                    // A contextual fixed call signature does not account for
+                    // the synthetic rest slot backing JavaScript arguments.
+                    // Retain the implementation ABI for callable adaptation.
+                    (None, Some(*ret))
+                } else {
+                    (Some(params), Some(*ret))
                 }
-                (Some(params), Some(*ret))
             } else {
                 (None, result)
             };

@@ -1395,6 +1395,13 @@ impl Lowerer<'_> {
                     let boolean = match value.kind() {
                         SyntaxKind::TrueKeyword => true,
                         SyntaxKind::FalseKeyword => false,
+                        SyntaxKind::PrefixUnaryExpression
+                            if value.operator() == SyntaxKind::ExclamationToken
+                                && value.operand().kind() == SyntaxKind::NumericLiteral
+                                && matches!(value.operand().text().as_ref(), "0" | "1") =>
+                        {
+                            value.operand().text() == "0"
+                        }
                         _ => {
                             return Err(
                                 self.refuse(value, "TextDecoder options require boolean literals")

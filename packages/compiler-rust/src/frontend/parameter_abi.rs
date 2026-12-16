@@ -264,12 +264,17 @@ impl Lowerer<'_> {
         collect_returns(function.body(), &mut returns);
         let mut null = false;
         let mut undefined = false;
-        for value in returns {
+        while let Some(value) = returns.pop() {
             if value.is_nil() {
                 undefined = true;
                 continue;
             }
             let value = receivers::reference_node(value);
+            if value.kind() == SyntaxKind::ConditionalExpression {
+                returns.push(value.when_true());
+                returns.push(value.when_false());
+                continue;
+            }
             null |= value.kind() == SyntaxKind::NullKeyword;
             undefined |= value.kind() == SyntaxKind::VoidExpression
                 || value.kind() == SyntaxKind::Identifier
@@ -1634,8 +1639,17 @@ impl Lowerer<'_> {
                 continue;
             }
             let params = receivers::parameters(declaration);
+            // An object can also expose an arrow or ordinary function
+            // through shorthand properties. Missing parameters there are
+            // just as observable as on a method declaration.
             if private_callee
-                && declaration.kind() == SyntaxKind::MethodDeclaration
+                && matches!(
+                    declaration.kind(),
+                    SyntaxKind::MethodDeclaration
+                        | SyntaxKind::ArrowFunction
+                        | SyntaxKind::FunctionExpression
+                        | SyntaxKind::FunctionDeclaration
+                )
                 && !arguments
                     .iter()
                     .any(|argument| argument.kind() == SyntaxKind::SpreadElement)

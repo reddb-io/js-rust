@@ -1,6 +1,8 @@
 //! Node is exclusively the differential oracle, never a compiler dependency.
 #[path = "native/incremental.rs"]
 mod incremental;
+#[path = "native/compact.rs"]
+mod compact;
 #[path = "native/rewrite.rs"]
 mod rewrite;
 
@@ -519,11 +521,20 @@ fn function_constructor_calls_refuse_without_an_engine() {
 
 #[test]
 fn util_deprecate_matches_node_modulo_process_id() {
+    warning_corpus_matches_node("rust-native-util-deprecate");
+}
+
+#[test]
+fn url_parse_matches_node_modulo_process_id() {
+    warning_corpus_matches_node("rust-native-url-parse");
+}
+
+fn warning_corpus_matches_node(name: &str) {
     // DeprecationWarning lines carry the process id; everything else in
     // stdout, stderr and the exit status matches Node byte for byte.
     let temp = tempfile::tempdir().unwrap();
-    let input = root().join("tests/corpus/rust-native-util-deprecate/main.cjs");
-    let target = binary(temp.path(), "util-deprecate");
+    let input = root().join("tests/corpus").join(name).join("main.cjs");
+    let target = binary(temp.path(), name);
     let build = Command::new(compiler())
         .arg("build")
         .arg(&input)
@@ -4919,15 +4930,8 @@ fn commonjs_boundaries_preserve_previous_artifacts() {
     let target = binary(temp.path(), "cjs-boundary");
     for source in [
         "const request = './dep.js'; require(request);",
-        "while (false) require('./dep.js');",
-        "try { require('./dep.js'); } catch (error) {}",
-        "false && require('./dep.js');",
-        "var selected = true ? require('./dep.js') : require('./dep.js');",
-        "if (false) { var path = require('path'); } console.log(path);",
-        "function load() { return require('./dep.js'); } load();",
         "var path = require('path'); path = {};",
         "var path = require('path'); var path = console.log('must not drop');",
-        "exports.__proto__ = {};",
         "exports.child = require('./data' + '.json');",
         "var exports; console.log(exports === module.exports);",
         "var module; console.log(module.exports);",
@@ -4942,35 +4946,6 @@ fn commonjs_boundaries_preserve_previous_artifacts() {
         ] {
             fs::write(path, "preserve").unwrap();
         }
-        let result = Command::new(compiler())
-            .arg("build")
-            .arg(&input)
-            .arg("--no-engine")
-            .arg("--out")
-            .arg(&target)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            !result.status.success() && stderr.contains("JSRN1001") && !stderr.contains("panicked"),
-            "{source}: {stderr}"
-        );
-        for path in [
-            &target,
-            &target.with_extension("ir.json"),
-            &target.with_extension("rs"),
-        ] {
-            assert_eq!(fs::read_to_string(path).unwrap(), "preserve");
-        }
-    }
-    fs::write(temp.path().join("package.json"), r#"{"type":"module"}"#).unwrap();
-    fs::write(temp.path().join("dep.cjs"), "exports.value = 1;").unwrap();
-    for source in [
-        "import * as namespace from './dep.cjs'; console.log(namespace.value);",
-        "export { value } from './dep.cjs';",
-        "const dependency = require('./dep.cjs');",
-    ] {
-        fs::write(&input, source).unwrap();
         let result = Command::new(compiler())
             .arg("build")
             .arg(&input)

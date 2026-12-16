@@ -2349,6 +2349,7 @@ fn validate_function(
                         | "dyn.objectPrototype"
                         | "dyn.errorPrototype"
                         | "dyn.expectUndefined"
+                        | "dyn.structuredClone"
                         | "dyn.getPrototypeOf"
                         | "dyn.asyncIterator"
                         | "util.promisify"
@@ -2384,7 +2385,7 @@ fn validate_function(
                     "dyn.objectPrototype" | "dyn.errorPrototype" | "http2.constants" => {
                         arg_types.is_empty() && *r#type == Type::Dyn
                     }
-                    "dyn.getPrototypeOf" => arg_types == [Type::Dyn] && *r#type == Type::Dyn,
+                    "dyn.structuredClone" | "dyn.getPrototypeOf" => arg_types == [Type::Dyn] && *r#type == Type::Dyn,
                     "dyn.asyncIterator" => arg_types == [Type::Dyn] && *r#type == Type::Dyn,
                     "util.promisify" => arg_types == [Type::Dyn] && *r#type == Type::Dyn,
                     "sqlite.betterConstructorValue" => arg_types.is_empty() && *r#type == Type::Dyn,
@@ -5443,6 +5444,30 @@ fn validate_function(
                     | "global.formDataConstructor"
                     | "global.uint8ArrayConstructor"
                     | "global.arrayConstructor"
+                    | "global.math"
+                    | "global.json"
+                    | "global.eval"
+                    | "global.bigintConstructor"
+                    | "global.arrayBufferConstructor"
+                    | "global.dataViewConstructor"
+                    | "global.float32ArrayConstructor"
+                    | "global.float64ArrayConstructor"
+                    | "global.int8ArrayConstructor"
+                    | "global.int16ArrayConstructor"
+                    | "global.int32ArrayConstructor"
+                    | "global.uint8ClampedArrayConstructor"
+                    | "global.uint16ArrayConstructor"
+                    | "global.uint32ArrayConstructor"
+                    | "global.bigInt64ArrayConstructor"
+                    | "global.bigUint64ArrayConstructor"
+                    | "global.weakMapConstructor"
+                    | "global.weakSetConstructor"
+                    | "global.weakRefConstructor"
+                    | "global.finalizationRegistryConstructor"
+                    | "global.proxyConstructor"
+                    | "global.symbolConstructor"
+                    | "global.reflect"
+                    | "global.objectConstructor"
                     | "global.bufferConstructor"
                     | "global.bufferModule"
                     | "global.webAssembly"
@@ -5642,6 +5667,23 @@ fn validate_function(
                     Ok(())
                 } else {
                     Err("invalid native Promise.resolve".into())
+                }
+            }
+            Expr::Intrinsic {
+                name, args, r#type: Type::Promise { inner }, ..
+            } if matches!(name.as_str(), "crypto.subtle.importKey" | "crypto.subtle.sign" | "crypto.subtle.verify") => {
+                let arity = match name.as_str() {
+                    "crypto.subtle.importKey" => 5,
+                    "crypto.subtle.sign" => 3,
+                    _ => 4,
+                };
+                for arg in args.iter() {
+                    expr(arg, locals, initialized, functions, module)?;
+                }
+                if args.len() == arity && args.iter().all(|a| a.ty() == Type::Dyn) && **inner == Type::Dyn {
+                    Ok(())
+                } else {
+                    Err("invalid native Web Crypto operation".into())
                 }
             }
             Expr::Intrinsic {
@@ -11851,7 +11893,14 @@ mod tests {
             .prefix("js_rust_dataview_")
             .tempdir()
             .unwrap();
-        let binary = crate::compile(rust, Some(partition), work.path(), true, false).unwrap();
+        let binary = crate::compile(
+            rust.source,
+            Some((partition, rust.function_ranges)),
+            work.path(),
+            true,
+            false,
+        )
+        .unwrap();
         let native = std::process::Command::new(binary).output().unwrap();
         let node = std::process::Command::new("node")
             .args(["-e", &script])

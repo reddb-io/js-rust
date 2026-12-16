@@ -1,0 +1,1 @@
+{"compilerOptions": {"target": "ESNext", "lib": ["esnext", "dom", "dom.iterable"], "strict": true, "types": ["node"], "noEmit": true, "allowJs": true, "module": "esnext", "moduleResolution": "bundler", "verbatimModuleSyntax": true}, "files": ["aws-cdk.cjs"]}

@@ -781,6 +781,7 @@ impl Lowerer<'_> {
                             || self.native_dynamic_result_call(raw_initializer)
                             || self.intersection_receiver_call(raw_initializer)
                             || self.native_weak_reference_constructor(raw_initializer)
+                            || self.erased_regex_exec(raw_initializer)
                             || self.native_computed_symbol_result_call(raw_initializer))
                     {
                         Ok(Type::Dyn)

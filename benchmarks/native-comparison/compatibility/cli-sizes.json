@@ -1,0 +1,63 @@
+[
+  {
+    "name": "raffel",
+    "version": "1.1.112",
+    "revision": "be474112e601aa676395f72f57075a87d2c7df13",
+    "previousReleaseBytes": 221716992,
+    "nodeSeaBytes": 115273032,
+    "bunBytes": 130314752,
+    "linkedBytes": 217441792,
+    "packedBytes": 50139648,
+    "sha256": "b5fe250ff6930a10c2bbafefb780a6674b591c7dbef4eda7c3fe5cc8c0447b7e",
+    "buildPeakMiB": 2880.3,
+    "buildSeconds": 2768.8,
+    "functions": 47006,
+    "removed": 7797,
+    "compiled": 51,
+    "fresh": 0,
+    "checks": [
+      [
+        "--help"
+      ],
+      [
+        "--version"
+      ]
+    ],
+    "engine": "none",
+    "externalFfi": false,
+    "semanticDiagnosticsAccepted": false,
+    "compact": true,
+    "packed": true
+  },
+  {
+    "name": "recker",
+    "version": "1.0.103",
+    "revision": "8501b56016d97dc1394e59d253519616a8d49534",
+    "previousReleaseBytes": 349913088,
+    "nodeSeaBytes": 107137864,
+    "bunBytes": 129371648,
+    "linkedBytes": 351330304,
+    "packedBytes": 78018048,
+    "sha256": "57ca55305241c8cab89a2fdc8fd2178635c21f6c4975f61869d841f29690535e",
+    "buildPeakMiB": 2547.0,
+    "buildSeconds": 3604.0,
+    "functions": 50840,
+    "removed": 6792,
+    "compiled": 75,
+    "fresh": 0,
+    "checks": [
+      [
+        "--help"
+      ],
+      [
+        "version",
+        "short"
+      ]
+    ],
+    "engine": "none",
+    "externalFfi": false,
+    "semanticDiagnosticsAccepted": false,
+    "compact": true,
+    "packed": true
+  }
+]

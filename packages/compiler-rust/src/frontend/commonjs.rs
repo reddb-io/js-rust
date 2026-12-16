@@ -228,6 +228,23 @@ pub(crate) fn disguised_require_candidates(files: &[Node]) -> Vec<String> {
     names
 }
 
+fn function_local(mut node: Node) -> bool {
+    while !node.is_nil() {
+        if matches!(
+            node.kind(),
+            SyntaxKind::FunctionDeclaration
+                | SyntaxKind::FunctionExpression
+                | SyntaxKind::ArrowFunction
+                | SyntaxKind::MethodDeclaration
+                | SyntaxKind::Constructor
+        ) {
+            return true;
+        }
+        node = node.parent();
+    }
+    false
+}
+
 pub(super) fn require_calls(
     checker: &mut Checker,
     file: Node,
@@ -262,9 +279,9 @@ pub(super) fn require_calls(
         let nested_object_exports = node.kind() == SyntaxKind::VariableDeclaration
             && node.name().kind() == SyntaxKind::Identifier
             && node.name().text() == "exports"
+            && !node.initializer().is_nil()
             && node.initializer().kind() == SyntaxKind::ObjectLiteralExpression
-            && node.initializer().properties().is_empty()
-            && node.parent().parent().parent().kind() != SyntaxKind::SourceFile;
+            && function_local(node);
         if node.kind() == SyntaxKind::VariableDeclaration
             && node.parent().kind() == SyntaxKind::VariableDeclarationList
             && node.name().kind() == SyntaxKind::Identifier
@@ -302,7 +319,12 @@ pub(super) fn require_calls(
                 && (matches!(
                     args.get(0).kind(),
                     SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
-                ) || modules::caught_by_enclosing_try(node))
+                ) || modules::caught_by_enclosing_try(node)
+                    || (function_local(node)
+                        && parameter_abi::is_javascript(node)
+                        && node.expression().text() == "require"
+                        && ambient(checker, node.expression())
+                        && args.get(0).kind() == SyntaxKind::Identifier))
             {
                 out.push((node, args.get(0)));
             } else {
@@ -572,6 +594,27 @@ impl Lowerer<'_> {
                     let ty = lowerer.checker.get_type_at_location(node);
                     lowerer.data_types.insert(ty);
                 }
+                if node.kind() == SyntaxKind::BinaryExpression
+                    && node.operator_token().kind() == SyntaxKind::EqualsToken
+                    && node.left().kind() == SyntaxKind::PropertyAccessExpression
+                    && node.left().name().text() != "length"
+                    && node.left().expression().kind() == SyntaxKind::Identifier
+                    && parameter_abi::is_javascript(node)
+                {
+                    // Named array properties are independent of the element
+                    // type. Keep a dynamic element store for expando arrays.
+                    let owner = node.left().expression();
+                    let id = lowerer.checker.get_symbol_at_location(owner, false);
+                    if id.0 != 0 {
+                        let decl = lowerer.checker.sym(id).value_declaration;
+                        if !decl.is_nil() && decl.kind() == SyntaxKind::VariableDeclaration
+                            && !decl.initializer().is_nil()
+                            && decl.initializer().kind() == SyntaxKind::ArrayLiteralExpression
+                        {
+                            lowerer.data_bindings.insert(id.0);
+                        }
+                    }
+                }
                 let (name, value) = if node.kind() == SyntaxKind::VariableDeclaration {
                     (node.name(), node.initializer())
                 } else if node.kind() == SyntaxKind::BinaryExpression
@@ -581,6 +624,23 @@ impl Lowerer<'_> {
                 } else {
                     (Node::NIL, Node::NIL)
                 };
+                if !name.is_nil() && name.kind() == SyntaxKind::ObjectBindingPattern
+                    && !value.is_nil() && value.kind() == SyntaxKind::CallExpression
+                    && (lowerer.commonjs.requires.contains_key(&declarations::Key::of(value))
+                        || lowerer.commonjs.esm_requires.contains_key(&declarations::Key::of(value)))
+                {
+                    // Destructured require() creates local snapshots. Resolving
+                    // checker aliases here can initialize the exported cell
+                    // with its own uninitialized value instead.
+                    let mut names = Vec::new();
+                    super::bindings::names(name, &mut names);
+                    for local in names {
+                        let id = lowerer.checker.get_symbol_at_location(local, false).0;
+                        if id != 0 {
+                            lowerer.commonjs.local_symbols.insert(id);
+                        }
+                    }
+                }
                 let mut value = value;
                 while !value.is_nil() && value.kind() == SyntaxKind::ParenthesizedExpression {
                     value = value.expression();
@@ -596,6 +656,12 @@ impl Lowerer<'_> {
                         .requires
                         .contains_key(&declarations::Key::of(value))
                         || lowerer.commonjs_binding(value).is_some()
+                        || (matches!(value.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression)
+                            && value.expression().kind() == SyntaxKind::Identifier
+                            && {
+                                let owner = lowerer.symbol(value.expression());
+                                lowerer.data_bindings.contains(&owner)
+                            })
                         || lowerer.data_bindings.contains(&source_symbol)
                     {
                         let symbol = lowerer.checker.get_symbol_at_location(name, false).0;
@@ -1573,6 +1639,25 @@ impl Lowerer<'_> {
             .get(&declarations::Key::of(node))
             .copied()
         {
+            if specifier.kind() == SyntaxKind::Identifier && !modules::caught_by_enclosing_try(node)
+            {
+                // A computed loader in a function may only link names from
+                // the same file's static import set. Other names throw at use.
+                let file = get_source_file_of_node(node);
+                let mut names = Vec::new();
+                let mut calls = Vec::new();
+                require_calls(self.checker, file, &mut calls, false)?;
+                for (_, candidate) in calls {
+                    if matches!(
+                        candidate.kind(),
+                        SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
+                    ) && !names.iter().any(|name| name == candidate.text())
+                    {
+                        names.push(candidate.text().to_string());
+                    }
+                }
+                return self.dispatch_named_require(node, specifier, names);
+            }
             return Ok(Some(Expr::Intrinsic {
                 name: "module.require.missing".into(),
                 args: vec![self.expected_expression(specifier, Type::String)?],
@@ -1882,10 +1967,18 @@ impl Lowerer<'_> {
         let [argument] = args.as_slice() else {
             return Err(self.refuse(node, "a disguised require takes one module name"));
         };
+        let files = program::source_files().into_iter().collect::<Vec<_>>();
+        self.dispatch_named_require(node, *argument, disguised_require_candidates(&files))
+    }
+
+    fn dispatch_named_require(
+        &mut self,
+        node: Node,
+        argument: Node,
+        mut candidates: Vec<String>,
+    ) -> Result<Option<Expr>, String> {
         self.ensure_exception_classes(node)?;
         let loc = self.loc(node);
-        let files = program::source_files().into_iter().collect::<Vec<_>>();
-        let mut candidates = disguised_require_candidates(&files);
         if argument.kind() == SyntaxKind::StringLiteral
             && !candidates.iter().any(|name| name == argument.text())
         {
@@ -1982,7 +2075,7 @@ impl Lowerer<'_> {
             loc: loc.clone(),
         });
         let callee = self.install_helper(helper.function);
-        let argument = self.expression(*argument)?;
+        let argument = self.expression(argument)?;
         let argument = self.coerce(argument, Type::Dyn, node)?;
         let argument = Expr::ToString {
             operand: Box::new(argument),

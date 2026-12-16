@@ -399,7 +399,11 @@ impl Lowerer<'_> {
     }
     pub(super) fn codec_new(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let symbol = self.symbol(node.expression());
-        if self.standard_codec_symbol(symbol).is_some() {
+        if self.standard_codec_symbol(symbol).is_some()
+            || (symbol == 0 && parameter_abi::is_javascript(node)
+                && node.expression().kind() == SyntaxKind::Identifier
+                && matches!(node.expression().text(), "TextEncoder" | "TextDecoder"))
+        {
             return self.class_new(node);
         }
         Ok(None)
@@ -924,12 +928,33 @@ impl Lowerer<'_> {
         }
     }
     fn codec_receiver(&mut self, node: Node) -> Option<String> {
-        match self.ty(node).ok()? {
-            Type::Object { class_name } if class_name.starts_with("native_builtin_Text") => {
-                Some(class_name)
-            }
-            _ => None,
+        if let Ok(Type::Object { class_name }) = self.ty(node)
+            && class_name.starts_with("native_builtin_Text")
+        {
+            return Some(class_name);
         }
+        // JS can erase the checker projection even on a new expression.
+        // Only use the standard constructor or an already planned class.
+        if !parameter_abi::is_javascript(node) {
+            return None;
+        }
+        if node.kind() == SyntaxKind::NewExpression {
+            let symbol = self.symbol(node.expression());
+            let name = self.standard_codec_symbol(symbol)?;
+            self.codec_class(&name);
+            return Some(format!("native_builtin_{name}"));
+        }
+        if node.kind() == SyntaxKind::Identifier {
+            let symbol = self.symbol(node);
+            let binding = self.bindings.get(&symbol)
+                .or_else(|| self.module_bindings.get(&symbol))?;
+            if let Type::Object { class_name } = &binding.r#type
+                && class_name.starts_with("native_builtin_Text")
+            {
+                return Some(class_name.clone());
+            }
+        }
+        None
     }
     fn codec_helper(
         &mut self,

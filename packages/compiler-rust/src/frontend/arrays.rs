@@ -378,6 +378,18 @@ impl Lowerer<'_> {
         if !self.native_array_method_provenance(member.expression(), symbol, "concat") {
             return None;
         }
+        // A missing property symbol also occurs on callable CommonJS
+        // exports. Do not infer Array.concat solely from the property name
+        // when the known receiver is an object or an erased module member.
+        if parameter_abi::is_javascript(node)
+            && member.expression().kind() == SyntaxKind::Identifier
+            && !self.primitive_symbol(symbol, "concat", Some("Array"))
+            && !self.primitive_symbol(symbol, "concat", Some("ReadonlyArray"))
+            && let Some(ty) = self.planned_argument_type(member.expression())
+            && !self.array_view(&ty)
+        {
+            return None;
+        }
         let source_item = |this: &mut Self, source: Node| {
             let checked = this.checker.get_type_at_location(source);
             if let Some(ty) = this.type_id(checked) {
@@ -2992,6 +3004,21 @@ impl Lowerer<'_> {
     /// runtime because JavaScript preserves non-array values unchanged.
     fn array_flat(&mut self, node: Node) -> Result<Expr, String> {
         if node.arguments().into_iter().next().is_some() {
+            if parameter_abi::is_javascript(node) && node.arguments().len() == 1
+                && node.arguments().get(0).kind() != SyntaxKind::SpreadElement
+            {
+                let source = node.expression().expression();
+                let receiver = self.expected_expression(source, Type::Dyn)?;
+                return Ok(Expr::DynInvoke {
+                    recv: Box::new(receiver),
+                    method: "flat".into(),
+                    callee_name: "flat".into(),
+                    optional: false,
+                    args: self.dynamic_call_arguments(node)?,
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                });
+            }
             return Err(self.refuse(node, "array.flat currently supports the default depth only"));
         }
         let receiver = self.checked_array_receiver(node.expression().expression())?;

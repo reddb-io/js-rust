@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
     output.push_str(include_str!("system_metrics_support.rs"));
+    output.push_str(include_str!("legacy_url_support.rs"));
     output.push_str(include_str!("readline_support.rs"));
     output.push_str("fn native_path_to_file_url(path: &runtime::JsString) -> NativeValue { NativeValue::Url(runtime::url_path_to_file_url(path)) }
 ");

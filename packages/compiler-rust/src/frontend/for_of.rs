@@ -602,10 +602,12 @@ impl Lowerer<'_> {
     pub(super) fn for_of_statement(&mut self, node: Node) -> Result<Vec<Stmt>, String> {
         let asynchronous = !node.await_modifier().is_nil();
         let head = node.initializer();
+        let hoisted = head.kind() == SyntaxKind::VariableDeclarationList
+            && !head.flags().intersects(NodeFlags::LET | NodeFlags::CONST);
         if head.kind() != SyntaxKind::VariableDeclarationList
-            || !head.flags().intersects(NodeFlags::LET | NodeFlags::CONST)
+            || (hoisted && (!parameter_abi::is_javascript(node) || asynchronous))
         {
-            return Err(self.refuse(head, "for-of requires a lexical let/const binding; var and assignment heads are not ported"));
+            return Err(self.refuse(head, "for-of requires a lexical let/const binding or a synchronous JavaScript var binding"));
         }
         let declarations = head.declarations().nodes().into_iter().collect::<Vec<_>>();
         if declarations.len() != 1
@@ -631,6 +633,13 @@ impl Lowerer<'_> {
         let stream_snapshot = asynchronous && self.fs_read_stream_origin(node.expression());
         let process_stdin = asynchronous && self.process_member(node.expression(), "stdin");
         let expression_type = self.checker.get_type_at_location(node.expression());
+        if hoisted {
+            if declaration.name().kind() != SyntaxKind::Identifier || !self.checker.is_array_type(expression_type) {
+                return Err(self.refuse(head, "var for-of requires an identifier and array source"));
+            }
+            let source = self.expression(node.expression())?;
+            return self.erased_for_of(node, declaration, head, source);
+        }
         let web_stream = asynchronous && self.web_stream_owning_type(expression_type);
         if !asynchronous
             && let Some(source) = self.set_iterator_source(node.expression())?
@@ -1687,6 +1696,19 @@ impl Lowerer<'_> {
             self.bind_object_iteration(pattern, read(&binding, &loc), mutable)?
         } else if pattern.kind() == SyntaxKind::ArrayBindingPattern {
             self.bind_sequence_pattern(pattern, read(&binding, &loc), mutable, false, None)?
+        } else if !head.flags().intersects(NodeFlags::LET | NodeFlags::CONST) {
+            // Every iteration writes the same hoisted cell. Closures and
+            // reads after the loop must see that cell, including empty loops.
+            let local = self.binding(pattern)?;
+            let value = self.coerce(read(&binding, &loc), local.r#type.clone(), pattern)?;
+            let symbol = self.symbol(pattern);
+            self.var_assignment_fact(symbol, &value);
+            vec![Stmt::Assign {
+                local_id: local.id,
+                initializes_global: false,
+                value,
+                loc: loc.clone(),
+            }]
         } else {
             let symbol = self.symbol(pattern);
             self.bindings.insert(symbol, binding.clone());

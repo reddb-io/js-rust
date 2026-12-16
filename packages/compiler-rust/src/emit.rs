@@ -1531,6 +1531,7 @@ pub fn uses_runtime(module: &Module) -> bool {
                     || name == "module.import.cjs"
                     || name == "module.import.missing"
                     || name == "module.import.unported"
+                    || name.starts_with("crypto.subtle.")
                     || name == "promise.rejectUnported" =>
             {
                 true
@@ -2352,6 +2353,11 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
         Expr::LibCall { r#fn, args, .. } if r#fn == "util.debuglog" => format!(
             "native_debuglog_value({})",
             expr(&args[0], function, module),
+        ),
+        Expr::LibCall { r#fn, args, .. } if r#fn == "util.inspectWithOptions" => format!(
+            "runtime::JsString::from(native_util_inspect_options({}, {}))",
+            expr(&args[0], function, module),
+            expr(&args[1], function, module),
         ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "util.inspect" => format!(
             "runtime::JsString::from(native_util_inspect({}))",

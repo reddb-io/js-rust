@@ -64,6 +64,8 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
         output.push_str("fn native_dom_event_method(_: &NativeValue, _: &str) -> bool { false }\nfn native_dom_event_invoke(_: &NativeValue, _: &str) -> Option<NativeValue> { None }\n");
         output.push_str("fn native_value_error_string(_: &NativeValue) -> Option<runtime::JsString> { None }\nfn native_value_is_instance(_: &NativeValue) -> bool { false }
 fn native_value_is_stream(_: &NativeValue) -> bool { false }\nfn native_value_stream_destroy(_: &NativeValue, _: &[NativeValue]) -> Option<NativeValue> { None }\n");
+        // A program without class layouts cannot contain a native WeakMap instance.
+        output.push_str("fn native_weak_map_owner(_: &NativeValue) -> Option<()> { None }\nfn native_weak_map_invoke(_: &NativeValue, _: &str, _: &[NativeValue]) -> Option<NativeValue> { None }\n");
         output.push_str("fn native_emitter_method(_: &NativeValue, _: &str) -> bool { false }\nfn native_emitter_invoke(_: &NativeValue, _: &str, _: &[NativeValue]) -> Option<NativeValue> { None }\nfn native_emitter_property(_: &NativeValue, _: &runtime::JsString) -> Option<NativeValue> { None }\nfn native_emitter_method_name(_: u8) -> &'static str { \"emit\" }\n");
         output.push_str("fn native_is_event_emitter_prototype_value(_: &runtime::Gc<NativeRecordData>) -> bool { false }\n");
         return;

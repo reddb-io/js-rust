@@ -75,6 +75,7 @@ pub(super) fn expression(
             "{{ match {} {{ NativeValue::Undefined => (), _ => runtime::throw_type_error(\"js-rust: native value does not match the required type\".into()) }} }}",
             arg()
         ),
+        "dyn.structuredClone" => format!("native_structured_clone({}, &mut Vec::new())", arg()),
         "dyn.getPrototypeOf" => format!("native_value_get_prototype({})", arg()),
         "dyn.asyncIterator" => format!("native_value_async_iterator({})", arg()),
         _ => return None,

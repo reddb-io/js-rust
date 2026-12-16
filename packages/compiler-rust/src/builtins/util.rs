@@ -53,12 +53,20 @@ pub(super) fn apis() -> Vec<Api> {
             "util",
             "inspect",
             Lowering::Direct,
-            vec![Builtin {
-                ir: "util.inspect",
-                args: vec![Type::Dyn],
-                result: Type::String,
-                implementation: Implementation::Emitter("values"),
-            }],
+            vec![
+                Builtin {
+                    ir: "util.inspectWithOptions",
+                    args: vec![Type::Dyn, Type::Dyn],
+                    result: Type::String,
+                    implementation: Implementation::Emitter("values"),
+                },
+                Builtin {
+                    ir: "util.inspect",
+                    args: vec![Type::Dyn],
+                    result: Type::String,
+                    implementation: Implementation::Emitter("values"),
+                },
+            ],
             "Engine-free diagnostic rendering for represented JavaScript values; returns an owning string and does not execute user inspection hooks",
             &["tests/corpus/5350-util-inspect/main.cjs"],
         ),

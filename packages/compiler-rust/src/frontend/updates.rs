@@ -805,15 +805,17 @@ impl Lowerer<'_> {
                 // object; subsequent typed reads validate the live slot.
                 self.coerce(receiver, Type::Dyn, member.expression())?
             }
-            // `s64[b64[i] = code] = i++` (@protobufjs/base64): a JavaScript
-            // slot holding an array (or still nullish) is written through its
-            // erased handle, which shares the array storage.
+            // The erased handle shares storage with an array or an ordinary
+            // record. Preserve the same exclusions as for a direct record.
             Type::Union { union_id }
-                if self.unions[union_id].arms.iter().all(|arm| {
-                    matches!(
-                        arm,
-                        Type::Array { .. } | Type::Undefined | Type::Null | Type::Dyn
-                    )
+                if self.unions[union_id].arms.iter().all(|arm| match arm {
+                    Type::Array { .. } | Type::Undefined | Type::Null | Type::Dyn => true,
+                    Type::Record { shape_id } => {
+                        !self.records[*shape_id].tuple
+                            && !self.enum_shape(*shape_id)
+                            && !self.callables.contains_key(shape_id)
+                    }
+                    _ => false,
                 }) =>
             {
                 self.coerce(receiver, Type::Dyn, member.expression())?

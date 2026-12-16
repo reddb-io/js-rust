@@ -321,18 +321,41 @@ impl Lowerer<'_> {
     fn standard_subtle_method(&mut self, member: Node, name: &str) -> bool {
         member.kind() == SyntaxKind::PropertyAccessExpression && member.name().text() == name && {
             let symbol = self.symbol(member.name());
+            let base = member.expression();
             self.primitive_symbol(symbol, name, Some("SubtleCrypto"))
+                || (parameter_abi::is_javascript(member)
+                    && base.kind() == SyntaxKind::PropertyAccessExpression
+                    && base.name().text() == "subtle"
+                    && base.expression().kind() == SyntaxKind::Identifier
+                    && base.expression().text() == "crypto"
+                    && commonjs::ambient(self.checker, base.expression()))
         }
     }
 
     pub(super) fn crypto_web_call(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let member = node.expression();
+        if member.kind() == SyntaxKind::PropertyAccessExpression
+            && member.name().text() == "getRandomValues"
+            && member.expression().kind() == SyntaxKind::Identifier
+            && member.expression().text() == "crypto"
+            && parameter_abi::is_javascript(node)
+            && commonjs::ambient(self.checker, member.expression())
+            && let [view] = node.arguments().into_iter().collect::<Vec<_>>().as_slice()
+        {
+            return Ok(Some(Expr::LibCall {
+                r#fn: "crypto.getRandomValues".into(),
+                args: vec![self.expected_expression(*view, Type::Dyn)?],
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            }));
+        }
         let operation = if self.standard_subtle_method(member, "importKey") {
             "importKey"
         } else if self.standard_subtle_method(member, "sign") {
             "sign"
+        } else if self.standard_subtle_method(member, "verify") {
+            "verify"
         } else if let Some(method) = [
-            "verify",
             "encrypt",
             "decrypt",
             "digest",
@@ -361,7 +384,26 @@ impl Lowerer<'_> {
             return Err(self.refuse(node, "Web Crypto calls do not accept native spreads"));
         }
         let bytes = Type::bytes();
+        let hmac = match operation {
+            "importKey" => arguments.len() == 5
+                && receivers::reference_node(arguments[0]).kind() == SyntaxKind::StringLiteral
+                && receivers::reference_node(arguments[0]).text() == "raw",
+            "sign" => arguments.len() == 3 && self.ty(arguments[1]).ok() != Some(bytes.clone()),
+            "verify" => arguments.len() == 4,
+            _ => false,
+        };
+        if hmac {
+            let args = arguments.iter().map(|arg| self.expected_expression(*arg, Type::Dyn))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Some(Expr::Intrinsic {
+                name: format!("crypto.subtle.{operation}"),
+                args,
+                r#type: Type::Promise { inner: Box::new(Type::Dyn) },
+                loc: self.loc(node),
+            }));
+        }
         match operation {
+            "verify" => self.subtle_unported(node, "crypto.subtle.verify"),
             "importKey" => {
                 if arguments.len() != 5
                     || !matches!(

@@ -1077,7 +1077,15 @@ impl Lowerer<'_> {
 
     pub(super) fn storage_type(&mut self, node: Node) -> Result<Type, String> {
         if node.parent().kind() == SyntaxKind::VariableDeclaration
-            && self.empty_object_dictionary(node.parent())
+            && parameter_abi::is_javascript(node)
+            && !node.parent().initializer().is_nil()
+            && self.standard_object(node.parent().initializer())
+        {
+            return Ok(Type::Dyn);
+        }
+        if node.parent().kind() == SyntaxKind::VariableDeclaration
+            && (self.empty_object_dictionary(node.parent())
+                || self.javascript_null_dictionary(node.parent().initializer()))
         {
             return Ok(Type::Dyn);
         }

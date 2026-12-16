@@ -423,7 +423,8 @@ impl Lowerer<'_> {
     }
     pub(in crate::frontend) fn standard_string_prototype_member(&mut self, node: Node) -> bool {
         if node.kind() != SyntaxKind::PropertyAccessExpression
-            || crate::string_builtins::by_method(node.name().text()).is_none()
+            || (crate::string_builtins::by_method(node.name().text()).is_none()
+                && !matches!(node.name().text(), "split" | "match"))
         {
             return false;
         }
@@ -450,6 +451,16 @@ impl Lowerer<'_> {
         ) {
             return Ok(None);
         }
+        if valueof_member(node)
+            && node.expression().kind() == SyntaxKind::PropertyAccessExpression
+            && node.expression().name().text() == "prototype"
+            && let owner = node.expression().expression()
+            && owner.kind() == SyntaxKind::Identifier
+            && matches!(owner.text(), "Boolean" | "String" | "Number")
+            && self.standard_constructor_typeof(owner)
+        {
+            return self.boxed_valueof_function(owner.text(), node).map(Some);
+        }
         let source = self.checker.get_type_at_location(node.expression());
         let symbol = self.checker.ty(source).symbol().0;
         let known = ["Number", "String", "Boolean"]
@@ -466,7 +477,7 @@ impl Lowerer<'_> {
                     | "trimStart" | "trimEnd" | "toLowerCase" | "toUpperCase" | "substring"
                     | "substr" | "repeat" | "charAt" | "charCodeAt" | "codePointAt" | "indexOf"
                     | "lastIndexOf" | "localeCompare" | "isWellFormed" | "toWellFormed"
-                    | "padStart" | "padEnd" | "match" | "replace"
+                    | "padStart" | "padEnd" | "match" | "replace" | "normalize"
             )
             && self.standard_string_prototype_member(node)
         {

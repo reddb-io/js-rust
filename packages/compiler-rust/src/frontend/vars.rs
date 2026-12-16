@@ -15,7 +15,19 @@ fn declarations(node: Node, out: &mut Vec<Node>) {
     if node.kind() == SyntaxKind::VariableDeclarationList
         && !node.flags().intersects(NodeFlags::LET | NodeFlags::CONST)
     {
-        out.extend(node.declarations().nodes());
+        for declaration in node.declarations().nodes() {
+            if declaration.name().kind() == SyntaxKind::ObjectBindingPattern
+                && parameter_abi::is_javascript(declaration)
+            {
+                // Hoist the individual names. The destructuring expression
+                // still runs once, at the original declaration site.
+                let mut names = Vec::new();
+                bindings::names(declaration.name(), &mut names);
+                out.extend(names.into_iter().map(|name| name.parent()));
+            } else {
+                out.push(declaration);
+            }
+        }
         return;
     }
     node.for_each_child(&mut |child| {
@@ -186,6 +198,27 @@ impl Lowerer<'_> {
 
     fn var_value_type(&mut self, declaration: Node) -> Result<Type, String> {
         let name = declaration.name();
+        if let Some(ty) = self.enum_type(name) {
+            return Ok(ty);
+        }
+        if declaration.kind() == SyntaxKind::BindingElement {
+            return Ok(Type::Dyn);
+        }
+        // A first-class Symbol constructor has callable identity and static
+        // fields. A structural checker projection would lose that identity.
+        if parameter_abi::is_javascript(declaration) && !declaration.initializer().is_nil() {
+            let init = primitives::primitive_source(declaration.initializer());
+            let candidate = if init.kind() == SyntaxKind::BinaryExpression
+                && init.operator_token().kind() == SyntaxKind::AmpersandAmpersandToken
+            {
+                primitives::primitive_source(init.right())
+            } else {
+                init
+            };
+            if self.standard_symbol(candidate) {
+                return Ok(Type::Dyn);
+            }
+        }
         if name.kind() != SyntaxKind::Identifier {
             return Err(self.refuse(declaration, "var destructuring is not ported"));
         }
@@ -193,6 +226,14 @@ impl Lowerer<'_> {
             && let Some(symbol) = self.symbol_initializer_storage(declaration.initializer())
         {
             return Ok(symbol);
+        }
+        let symbol = self.symbol(name);
+        if parameter_abi::is_javascript(declaration) && self.data_bindings.contains(&symbol) {
+            if !declaration.initializer().is_nil()
+                && declaration.initializer().kind() == SyntaxKind::ArrayLiteralExpression {
+                return Ok(Type::Array { elem: Box::new(Type::Dyn) });
+            }
+            return Ok(Type::Dyn);
         }
         let ty = self.storage_type(name)?;
         if matches!(&ty, Type::Map { key, value } if **key == Type::Dyn && **value == Type::Dyn) {
@@ -410,6 +451,23 @@ impl Lowerer<'_> {
             node.declaration_list()
         };
         for declaration in list.declarations().nodes() {
+            if declaration.name().kind() == SyntaxKind::ObjectBindingPattern
+                && parameter_abi::is_javascript(declaration)
+            {
+                let mut names = Vec::new();
+                bindings::names(declaration.name(), &mut names);
+                if names
+                    .iter()
+                    .any(|name| !name.parent().initializer().is_nil())
+                {
+                    return Err(self.refuse(
+                        declaration,
+                        "hoisted object defaults require lazy initialization",
+                    ));
+                }
+                body.extend(self.object_binding_declaration(declaration, true, false)?);
+                continue;
+            }
             let symbol = self.symbol(declaration.name());
             if self.native_namespaces.contains_key(&symbol) {
                 if !self

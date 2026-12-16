@@ -1022,6 +1022,15 @@ impl Lowerer<'_> {
     }
 
     pub(in crate::frontend) fn class_symbol(&mut self, node: Node) -> Option<usize> {
+        // Plain JS may have no DOM declarations. Resolve only unshadowed
+        // builtins, without registering the shared missing-symbol ID.
+        if node.kind() == SyntaxKind::Identifier
+            && matches!(node.text(), "TextEncoder" | "TextDecoder")
+            && parameter_abi::is_javascript(node)
+            && self.symbol(node) == 0
+        {
+            return Some(self.codec_class(node.text()));
+        }
         let identity = if node.kind() == SyntaxKind::PropertyAccessExpression
             && (self.module_namespace(node.expression())
                 || self.commonjs_namespace_alias(node.expression()))

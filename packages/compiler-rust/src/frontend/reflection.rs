@@ -766,6 +766,15 @@ impl Lowerer<'_> {
         } else {
             self.descriptor_target(args[0])?
         };
+        let target = if target.ty() == Type::Caught && parameter_abi::is_javascript(node) {
+            Expr::CaughtToDyn {
+                value: Box::new(target),
+                r#type: Type::Dyn,
+                loc: self.loc(args[0]),
+            }
+        } else {
+            target
+        };
         let record = match target.ty() {
             Type::Record { shape_id } => {
                 let record = self.records[shape_id].clone();
@@ -856,6 +865,14 @@ impl Lowerer<'_> {
                     r#type: Type::String,
                     loc,
                 }
+            } else {
+                key
+            };
+            let key = if parameter_abi::is_javascript(node)
+                && matches!(key.ty(), Type::Union { union_id }
+                    if self.unions[union_id].arms.iter().all(|arm| matches!(arm, Type::String | Type::Symbol | Type::Undefined | Type::Null)))
+            {
+                self.coerce(key, Type::Dyn, args[1])?
             } else {
                 key
             };

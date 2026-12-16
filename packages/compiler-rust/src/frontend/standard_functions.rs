@@ -145,6 +145,9 @@ impl Lowerer<'_> {
         }
         let name = node.text().to_string();
         let symbol = self.symbol(node);
+        if matches!(name.as_str(), "exports" | "module") && self.commonjs_binding(node).is_some() {
+            return false;
+        }
         if name == "Buffer" && self.standard_buffer_value(node) {
             return false;
         }
@@ -246,6 +249,8 @@ impl Lowerer<'_> {
                 | "TypeError"
                 | "RangeError"
                 | "WeakMap"
+                | "WeakRef"
+                | "BigInt"
                 | "WeakSet"
                 | "Proxy"
                 | "ArrayBuffer"
@@ -448,6 +453,10 @@ impl Lowerer<'_> {
         {
             return false;
         }
+        self.standard_web_function(node)
+    }
+
+    fn standard_web_function(&mut self, node: Node) -> bool {
         let symbol = self.symbol(node);
         if symbol == 0 {
             return false;
@@ -552,6 +561,19 @@ impl Lowerer<'_> {
 
     pub(super) fn standard_function_call(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let callee = node.expression();
+        if callee.kind() == SyntaxKind::Identifier
+            && callee.text() == "structuredClone"
+            && node.arguments().len() == 1
+            && self.standard_web_function(callee)
+        {
+            let argument = node.arguments().into_iter().next().unwrap();
+            return Ok(Some(Expr::LibCall {
+                r#fn: "dyn.structuredClone".into(),
+                args: vec![self.expected_expression(argument, Type::Dyn)?],
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            }));
+        }
         // CoffeeScript/Babel module wrappers: `(function() { ... }).call(this)`.
         // When the body never observes its receiver (or `arguments`), the
         // receiver is unobservable and the call is an ordinary IIFE.
@@ -1615,6 +1637,14 @@ impl Lowerer<'_> {
         }
         if self.standard_number(node) {
             return self.number_constructor_value(node).map(Some);
+        }
+        if self.standard_object(node) && parameter_abi::is_javascript(node) {
+            return Ok(Some(Expr::Intrinsic {
+                name: "global.objectConstructor".into(),
+                args: vec![],
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            }));
         }
         if self.standard_object(node) {
             // Object is both a namespace for static helpers and an ordinary

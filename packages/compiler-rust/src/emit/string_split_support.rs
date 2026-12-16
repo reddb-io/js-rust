@@ -111,6 +111,13 @@ fn native_string_simple(method: u8, receiver: NativeValue, args: Vec<NativeValue
             .unwrap_or_else(|| runtime::string(default))
     };
     match method {
+        29 => {
+            let form = match args.first() {
+                None | Some(NativeValue::Undefined) => runtime::string("NFC"),
+                _ => text(0, "NFC"),
+            };
+            NativeValue::String(runtime::string_normalize(&subject, &form))
+        }
         3 => NativeValue::Boolean(runtime::string_includes(
             &subject,
             &text(0, "undefined"),

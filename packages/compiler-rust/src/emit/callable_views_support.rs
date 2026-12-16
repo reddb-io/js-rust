@@ -295,7 +295,17 @@ fn native_construct_callable(constructor: NativeValue, args: Vec<NativeValue>) -
         return native_bytes_value(native_u8_from_dynamic(first));
     }
     if matches!(constructor, NativeValue::DateConstructor) {
-        runtime::throw_error_code("js-rust: constructing through the Date constructor value is not ported".into(), "JSR1031");
+        let ms = match args.as_slice() {
+            [] => runtime::date_now(),
+            [NativeValue::Date(date)] => runtime::date_value_time(date),
+            [NativeValue::String(text)] => runtime::date_parse_get_time(text),
+            [value] => runtime::date_new_ms(native_compare_number(value)),
+            _ => {
+                let n = |index, default| args.get(index).map(native_compare_number).unwrap_or(default);
+                runtime::date_new_components(n(0, 0.), n(1, 0.), n(2, 1.), n(3, 0.), n(4, 0.), n(5, 0.), n(6, 0.))
+            }
+        };
+        return NativeValue::Date(runtime::date_value_new(ms));
     }
     if native_buffer_is_species(&constructor) {
         return native_fast_buffer_construct(args);

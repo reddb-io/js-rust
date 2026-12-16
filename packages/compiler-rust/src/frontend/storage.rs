@@ -382,6 +382,7 @@ impl Lowerer<'_> {
                                     .native_weak_reference_constructor(declaration.initializer())
                                 || self
                                     .native_computed_symbol_result_call(declaration.initializer())
+                                || self.erased_regex_exec(declaration.initializer())
                                 || self.timer_optional_method_value(declaration.initializer()))
                         {
                             Ok(Type::Dyn)
@@ -530,8 +531,9 @@ impl Lowerer<'_> {
                         }
                         if name == declaration.name()
                             && !declaration.initializer().is_nil()
-                            && (self
-                                .javascript_prototype_value_candidate(declaration.initializer())
+                            && (self.javascript_null_dictionary(declaration.initializer())
+                                || (parameter_abi::is_javascript(declaration) && self.standard_object(declaration.initializer()))
+                                || self.javascript_prototype_value_candidate(declaration.initializer())
                                 || self.dynamic_callable_initializer(declaration.initializer()))
                         {
                             storage = Ok(Type::Dyn);

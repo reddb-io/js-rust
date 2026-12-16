@@ -2,6 +2,14 @@ use super::*;
 pub(super) fn apis() -> Vec<Api> {
     let mut entries = vec![
         Api::native(
+            "tty",
+            "isatty",
+            Lowering::Direct,
+            vec![call!("tty.isatty", [Type::F64], Bool, "process_is_tty")],
+            "Tests the terminal state of the standard input, output and error descriptors",
+            &["tests/corpus/rust-native-tty/main.cjs"],
+        ),
+        Api::native(
             "process",
             "nextTick",
             Lowering::Special,

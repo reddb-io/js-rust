@@ -5,6 +5,15 @@ pub(super) fn metadata_definitions(types: &[Type], out: &mut String) {
     out.push_str(include_str!("regex_metadata_support.rs"));
     out.push_str(
         r#"
+fn native_regex_exec_call(receiver: NativeValue, args: Vec<NativeValue>) -> NativeValue {
+    let NativeValue::Regex(regex) = receiver else {
+        runtime::throw_type_error("RegExp.prototype.exec called on incompatible receiver".into())
+    };
+    let text = native_value_string(args.into_iter().next().unwrap_or(NativeValue::Undefined));
+    runtime::regex_exec(&regex, &text, |value| {
+        value.map(NativeValue::String).unwrap_or(NativeValue::Undefined)
+    }).map(NativeValue::Array).unwrap_or(NativeValue::Null)
+}
 fn native_regex_construct(args: Vec<NativeValue>, construct: bool) -> NativeValue {
     let pattern = args.first().cloned().unwrap_or(NativeValue::Undefined);
     let flags = args.get(1).cloned().unwrap_or(NativeValue::Undefined);

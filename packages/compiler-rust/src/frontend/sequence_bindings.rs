@@ -166,7 +166,11 @@ impl Lowerer<'_> {
                 "array declarations require an inferred initialized sequence",
             ));
         }
-        let contextual = if node.initializer().kind() == SyntaxKind::AwaitExpression {
+        // An inferred JS destructuring pattern describes a prefix, not
+        // the length of the fulfilled array. Preserve the promise's ABI.
+        let contextual = if node.initializer().kind() == SyntaxKind::AwaitExpression
+            && !parameter_abi::is_javascript(node)
+        {
             self.contextual_array_pattern_type(node.name())?
         } else {
             None
