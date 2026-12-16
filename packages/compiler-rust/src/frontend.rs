@@ -5373,6 +5373,26 @@ impl<'a> Lowerer<'a> {
                             self.expected_expression(declaration.initializer(), ty.clone())?;
                         (ty, init)
                     };
+                    // An indexed read can cross a call boundary with a narrower
+                    // checker view than its actual result. Preserve absence in
+                    // the inferred JS slot until a consumer tests the value.
+                    let (ty, init) = match init {
+                        Expr::UnionNarrow { value, .. }
+                            if source_initializer.kind() == SyntaxKind::CallExpression
+                                && node.parent().kind() != SyntaxKind::SourceFile
+                                && flags.intersects(NodeFlags::CONST)
+                                && declaration.type_().is_nil()
+                                && parameter_abi::is_javascript(declaration)
+                                && matches!(ty, Type::String | Type::F64 | Type::Bool)
+                                && self.presence_storage(&value.ty()) =>
+                        {
+                            let ty = value.ty();
+                            self.var_types.insert(symbol, ty.clone());
+                            self.var_defined.remove(&symbol);
+                            (ty, *value)
+                        }
+                        init => (ty, init),
+                    };
                     // `const dictionary = undefined` (ssh2's zlib): no
                     // unit-typed native slot exists; hold the boxed undefined.
                     let (mut ty, init) = if matches!(ty, Type::Undefined | Type::Void) {

@@ -321,7 +321,7 @@ fn native_record_property<K: runtime::JsStringSource + ?Sized>(object: &runtime:
     object.with(|data| data.entries.iter().find(|(name,_)| name == &key)
         .map(|(_, value)| value.clone())).unwrap_or_else(|| {
             native_instance_prototype(object)
-                .map(|prototype| native_value_get(prototype, key.clone()))
+                .map(|prototype| native_prototype_get(prototype, &key, native_callable_receiver(object)))
                 .unwrap_or_else(|| native_ordinary_object_missing(object, &key))
         })
 }

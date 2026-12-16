@@ -9235,6 +9235,99 @@ fn standalone_javascript_needs_no_project_or_type_annotations() {
 }
 
 #[test]
+fn standalone_javascript_inherited_accessors_keep_the_original_receiver() {
+    compact::check_js(
+        r#"
+        const base = {};
+        Object.defineProperty(base, "label", {
+            get() { return this.prefix + this.id; }
+        });
+        const middle = { prefix: "wrong-" };
+        Object.setPrototypeOf(middle, base);
+        function read(item) {
+            Object.setPrototypeOf(item, middle);
+            const key = "label";
+            console.log(item.label, item[key]);
+        }
+        const first = { prefix: "a-", id: 1 };
+        const second = { prefix: "b-", id: 2 };
+        read(first);
+        read(second);
+        first.id = 3;
+        read(first);
+        "#,
+    );
+}
+
+#[test]
+fn standalone_javascript_optional_call_result_survives_an_inferred_local() {
+    compact::check_js(
+        r#"
+        class Reader {
+            text = "ab";
+            at(offset) { return this.text[offset]; }
+            *read(offset) {
+                const ch = this.at(offset);
+                if (!ch) yield "missing";
+                yield ch === "b";
+                yield ch === undefined;
+            }
+        }
+        const reader = new Reader();
+        for (const i of [0, 1, 2]) {
+            for (const part of reader.read(i)) console.log(part);
+        }
+        "#,
+    );
+}
+
+#[test]
+fn standalone_javascript_loads_ambient_declarations_only_when_needed() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let input = dir.join("main.mjs");
+    let types = dir.join("transport.d.ts");
+    let config = dir.join("tsconfig.json");
+    let compile = |name: &str| {
+        Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .args(["--emit", "ir", "--no-engine", "--out"])
+            .arg(dir.join(name))
+            .output()
+            .unwrap()
+    };
+    let reject = |name: &str, code: &str| {
+        let result = compile(name);
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success() && err.contains(code), "{err}");
+        assert!(!dir.join(name).exists());
+    };
+    let source = "/// <reference path=\"./transport.d.ts\" />\nconsole.log(42);\n";
+    fs::write(&input, source).unwrap();
+    fs::write(
+        &types,
+        "export type Transport = (url: URL, init: RequestInit) => Promise<Response>;",
+    )
+    .unwrap();
+    success(&compile("auto.json"));
+    assert!(!config.exists());
+    fs::write(
+        &config,
+        r#"{"compilerOptions":{"target":"ES2022","strict":true,"allowJs":true,"types":[],"lib":["es2022"]},"files":["main.mjs"]}"#,
+    )
+    .unwrap();
+    reject("explicit.json", "TS2304");
+    fs::remove_file(config).unwrap();
+    fs::write(&input, format!("{source}import './bad.ts';\n")).unwrap();
+    fs::write(dir.join("bad.ts"), "export function id(x) { return x; }").unwrap();
+    reject("mixed.json", "TS7006");
+    fs::write(&input, source).unwrap();
+    fs::write(&types, "export type Invalid = [Request, UnresolvedName];").unwrap();
+    reject("invalid.json", "UnresolvedName");
+}
+
+#[test]
 fn standalone_javascript_preserves_strict_typescript_and_explicit_checks() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

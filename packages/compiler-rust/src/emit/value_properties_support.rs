@@ -42,7 +42,7 @@ fn native_prototype_get(
     if let Some(found) = native_getter_read_with_receiver(&prototype, key, receiver.clone()) {
         return found;
     }
-    if let NativeValue::Object(object) = &prototype {
+    if let NativeValue::Object(object) | NativeValue::Record(_, object) = &prototype {
         if let Some(found) = object.with(|o| {
             o.entries
                 .iter()

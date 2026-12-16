@@ -1,5 +1,7 @@
 # Native comparison benchmark
 
+The [orders integration demo](../../demo/README.md) compares one application that combines 15 npm dependencies across Node SEA, Bun and js-rust. It checks the standalone programs against the same source and records memory, build time, file size and process latency.
+
 The [library size comparison](library-sizes/README.md) measures standalone executables for eight library workloads and CLIs. It includes the measured byte counts, verification scope and build failures.
 
 This benchmark compares the same deterministic JavaScript and TypeScript programs in five execution modes: Node.js from source, Bun from source, a Node.js single executable application (SEA), a Bun standalone executable, and a native js-rust/Rust executable. The js-rust lane always uses the Rust frontend and backend without an embedded JavaScript engine or fallback.

@@ -244,6 +244,55 @@ pub struct Loaded {
 }
 
 pub fn load(input: &Path, work: &Path, project: Option<&Path>) -> Result<Loaded, String> {
+    let loaded = load_project(input, work, project, false)?;
+    // Shared client/server packages may expose web platform types in their
+    // declarations even when the entry point is plain server-side JavaScript.
+    // Keep the small default library unless a dependency actually needs more.
+    if project.is_some()
+        || !matches!(
+            input.extension().and_then(|ext| ext.to_str()),
+            Some("js" | "mjs" | "cjs")
+        )
+    {
+        return Ok(loaded);
+    }
+    let missing_ambient = {
+        let _scope = source_frontend::core::enter_program(Some(loaded.checked));
+        let declarations = program::source_files()
+            .into_iter()
+            .filter(|&file| {
+                let info = source_file_info(file);
+                info.is_declaration_file
+                    && standard_lib_name(&info.file_name).is_none()
+                    && Some(info.file_name.as_str()) != loaded.console_prelude.as_deref()
+            })
+            .collect::<Vec<_>>();
+        if declarations.is_empty() {
+            return Ok(loaded);
+        }
+        program::bind_all();
+        declarations.into_iter().any(|file| {
+            program::get_semantic_diagnostics(file)
+                .iter()
+                .any(|diagnostic| diagnostic.code == 2304)
+        })
+    };
+    if !missing_ambient {
+        return Ok(loaded);
+    }
+    // Recheck the entire graph with the real ambient declarations. Never
+    // discard an error or inject placeholder types for unresolved names.
+    source_frontend::program::release_program(loaded.checked);
+    drop(loaded);
+    load_project(input, work, None, true)
+}
+
+fn load_project(
+    input: &Path,
+    work: &Path,
+    project: Option<&Path>,
+    web_types: bool,
+) -> Result<Loaded, String> {
     let source = path_for_frontend(input);
     let mut console_prelude = None;
     let config_path = if let Some(project) = project {
@@ -260,6 +309,12 @@ pub fn load(input: &Path, work: &Path, project: Option<&Path>) -> Result<Loaded,
             "module": "esnext", "moduleResolution": "bundler", "allowImportingTsExtensions": true,
             "verbatimModuleSyntax": true,
         }, "files": [source, path_for_frontend(&prelude)] });
+        if web_types {
+            // lib.dom provides Console as well.
+            console_prelude = None;
+            json["compilerOptions"]["lib"] = serde_json::json!(["es2022", "dom", "dom.iterable"]);
+            json["files"] = serde_json::json!([source]);
+        }
         // Omit checkJs for standalone JavaScript. The checker then applies
         // plain JS diagnostics per file and honors @ts-check. Keep strict
         // (including noImplicitAny) for any TypeScript in the same graph.
