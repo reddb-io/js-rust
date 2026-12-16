@@ -72,7 +72,9 @@ impl Lowerer<'_> {
         }
         let value = self.expression(arguments[0])?;
         let value = self.primitive_capture(value, arguments[0])?;
-        if !self.reflected_keys(&value.ty()) {
+        let error_object = parameter_abi::is_javascript(node)
+            && matches!(value.ty(), Type::Object { class_name } if ir::builtin_error_class(&class_name));
+        if !error_object && !self.reflected_keys(&value.ty()) {
             return Err(self.refuse(
                 arguments[0],
                 "Object.getOwnPropertyNames requires represented own-key storage",

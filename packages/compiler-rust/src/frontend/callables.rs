@@ -1596,7 +1596,13 @@ impl Lowerer<'_> {
                     .map(|l| l.r#type.clone())
                     .or_else(|| self.ty(*argument).ok())
                     .unwrap_or(Type::Dyn);
-                slots.push(ty);
+                // Nullish prefix values are valid JS arguments but neither
+                // literal is an owning native parameter layout.
+                slots.push(if matches!(ty, Type::Null | Type::Undefined | Type::Void) {
+                    Type::Dyn
+                } else {
+                    ty
+                });
             }
             slots.extend(params);
             self.expected_expression(

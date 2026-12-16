@@ -455,7 +455,16 @@ impl Lowerer<'_> {
         // The native sinks complete synchronously and report whether the
         // write was accepted, matching Node's boolean Writable.write result.
         // Callers may discard it or retain it in an arrow/function ABI.
-        let arguments = node.arguments().into_iter().collect::<Vec<_>>();
+        let mut arguments = node.arguments().into_iter().collect::<Vec<_>>();
+        // UTF-8 is already the native sink's default. Consume only a known
+        // literal so callbacks and effectful arguments keep their semantics.
+        if (2..=3).contains(&arguments.len())
+            && parameter_abi::is_javascript(node)
+            && arguments[1].kind() == SyntaxKind::StringLiteral
+            && matches!(arguments[1].text().to_ascii_lowercase().as_str(), "utf8" | "utf-8")
+        {
+            arguments.remove(1);
+        }
         if !(1..=2).contains(&arguments.len())
             || arguments
                 .iter()

@@ -538,6 +538,21 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let receiver = self.primitive_operand(node.expression())?;
+        if parameter_abi::is_javascript(node)
+            && node.expression().kind() == SyntaxKind::CallExpression
+            && self.ty(node.expression()).ok() == Some(Type::String)
+            && (receiver.ty() == Type::Dyn || matches!(&receiver, Expr::DynCheck { value, .. } if value.ty() == Type::Dyn))
+        {
+            // A JS function with a documented string result can also return
+            // an array. Read length on its owning value without a string cast.
+            let owner = match receiver {
+                Expr::DynCheck { value, .. } => *value,
+                value => value,
+            };
+            let key = Expr::StrLit { value: "length".into(), r#type: Type::String, loc: self.loc(node) };
+            let length = self.dynamic_get(node, owner, key);
+            return self.coerce(length, Type::F64, node).map(Some);
+        }
         let receiver = self.narrowed(receiver, node.expression())?;
         if receiver.ty() != Type::String {
             return Ok(None);

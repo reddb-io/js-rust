@@ -1438,6 +1438,19 @@ impl Lowerer<'_> {
             }));
         }
         if node.kind() == SyntaxKind::PropertyAccessExpression
+            && matches!(node.name().text(), "toString" | "bind" | "call" | "apply")
+            && node.expression().kind() == SyntaxKind::PropertyAccessExpression
+            && node.expression().name().text() == "prototype"
+            && self.standard_function_constructor_origin(node.expression().expression(), &mut HashSet::new())
+        {
+            return Ok(Some(Expr::Intrinsic {
+                name: format!("function.{}.value", node.name().text()),
+                args: vec![],
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            }));
+        }
+        if node.kind() == SyntaxKind::PropertyAccessExpression
             && node.name().text() == "call"
             && node.expression().kind() == SyntaxKind::Identifier
             && self.standard_function_constructor_origin(node.expression(), &mut HashSet::new())

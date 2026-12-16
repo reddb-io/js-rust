@@ -47,6 +47,10 @@ fn native_prototype_get(
 }
 
 fn native_value_set(value: NativeValue, key: runtime::JsString, field: NativeValue) {
+    if let NativeValue::Promise(promise) = &value {
+        runtime::promise_own_set(promise, &native_promise_data_key(&key), field);
+        return;
+    }
     // `ref.fn = fn` on a WeakRef (on-exit-leak-free): WeakRef objects take
     // ordinary own properties beside their internal referent slot.
     if let NativeValue::WeakRef(store) = &value {
@@ -183,7 +187,32 @@ fn native_value_set(value: NativeValue, key: runtime::JsString, field: NativeVal
         ),
     }
 }
+// Keep JS data properties separate from typed host slots such as child.
+fn native_promise_data_key(key: &runtime::JsString) -> String {
+    let Some(text) = key.well_formed_utf8() else {
+        runtime::throw_type_error("Promise property keys require well-formed UTF-8".into())
+    };
+    format!("js:{text}")
+}
+fn native_promise_keys(promise: &runtime::JsPromise<NativeValue>) -> Vec<runtime::JsString> {
+    let mut keys = Vec::new();
+    for key in runtime::promise_own_keys(promise) {
+        let name = runtime::string(key.strip_prefix("js:").unwrap_or(&key));
+        if !keys.contains(&name) {
+            keys.push(name);
+        }
+    }
+    keys
+}
+fn native_promise_own(promise: &runtime::JsPromise<NativeValue>, key: &runtime::JsString) -> Option<NativeValue> {
+    runtime::promise_own_get(promise, &native_promise_data_key(key))
+}
 fn native_value_has_own(value: NativeValue, key: runtime::JsString) -> bool {
+    if let NativeValue::Promise(promise) = &value
+        && native_promise_own(promise, &key).is_some()
+    {
+        return true;
+    }
     if key == "length" && native_value_is_array(&value) { return true; }
     if key == "raw" && native_array_own_descriptor(&value, &key).is_some() { return true; }
     if let Some(properties) = native_function_properties(&value) {

@@ -1778,6 +1778,19 @@ impl<'a> Lowerer<'a> {
         // Heritage expressions read the actual namespace at runtime. Reuse
         // the same class identities as named imports and require patterns.
         if module == "stream" {
+            fields.push(ir::DynamicField {
+                key: Expr::StrLit {
+                    value: "prototype".into(),
+                    r#type: Type::String,
+                    loc: self.loc(node),
+                },
+                value: Expr::LibCall {
+                    r#fn: "stream.legacyPrototype".into(),
+                    args: vec![],
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                },
+            });
             for (member, index) in [
                 ("Readable", self.node_readable_class(node)),
                 ("Writable", self.node_writable_class(node)),
@@ -2301,6 +2314,46 @@ impl<'a> Lowerer<'a> {
             && let Some(value) = self.fs_descriptor_transport(node, member)?
         {
             return Ok(value);
+        }
+        // Process lifecycle and signal handlers have their own runtime hooks.
+        // Use the ordinary emitter registry for explicit custom JS events.
+        if module == "process"
+            && parameter_abi::is_javascript(node)
+            && matches!(member, "on" | "once" | "addListener" | "prependListener"
+                | "prependOnceListener" | "off" | "removeListener" | "emit" | "listenerCount")
+            && let Some(event) = node.arguments().into_iter().next()
+            && event.kind() == SyntaxKind::StringLiteral
+            && !event.text().starts_with("SIG")
+            && !matches!(event.text(), "exit" | "beforeExit" | "uncaughtException"
+                | "uncaughtExceptionMonitor" | "unhandledRejection" | "rejectionHandled")
+        {
+            self.event_emitter_class(node);
+            return Ok(Expr::DynInvoke {
+                recv: Box::new(Expr::Intrinsic {
+                    name: "global.process".into(),
+                    args: vec![],
+                    r#type: Type::Dyn,
+                    loc: self.loc(node.expression()),
+                }),
+                method: member.into(),
+                callee_name: format!("process.{member}"),
+                optional: false,
+                args: self.dynamic_call_arguments(node)?,
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            });
+        }
+        if module == "stream" && member == "call" && node.arguments().len() == 1
+            && parameter_abi::is_javascript(node)
+            && node.arguments().get(0).kind() != SyntaxKind::SpreadElement
+        {
+            self.event_emitter_class(node);
+            return Ok(Expr::LibCall {
+                r#fn: "stream.legacyInit".into(),
+                args: self.dynamic_call_arguments(node)?,
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            });
         }
         if module == "buffer" && builtins::source(module, member).is_none() {
             // The buffer module is a runtime object (safer-buffer copies it):
@@ -3272,7 +3325,7 @@ impl<'a> Lowerer<'a> {
                             })
                             .unwrap_or(published),
                         // A slot the declarations leave unrepresented (or
-                        // disagree on, zod v3's `addIssueToContext(ctx, …)`)
+                        // disagree on, zod v3's `addIssueToContext(ctx, ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦)`)
                         // is the JavaScript function's own dynamic slot.
                         None => self
                             .js_parameter_types
@@ -3307,6 +3360,18 @@ impl<'a> Lowerer<'a> {
                         }
                     }
                 }
+            };
+            let ty = if parameter_abi::is_javascript(param)
+                && matches!(ty, Type::String | Type::Bool | Type::F64)
+                && param.name().kind() == SyntaxKind::Identifier
+                && param.type_().is_nil()
+                && self.parameter_has_array_view(param)
+            {
+                let symbol = self.parameter_symbol(param);
+                self.js_parameter_types.insert(symbol, Type::Dyn);
+                Type::Dyn
+            } else {
+                ty
             };
             // `callback = null` inside a JavaScript implementation whose
             // published declaration types the slot (undici's connect): the
@@ -6873,6 +6938,35 @@ impl<'a> Lowerer<'a> {
                     && !(node.parent().kind() == SyntaxKind::CallExpression
                         && node.parent().expression() == node)
                 {
+                    if node.name().text() == "getPrototypeOf" {
+                        let mut helper = helpers::Helper::new(
+                            "object_get_prototype_of_value",
+                            vec![Type::Dyn],
+                            Type::Dyn,
+                            self.loc(node),
+                        );
+                        let input = helper.read(&helper.param(0));
+                        helper.function.body.push(Stmt::Return {
+                            value: Some(Expr::LibCall {
+                                r#fn: "dyn.getPrototypeOf".into(),
+                                args: vec![input],
+                                r#type: Type::Dyn,
+                                loc: helper.loc(),
+                            }),
+                            loc: helper.loc(),
+                        });
+                        let value = Expr::Closure {
+                            fn_name: self.install_helper(helper.function),
+                            captures: vec![],
+                            r#type: Type::Func {
+                                rest: false,
+                                params: vec![Type::Dyn],
+                                ret: Box::new(Type::Dyn),
+                            },
+                            loc: self.loc(node),
+                        };
+                        return self.coerce(value, Type::Dyn, node);
+                    }
                     // Feature tests (`Object.getOwnPropertyDescriptors ? ...`)
                     // observe a function; calling through the value is refused.
                     let name = format!("Object.{}", node.name().text());
@@ -8094,6 +8188,27 @@ impl<'a> Lowerer<'a> {
                                 self.outer.iter().rev().find_map(|scope| scope.get(&symbol))
                             })
                             .is_some_and(|local| local.r#type == Type::Dyn);
+                    if erased_local && member.name().text() == "concat"
+                        && checked_receiver == Some(Type::String)
+                    {
+                        // An unchecked JSDoc string view may be an Array at
+                        // runtime. Dispatch on the original erased value.
+                        let owner = self.expression(member.expression())?;
+                        let owner = if let Expr::DynCheck { value, .. } = owner {
+                            *value
+                        } else {
+                            self.coerce(owner, Type::Dyn, member.expression())?
+                        };
+                        return Ok(Expr::DynInvoke {
+                            recv: Box::new(owner),
+                            callee_name: "concat".into(),
+                            method: "concat".into(),
+                            args: self.dynamic_call_arguments(node)?,
+                            optional: false,
+                            r#type: Type::Dyn,
+                            loc: self.loc(node),
+                        });
+                    }
                     if !erased_local
                         && checked_receiver
                             .as_ref()

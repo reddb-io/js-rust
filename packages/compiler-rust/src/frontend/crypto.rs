@@ -639,7 +639,13 @@ impl Lowerer<'_> {
                 break;
             }
             let update_args = create_call.arguments().into_iter().collect::<Vec<_>>();
-            if update_args.len() != 1 || update_args[0].kind() == SyntaxKind::SpreadElement {
+            let explicit_utf8 = update_args.len() == 2
+                && parameter_abi::is_javascript(create_call)
+                && update_args[1].kind() == SyntaxKind::StringLiteral
+                && matches!(update_args[1].text().to_ascii_lowercase().as_str(), "utf8" | "utf-8");
+            if (update_args.len() != 1 && !explicit_utf8)
+                || update_args[0].kind() == SyntaxKind::SpreadElement
+            {
                 return Err(self.refuse(
                     create_call,
                     "native hash update requires one string or byte argument",

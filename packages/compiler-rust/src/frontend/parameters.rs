@@ -276,10 +276,21 @@ impl Lowerer<'_> {
         if self.data_bindings.contains(&symbol) {
             return Ok(Type::Dyn);
         }
+        // JSDoc can describe a string where the implementation calls RegExp
+        // methods. Keep the live argument in both the signature and its
+        // callable view so method dispatch observes the actual object.
+        if ty == Type::String && parameter_abi::is_javascript(node)
+            && node.name().kind() == SyntaxKind::Identifier
+            && node.type_().is_nil()
+            && symbol != 0
+            && self.parameter_calls_regex_method(node.parent().body(), symbol)
+        {
+            return Ok(Type::Dyn);
+        }
         // An unchecked public JS callback can receive null or undefined
         // through an erased member call even when JSDoc only lists a record.
         // A leading presence check must run before any record projection.
-        if matches!(ty, Type::Record { .. })
+        if matches!(ty, Type::Record { .. } | Type::String)
             && symbol != 0
             && parameter_abi::is_javascript(node)
             && node.initializer().is_nil()
@@ -353,6 +364,27 @@ impl Lowerer<'_> {
                 "optional parameter has no native union representation",
             )
         })
+    }
+
+    pub(super) fn parameter_calls_regex_method(&mut self, node: Node, symbol: u32) -> bool {
+        if node.is_nil() {
+            return false;
+        }
+        if node.kind() == SyntaxKind::CallExpression
+            && node.expression().kind() == SyntaxKind::PropertyAccessExpression
+            && matches!(node.expression().name().text(), "exec" | "test")
+        {
+            let recv = receivers::reference_node(node.expression().expression());
+            if recv.kind() == SyntaxKind::Identifier && self.symbol(recv) == symbol {
+                return true;
+            }
+        }
+        let mut found = false;
+        node.for_each_child(&mut |child| {
+            found = self.parameter_calls_regex_method(child, symbol);
+            found
+        });
+        found
     }
 
     fn has_record_presence_guard(&mut self, parameter: Node, symbol: u32) -> bool {
@@ -467,7 +499,9 @@ impl Lowerer<'_> {
             "function",
             "object",
         ] {
-            if produced.contains(&tag) {
+            // A JS string annotation with an explicit typeof fallback can
+            // receive undefined through an exported function object.
+            if produced.contains(&tag) && !(tag == "string" && *ty == Type::String) {
                 continue;
             }
             visit_tag(self, body, symbol, tag, &mut found);

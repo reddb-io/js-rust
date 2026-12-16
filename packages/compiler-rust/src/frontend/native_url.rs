@@ -253,6 +253,19 @@ impl Lowerer<'_> {
                 "URL construction requires an input string and optional base string",
             ));
         }
+        // An explicitly undefined base is the omitted optional argument.
+        // Keep the two JS argument evaluations in source order before coercion.
+        if arguments.len() == 2
+            && parameter_abi::is_javascript(node)
+            && self.ty(arguments[1]).ok() != Some(Type::String)
+        {
+            return Ok(Some(Expr::LibCall {
+                r#fn: "url.newValueOptionalBase".into(),
+                args: self.dynamic_call_arguments(node)?,
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            }));
+        }
         let args = arguments
             .into_iter()
             .map(|argument| self.expected_expression(argument, Type::String))

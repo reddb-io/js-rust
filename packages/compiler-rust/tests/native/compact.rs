@@ -28,6 +28,58 @@ fn check_js_with_dependency(source: &str, dependency: &str) {
 }
 
 #[test]
+fn javascript_stream_constructor_alias() {
+    check_js(
+        r#"
+        var Stream = require('stream').Stream;
+        var util = require('util');
+        function Body() {}
+        util.inherits(Body, Stream);
+        const body = new Body();
+        body.on('data', value => console.log(value));
+        console.log(body.emit('data', 42));
+        console.log(Stream === require('node:stream'));
+    "#,
+    );
+}
+
+#[test]
+fn javascript_legacy_stream_listener_isolation() {
+    check_js(
+        r#"
+        var Stream = require('stream');
+        var util = require('util');
+        function Source() {
+            Stream.call(this);
+        }
+        util.inherits(Source, Stream);
+        const first = new Source();
+        const second = new Source();
+        first.on('data', function (s) { console.log(s); });
+        console.log(first.emit('data', 'hello'), second.emit('data', 'other'));
+    "#,
+    );
+}
+
+#[test]
+fn javascript_default_import_stream_heritage() {
+    check_js(
+        r#"
+        const streams = require('node:stream');
+        function wrap(value) {
+            return value && typeof value === 'object' && 'default' in value ? value : { 'default': value };
+        }
+        const wrapped = wrap(streams);
+        class Filter extends wrapped['default'].Transform {
+            constructor() { super(); }
+        }
+        const filter = new Filter();
+        console.log(filter instanceof Filter, typeof filter.on);
+    "#,
+    );
+}
+
+#[test]
 fn destructured_unique_symbol_preserves_export_identity() {
     check_js_with_dependency(
         r#"
@@ -289,6 +341,321 @@ fn javascript_standard_descriptor_tty() {
     check_js(include_str!(
         "../../../../tests/corpus/rust-native-tty/main.cjs"
     ));
+}
+
+#[test]
+fn javascript_form_data_arguments() {
+    check_js(
+        r#"
+        function side() { console.log('evaluated'); return 1; }
+        const value = new FormData(undefined, side());
+        console.log(value.has('empty'));
+        try { new FormData({}, side()); }
+        catch (error) { console.log(error.name, error.message); }
+    "#,
+    );
+}
+
+#[test]
+fn javascript_bind_null_prefix() {
+    check_js(
+        r#"
+        function demo() {
+            function callback(error, result) { console.log(error, result); }
+            const done = callback.bind(this, null);
+            done(42);
+        }
+        demo();
+    "#,
+    );
+}
+
+#[test]
+fn javascript_object_alias_and_concat() {
+    check_js(
+        r#"
+        var Alias = Object;
+        var proto = Alias.getPrototypeOf;
+        console.log(proto({}) === Object.prototype);
+        /** @param {string} items */
+        function add(items) {
+            if (!items) return '';
+            return items.concat('x');
+        }
+        console.log(add('a'), add(['a']).length);
+    "#,
+    );
+}
+
+#[test]
+fn javascript_function_prototype_apply_bind() {
+    check_js(
+        r#"
+        const bind = Function.prototype.bind;
+        const apply = Function.prototype.apply;
+        const add = (a, b) => a + b;
+        const plusOne = bind.call(add, null, 1);
+        console.log(apply.call(plusOne, null, [2]));
+        const reflectApply = Reflect.apply;
+        console.log(reflectApply(add, null, [4, 5]));
+        const out = process.stdout, err = process.stderr;
+        console.log(out.fd, err.fd);
+    "#,
+    );
+}
+
+#[test]
+fn javascript_guarded_string_arguments() {
+    check_js(
+        r#"
+        /** @param {string} value */
+        function save(value) {
+            if (value) console.log(value);
+            else console.log('missing');
+        }
+        /** @param {string} value */
+        function run(value) {
+            save(value);
+            console.log(typeof value === 'string' ? value : '');
+        }
+        const api = { run };
+        api.run(undefined);
+        api.run('ok');
+        const get = Object.getPrototypeOf;
+        console.log(get({}) === Object.prototype);
+    "#,
+    );
+}
+
+#[test]
+fn javascript_env_may_be_absent() {
+    check_js(
+        r#"
+        /** @returns {string} */
+        function read() { return process.env.SCRIPTC_FIXTURE_ABSENCE; }
+        delete process.env.SCRIPTC_FIXTURE_ABSENCE;
+        console.log(read());
+        process.env.SCRIPTC_FIXTURE_ABSENCE = 'ok';
+        console.log(read());
+    "#,
+    );
+}
+
+#[test]
+fn javascript_extracted_function_source() {
+    check_js(
+        r#"
+        const source = Function.prototype.toString;
+        console.log(typeof source, source.call(Array), source.call(Symbol));
+    "#,
+    );
+}
+
+#[test]
+fn javascript_jsdoc_regex_argument() {
+    check_js(
+        r#"
+        /** @param {string} pattern */
+        const check = (pattern, text) => pattern.test(text);
+        const helpers = { check };
+        console.log(helpers.check(/b/, 'abc'));
+    "#,
+    );
+}
+
+#[test]
+fn javascript_array_guarded_parameter() {
+    check_js(
+        r#"
+        const util = { isArray: Array.isArray };
+        class List {
+            visit(item) {
+                if (util.isArray(item)) item.forEach(x => console.log(x));
+                else console.log(item);
+            }
+        }
+        new List().visit('text');
+        new List().visit(['a', 'b']);
+    "#,
+    );
+}
+
+#[test]
+fn javascript_optional_slice() {
+    check_js(
+        r#"
+        function part(input) { return input?.slice(0, 2); }
+        console.log(part('abcd'), part([1, 2, 3]).length, part(undefined));
+    "#,
+    );
+}
+
+#[test]
+fn javascript_promise_own_method() {
+    check_js(
+        r#"
+        const task = Promise.resolve(1);
+        const alias = task;
+        task.then = function (callback) {
+            console.log('custom');
+            return Promise.resolve(callback(7));
+        };
+        alias.then(x => x + 1).then(value => console.log(value));
+        console.log(alias.then === task.then);
+        console.log(Object.getOwnPropertyNames(alias).join(','));
+    "#,
+    );
+}
+
+#[test]
+fn javascript_function_declaration_key() {
+    check_js(
+        r#"
+        function key(x) { return x; }
+        const dict = { 'function key(x) { return x; }': 9, other: 2 };
+        console.log(dict[key]);
+        key.toString = () => 'other';
+        console.log(dict[key]);
+    "#,
+    );
+}
+
+#[test]
+fn javascript_instance_assignment_expression() {
+    check_js(
+        r#"
+        const slot = Symbol('items');
+        class Bag {
+            constructor() {
+                const value = (this[slot] = { count: 2 });
+                console.log(value === this[slot]);
+            }
+        }
+        const bag = new Bag();
+        console.log(bag[slot].count);
+    "#,
+    );
+}
+
+#[test]
+fn javascript_error_extra_fields() {
+    check_js(
+        r#"
+        const err = new Error('bad');
+        err.status = err.statusCode = 400;
+        err.message += ' request';
+        console.log(err.message, err.status, err.statusCode);
+        console.log(Object.getOwnPropertyNames(err).join(','));
+    "#,
+    );
+}
+
+#[test]
+fn javascript_readable_queue_limits() {
+    check_js(
+        r#"
+        new ReadableStream({
+            start(controller) {
+                console.log(controller.desiredSize);
+                controller.enqueue(new Uint8Array([1, 2, 3]));
+                console.log(controller.desiredSize);
+            },
+            pull(controller) {
+                controller.enqueue(new Uint8Array([4]));
+                console.log(controller.desiredSize);
+                controller.close();
+            }
+        }, { highWaterMark: 2 });
+        new ReadableStream({
+            pull(controller) { console.log('unexpected'); controller.close(); }
+        }, { highWaterMark: 0 });
+    "#,
+    );
+}
+
+#[test]
+fn javascript_let_self_capture() {
+    check_js(
+        r#"
+        function save(callback) { return callback; }
+        function check(enabled) {
+            let callback = enabled && save(() => { callback = null; });
+            if (callback) callback();
+            console.log(callback);
+        }
+        check(true);
+        check(false);
+    "#,
+    );
+}
+
+#[test]
+fn javascript_mixed_string_and_array() {
+    check_js(
+        r#"
+        function processChunk(text, chunk) {
+            var result = text ? '' : [];
+            function append() {
+                if (text) result += chunk;
+                else result.push(chunk);
+            }
+            append();
+            console.log(result.length, text ? result + '!' : 'array');
+        }
+        processChunk(true, 'hello');
+        processChunk(false, 'hello');
+    "#,
+    );
+}
+
+#[test]
+fn javascript_hash_explicit_utf8() {
+    check_js(
+        r#"
+        const crypto = require('crypto');
+        console.log(crypto.createHash('sha1').update('maçã', 'utf8').digest('base64'));
+    "#,
+    );
+}
+
+#[test]
+fn javascript_url_optional_base() {
+    check_js(
+        r#"
+        function resolve(path, useBase) {
+            return new URL(path, useBase ? 'https://example.org/x/' : undefined).href;
+        }
+        console.log(resolve('https://example.org/a', false), resolve('../b', true));
+        console.log(new URL('https://example.org', undefined).pathname);
+    "#,
+    );
+}
+
+#[test]
+fn javascript_process_custom_event() {
+    check_js(
+        r#"
+        function count(obj) { return obj.listenerCount('sample'); }
+        process.once('sample', value => console.log(value));
+        console.log(count(process), process.emit('sample', 7));
+        console.log(process.listenerCount('sample'), process.emit('sample', 8));
+        process.stdout.write('Olá\n', 'utf-8');
+    "#,
+    );
+}
+
+#[test]
+fn javascript_optional_number_add() {
+    check_js(
+        r#"
+        function total(items) {
+            var sum = 0;
+            for (let i = 0; i < items.length; i++) sum += items[i] + 2;
+            return sum;
+        }
+        console.log(total([1, 2, 3]));
+    "#,
+    );
 }
 
 #[test]

@@ -823,6 +823,31 @@ impl Lowerer<'_> {
         Some(ty)
     }
 
+    // An inferred primitive ABI from one call site must not erase an
+    // implementation branch that handles an array, including a user-defined
+    // predicate. Check the symbol and its flow type, not the predicate name.
+    pub(super) fn parameter_has_array_view(&mut self, parameter: Node) -> bool {
+        let symbol = self.parameter_symbol(parameter);
+        if symbol == 0 { return false; }
+        fn visit(lowerer: &mut Lowerer<'_>, node: Node, symbol: u32) -> bool {
+            if node.is_nil() { return false; }
+            if node.kind() == SyntaxKind::PropertyAccessExpression {
+                let receiver = receivers::reference_node(node.expression());
+                if receiver.kind() == SyntaxKind::Identifier && lowerer.symbol(receiver) == symbol {
+                    let ty = lowerer.checker.get_type_at_location(receiver);
+                    if lowerer.checker.is_array_type(ty) { return true; }
+                }
+            }
+            let mut found = false;
+            node.for_each_child(&mut |child| {
+                found = visit(lowerer, child, symbol);
+                found
+            });
+            found
+        }
+        visit(self, parameter.parent().body(), symbol)
+    }
+
     /// Follow parameter-to-parameter forwarding until reaching represented
     /// call arguments. A cycle is harmless when another edge anchors it to a
     /// concrete type; an erased non-parameter edge remains ambiguous.
@@ -2549,6 +2574,13 @@ impl Lowerer<'_> {
                 // relying only on that contextual checker type.
                 return true;
             }
+        }
+        if is_javascript(node)
+            && matches!(node.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression)
+            && self.process_member(node.expression(), "env")
+        {
+            // Environment reads are optional even with a JSDoc string result.
+            return true;
         }
         if self.planned_field_read(node) {
             return true;

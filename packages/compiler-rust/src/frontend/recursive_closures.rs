@@ -316,6 +316,17 @@ impl Lowerer<'_> {
                 for earlier in &statements[..index] {
                     self.delayed_mentions(*earlier, symbol, false, &mut captured, &mut eager);
                 }
+                // A callback in a let initializer can write the binding later.
+                // Create its lexical cell before lowering the initializer.
+                if !captured && !eager
+                    && list.flags().intersects(NodeFlags::LET)
+                    && parameter_abi::is_javascript(declaration)
+                    && !declaration.initializer().is_nil()
+                {
+                    self.delayed_mentions(
+                        declaration.initializer(), symbol, false, &mut captured, &mut eager,
+                    );
+                }
                 let forward_reference = captured;
                 if !captured && !eager {
                     captured = statements.iter().any(|function| {
@@ -370,7 +381,10 @@ impl Lowerer<'_> {
                 self.locals.push(local.clone());
                 self.bindings.insert(symbol, local.clone());
                 self.recursive_functions.insert(symbol, ty);
-                let init = if declaration.initializer().is_nil() {
+                let init = if declaration.initializer().is_nil()
+                    || (list.flags().intersects(NodeFlags::LET)
+                        && parameter_abi::is_javascript(declaration))
+                {
                     Expr::LibCall {
                         r#fn: "lexical.empty".into(),
                         args: vec![],
@@ -575,9 +589,17 @@ impl Lowerer<'_> {
                 self.locals.push(local.clone());
                 self.bindings.insert(symbol, local.clone());
                 self.recursive_functions.insert(symbol, ty);
-                body.push(Stmt::VarDecl {
-                    local_id: local.id,
-                    init: self.coerce(
+                let init = if list.flags().intersects(NodeFlags::LET)
+                    && parameter_abi::is_javascript(declaration)
+                {
+                    Expr::LibCall {
+                        r#fn: "lexical.empty".into(),
+                        args: vec![],
+                        r#type: Type::Dyn,
+                        loc: self.loc(declaration),
+                    }
+                } else {
+                    self.coerce(
                         Expr::UnitLit {
                             unit: "undefined",
                             r#type: Type::Undefined,
@@ -585,7 +607,11 @@ impl Lowerer<'_> {
                         },
                         Type::Dyn,
                         declaration,
-                    )?,
+                    )?
+                };
+                body.push(Stmt::VarDecl {
+                    local_id: local.id,
+                    init,
                     loc: self.loc(declaration),
                 });
             }
@@ -671,6 +697,19 @@ impl Lowerer<'_> {
         } else {
             let value = self.expected_expression(declaration.initializer(), ty)?;
             self.coerce(value, Type::Dyn, declaration.initializer())?
+        };
+        let value = if flags.intersects(NodeFlags::LET)
+            && parameter_abi::is_javascript(declaration)
+            && !declaration.initializer().is_nil()
+        {
+            Expr::LibCall {
+                r#fn: "lexical.initialize".into(),
+                args: vec![value],
+                r#type: Type::Dyn,
+                loc: self.loc(declaration),
+            }
+        } else {
+            value
         };
         if flags.intersects(NodeFlags::CONST)
             && let Some(binding) = self.bindings.get_mut(&symbol)

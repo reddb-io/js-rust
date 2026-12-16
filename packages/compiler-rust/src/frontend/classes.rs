@@ -1077,6 +1077,9 @@ impl Lowerer<'_> {
     /// separate `CConstructor` interface whose own symbol is not the class
     /// identity, while constructing it still returns the exact `C` instance.
     fn effectful_heritage_class(&mut self, node: Node) -> Option<usize> {
+        if let Some(index) = self.native_stream_heritage(node) {
+            return Some(index);
+        }
         let ty = self.checker.get_type_at_location(node);
         let signatures = self
             .checker

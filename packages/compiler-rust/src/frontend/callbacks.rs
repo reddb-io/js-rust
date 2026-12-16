@@ -1451,6 +1451,20 @@ impl Lowerer<'_> {
                 rest,
             };
         }
+        // A contextual function view (e.g. an object literal property)
+        // must not narrow the JS implementation back to its JSDoc string.
+        if parameter_abi::is_javascript(node)
+            && let Type::Func { params, rest: false, .. } = &mut ty
+        {
+            for (param, slot) in receivers::parameters(node).iter().zip(params) {
+                if *slot == Type::String && param.name().kind() == SyntaxKind::Identifier {
+                    let symbol = self.parameter_symbol(*param);
+                    if symbol != 0 && self.parameter_calls_regex_method(node.body(), symbol) {
+                        *slot = Type::Dyn;
+                    }
+                }
+            }
+        }
         let Type::Func {
             params: types,
             ret,
@@ -2491,7 +2505,7 @@ impl Lowerer<'_> {
                 && others_not_callable
                 && !checker_any
             {
-                // The checker's callable narrowing (a `typeof … === "function"`
+                // The checker's callable narrowing (a `typeof Ã¢â‚¬Â¦ === "function"`
                 // guard) selects the only function arm; the other arms are
                 // plain data that can never satisfy that guard.
                 callee = Expr::UnionNarrow {
@@ -2625,7 +2639,14 @@ impl Lowerer<'_> {
         }
         let needs_missing_arguments = params.iter().skip(source_arguments.len())
             .any(|ty| *ty != Type::Dyn && self.undefined_tag(ty).is_none());
-        if !rest && (source_arguments.len() > params.len() || needs_missing_arguments)
+        // An erased JS callable can carry a different argument contract
+        // from its JSDoc projection. A RegExp literal cannot occupy a
+        // projected string slot, so pass it to the original function.
+        let conflicting_argument = source_arguments.iter().zip(&params).any(|(arg, param)| {
+            *param == Type::String
+                && receivers::reference_node(*arg).kind() == SyntaxKind::RegularExpressionLiteral
+        });
+        if !rest && (source_arguments.len() > params.len() || needs_missing_arguments || conflicting_argument)
             && parameter_abi::is_javascript(node)
         {
             // A fixed view from JSDoc can also require a parameter that the
@@ -2635,7 +2656,11 @@ impl Lowerer<'_> {
             // `arguments` object even when the projected view is fixed
             // (`holder.count(1)` over `function count() { return
             // arguments.length }`). Call the function object with every value.
-            let result_type = (*ret).clone();
+            let result_type = if conflicting_argument && matches!(&*ret, Type::Array { .. }) {
+                Type::Array { elem: Box::new(Type::Dyn) }
+            } else {
+                (*ret).clone()
+            };
             let callee = self.coerce(callee, Type::Dyn, node.expression())?;
             let mut stmts = Vec::new();
             let callee = self.update_temp(callee, &mut stmts, node.expression());

@@ -67,6 +67,7 @@ fn native_value_is_stream(_: &NativeValue) -> bool { false }\nfn native_value_st
         // A program without class layouts cannot contain a native WeakMap instance.
         output.push_str("fn native_weak_map_owner(_: &NativeValue) -> Option<()> { None }\nfn native_weak_map_invoke(_: &NativeValue, _: &str, _: &[NativeValue]) -> Option<NativeValue> { None }\n");
         output.push_str("fn native_emitter_method(_: &NativeValue, _: &str) -> bool { false }\nfn native_emitter_invoke(_: &NativeValue, _: &str, _: &[NativeValue]) -> Option<NativeValue> { None }\nfn native_emitter_property(_: &NativeValue, _: &runtime::JsString) -> Option<NativeValue> { None }\nfn native_emitter_method_name(_: u8) -> &'static str { \"emit\" }\n");
+        output.push_str("fn native_instance_error_names(_: &NativeValue, _: &mut Vec<runtime::JsString>) {}\n");
         output.push_str("fn native_is_event_emitter_prototype_value(_: &runtime::Gc<NativeRecordData>) -> bool { false }\n");
         return;
     }
@@ -265,6 +266,7 @@ fn native_class_has_method(class: NativeClass, name: &str) -> bool { let mut cur
         output.push_str("},\n");
     }
     output.push_str("} } }\n");
+    output.push_str("fn native_instance_error_names(value: &NativeValue, keys: &mut Vec<runtime::JsString>) { if let NativeValue::Instance(object) = value && let Some(has_message) = object.with(|obj| obj.error.as_ref().map(|error| !matches!(error.message, NativeValue::Undefined))) { keys.retain(|k| k != \"stack\" && k != \"message\"); keys.insert(0, runtime::string(\"stack\")); if has_message { keys.insert(1, runtime::string(\"message\")); } } }\n");
     output.push_str("fn native_instance_own_keys(object: &runtime::Gc<NativeInstance>) -> Vec<runtime::JsString> { object.with(|object| { let mut keys: Vec<runtime::JsString> = object.error.as_ref().map(|error| error.own.iter().map(|(key, _)| key.clone()).collect()).unwrap_or_default(); for key in &object.own_keys { if !keys.contains(key) { keys.push(key.clone()); } } keys }) }\n");
     output.push_str("fn error_string(object: runtime::Gc<NativeInstance>) -> runtime::JsString { match object.with(|object| object.kind) {\n");
     for (index, class) in module.classes.iter().enumerate() {

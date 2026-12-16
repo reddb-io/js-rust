@@ -31,6 +31,10 @@ impl runtime::NativeDeleteValue for NativeValue {
         );
     }
     out.push_str(r#"
+            Self::Promise(promise) => {
+                runtime::promise_own_delete(promise, &native_promise_data_key(key));
+                D::Deleted
+            }
             Self::Object(object) | Self::Record(_, object) => {
                 if !native_getter_delete(self, key) { return D::NonConfigurable("\x23<Object>"); }
                 object.with_mut(|data| data.entries.retain(|(name, _)| name != key));

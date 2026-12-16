@@ -9,19 +9,37 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let symbol = self.symbol(callee);
-        if self.standard_name(symbol, &["ReadableStream"]).is_none() {
+        if self.standard_name(symbol, &["ReadableStream"]).is_none()
+            && !(parameter_abi::is_javascript(node) && self.ambient_reference(symbol))
+        {
             return Ok(None);
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
-        if arguments.len() > 1
-            || arguments
-                .iter()
-                .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
+        if arguments.len() > 2
+            || arguments.iter().any(|argument| argument.kind() == SyntaxKind::SpreadElement)
         {
-            return Err(self.refuse(
-                node,
-                "ReadableStream currently supports one start-only underlying source",
-            ));
+            return Err(self.refuse(node, "ReadableStream needs a source and optional strategy"));
+        }
+        let mut limit = None;
+        if let Some(strategy) = arguments.get(1) {
+            // A direct count strategy has no getter or custom size algorithm.
+            // Leave computed strategies and byte-length queues unsupported.
+            let valid_source = arguments[0].kind() == SyntaxKind::ObjectLiteralExpression;
+            if valid_source && strategy.kind() == SyntaxKind::ObjectLiteralExpression {
+                let properties = strategy.properties().into_iter().collect::<Vec<_>>();
+                if let [property] = properties.as_slice()
+                    && property.kind() == SyntaxKind::PropertyAssignment
+                    && property.name().kind() == SyntaxKind::Identifier
+                    && property.name().text() == "highWaterMark"
+                    && property.initializer().kind() == SyntaxKind::NumericLiteral
+                    && property.initializer().text().parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0)
+                {
+                    limit = Some(property.initializer());
+                }
+            }
+            if limit.is_none() {
+                return Err(self.refuse(*strategy, "ReadableStream strategy requires a literal nonnegative highWaterMark"));
+            }
         }
         if let Some(source) = arguments.first()
             && source.kind() == SyntaxKind::ObjectLiteralExpression
@@ -31,6 +49,9 @@ impl Lowerer<'_> {
                     && property.name().kind() == SyntaxKind::Identifier
                     && property.name().text() == "type"
                 {
+                    if limit.is_some() {
+                        return Err(self.refuse(property, "byte stream strategies require byte-length accounting"));
+                    }
                     let value = primitives::primitive_source(property.initializer());
                     if value.kind() != SyntaxKind::StringLiteral || value.text() != "bytes" {
                         return Err(self.refuse(
@@ -86,9 +107,13 @@ impl Lowerer<'_> {
                 node,
             )?
         };
+        let mut args = vec![source];
+        if let Some(limit) = limit {
+            args.push(self.expected_expression(limit, Type::F64)?);
+        }
         Ok(Some(Expr::LibCall {
             r#fn: "web.readableStreamNew".into(),
-            args: vec![source],
+            args,
             r#type: Type::Dyn,
             loc: self.loc(node),
         }))

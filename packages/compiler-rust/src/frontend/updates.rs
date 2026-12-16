@@ -566,6 +566,10 @@ impl Lowerer<'_> {
                 && !self.enum_shape(shape_id)
                 && !self.callables.contains_key(&shape_id));
         if object.ty() == Type::Dyn
+            || (parameter_abi::is_javascript(node)
+                && (matches!(object.ty(), Type::Caught | Type::Union { .. })
+                    || matches!(object.ty(), Type::Object { class_name }
+                        if ir::builtin_error_class(&class_name))))
             || ordinary_record_view
             || (operand.kind() == SyntaxKind::ElementAccessExpression
                 && matches!(object.ty(), Type::Record { .. } | Type::Object { .. }))
@@ -805,6 +809,11 @@ impl Lowerer<'_> {
                 // object; subsequent typed reads validate the live slot.
                 self.coerce(receiver, Type::Dyn, member.expression())?
             }
+            // Class instances keep their identity and symbol store when
+            // erased. Computed writes use the ordinary dynamic setter.
+            Type::Object { .. } | Type::Classval { .. } if parameter_abi::is_javascript(node) => {
+                self.coerce(receiver, Type::Dyn, member.expression())?
+            }
             // The erased handle shares storage with an array or an ordinary
             // record. Preserve the same exclusions as for a direct record.
             Type::Union { union_id }
@@ -983,7 +992,11 @@ impl Lowerer<'_> {
         // `__extends`: a JavaScript function object's own property store,
         // `prototype` included, is written through the function value.
         let receiver =
-            if matches!(receiver.ty(), Type::Func { .. }) && parameter_abi::is_javascript(node) {
+            if parameter_abi::is_javascript(node)
+                && (matches!(receiver.ty(), Type::Func { .. })
+                    || matches!(receiver.ty(), Type::Object { class_name }
+                        if ir::builtin_error_class(&class_name)))
+            {
                 self.coerce(receiver, Type::Dyn, member.expression())?
             } else {
                 receiver
@@ -1163,8 +1176,13 @@ impl Lowerer<'_> {
         };
         let string = storage == Type::String
             || matches!(storage, Type::Union { union_id } if self.unions[union_id].arms.contains(&Type::String) && self.unions[union_id].arms.iter().all(|arm| matches!(arm, Type::String | Type::Undefined)));
-        if !local.mutable || !(numeric(&storage) || op == "+" && string) {
-            return Err(self.refuse(node, "compound assignment requires mutable numeric, erased primitive, or string += storage"));
+        // A JS binding can hold both text and a buffer array. Keep the old
+        // tag for addition and validate the result against its owning union.
+        let mixed_add = op == "+" && !string && parameter_abi::is_javascript(node)
+            && matches!(storage, Type::Union { union_id }
+                if self.unions[union_id].arms.contains(&Type::String));
+        if !local.mutable || !(numeric(&storage) || op == "+" && string || mixed_add) {
+            return Err(self.refuse(node, &format!("compound assignment requires mutable numeric, erased primitive, or string += storage: {storage:?}, mutable={}", local.mutable)));
         }
         let loc = self.loc(node);
         let mut stmts = Vec::new();
@@ -1179,6 +1197,7 @@ impl Lowerer<'_> {
             &mut stmts,
             node,
         );
+        let old = if mixed_add { self.coerce(old, Type::Dyn, operand)? } else { old };
         let right = self.primitive_operand(node.right())?;
         let right = self.compound_numeric_operand(right, node.right())?;
         let right = if !string
@@ -1227,13 +1246,18 @@ impl Lowerer<'_> {
         // an erased right operand adds dynamically and the result is
         // narrowed back into the numeric slot with a checked conversion, so
         // a string result fails loudly instead of being stored as a number.
+        let number_slot = storage == Type::F64
+            || matches!(storage, Type::Union { union_id }
+                if self.unions[union_id].arms.contains(&Type::F64)
+                    && self.unions[union_id].arms.iter().all(|t| matches!(t, Type::F64 | Type::Undefined)));
         let checked_dynamic_add = op == "+"
-            && storage == Type::F64
+            && number_slot
             && right.ty() == Type::Dyn
             && parameter_abi::is_javascript(node);
         if op == "+"
             && storage != Type::Dyn
             && !string
+            && !mixed_add
             && !checked_dynamic_add
             && self.numeric_domain(&right.ty(), true) & 4 != 0
         {

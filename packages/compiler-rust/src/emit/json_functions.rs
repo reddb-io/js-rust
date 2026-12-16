@@ -50,7 +50,7 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
             .unwrap();
         }
     }
-    out.push_str("NativeValue::Promise(promise) => runtime::promise_own_keys(promise).into_iter().map(runtime::JsString::from).collect(), _ => Vec::new() } }\n");
+    out.push_str("NativeValue::Promise(promise) => native_promise_keys(promise), _ => Vec::new() } }\n");
 }
 pub(super) fn expression(
     value: &Expr,

@@ -877,6 +877,9 @@ impl Lowerer<'_> {
         // symbol on an `any` receiver. The runtime Array check below is then
         // the native contract; a resolved custom member is never reclassified.
         let dynamic_array_sequence = array_sequence_name
+            // String and Array share slice. A dynamic JS receiver must
+            // select the method and its result representation at runtime.
+            && !(method == "slice" && parameter_abi::is_javascript(node))
             && present.ty() == Type::Dyn
             && method_symbol == 0
             && matches!(checked_receiver.as_ref(), None | Some(Type::Dyn));

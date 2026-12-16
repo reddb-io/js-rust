@@ -219,6 +219,35 @@ const NATIVE_EMITTER_UNPORTED: [&str; 6] = [
     "rawListeners",
     "eventNames",
 ];
+// The cached stream namespace owns a distinct prototype. Its parent
+// supplies the existing EventEmitter surface to util.inherits subclasses.
+fn native_legacy_stream_prototype() -> NativeValue {
+    let value = native_ordinary_object_construct(Vec::new());
+    let NativeValue::Object(object) = &value else { unreachable!() };
+    native_set_instance_prototype(object, NativeValue::Object(native_event_emitter_prototype_store()));
+    value
+}
+
+fn native_legacy_stream_init(receiver: NativeValue) -> NativeValue {
+    let (NativeValue::Object(object) | NativeValue::Record(_, object)) = &receiver else {
+        runtime::throw_type_error("Stream.call requires an ordinary receiver".into())
+    };
+    let id = runtime::WeakKey::new(object);
+    if runtime::weak_map_get::<NativeObjectEmitter>(&id, &id).is_none() {
+        let events = NativeValue::Object(runtime::Gc::new(NativeMap {
+            null_prototype: true,
+            symbol_properties: None,
+            entries: Vec::new(),
+            hash_index: NativeHashIndex::default(),
+        }));
+        native_value_set(receiver.clone(), runtime::string("_events"), events);
+        native_value_set(receiver.clone(), runtime::string("_eventsCount"), NativeValue::Number(0.0));
+        native_value_set(receiver.clone(), runtime::string("_maxListeners"), NativeValue::Undefined);
+        runtime::weak_map_set(&id, &id, NativeObjectEmitter(runtime::emitter_new::<NativeValue>()));
+    }
+    NativeValue::Undefined
+}
+
 fn native_event_emitter_prototype_store() -> runtime::Gc<NativeRecordData> {
     NATIVE_EVENT_EMITTER_PROTOTYPE.with(|slot| {
         slot.borrow_mut()
@@ -233,6 +262,12 @@ fn native_event_emitter_prototype_store() -> runtime::Gc<NativeRecordData> {
             .clone()
     })
 }
+fn native_has_emitter_methods(object: &runtime::Gc<NativeRecordData>) -> bool {
+    if NATIVE_PROCESS.with(|slot| slot.borrow().as_ref().is_some_and(|p| p.ptr_eq(object))) {
+        return true;
+    }
+    native_is_event_emitter_prototype(object)
+}
 fn native_is_event_emitter_prototype(object: &runtime::Gc<NativeRecordData>) -> bool {
     NATIVE_EVENT_EMITTER_PROTOTYPE.with(|slot| {
         slot.borrow()
@@ -240,15 +275,14 @@ fn native_is_event_emitter_prototype(object: &runtime::Gc<NativeRecordData>) -> 
             .is_some_and(|prototype| prototype.ptr_eq(object))
     })
 }
-/// The ordinary object behind `value` when its prototype chain reaches
-/// `EventEmitter.prototype`.
+/// The process singleton and objects inheriting from EventEmitter.prototype.
 fn native_ordinary_emitter_object(value: &NativeValue) -> Option<runtime::Gc<NativeRecordData>> {
     let (NativeValue::Object(object) | NativeValue::Record(_, object)) = value else {
         return None;
     };
     let mut current = object.clone();
     loop {
-        if native_is_event_emitter_prototype(&current) {
+        if native_has_emitter_methods(&current) {
             return Some(object.clone());
         }
         match native_instance_prototype(&current) {
@@ -266,7 +300,7 @@ fn native_ordinary_emitter_property(value: &NativeValue, name: &str) -> Option<N
     let key = runtime::string(name);
     let mut current = object.clone();
     loop {
-        if native_is_event_emitter_prototype(&current) {
+        if native_has_emitter_methods(&current) {
             let index = NATIVE_EMITTER_METHODS
                 .iter()
                 .chain(NATIVE_EMITTER_UNPORTED.iter())

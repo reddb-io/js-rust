@@ -761,7 +761,7 @@ fn native_util_inspect_options(value: NativeValue, options: NativeValue) -> Stri
     map_subclass_storage(module, out);
     out.push_str(NATIVE_OBJECT_HAS_OWN_PROPERTY);
     out.push_str(NATIVE_TYPED_ARRAY_PROTOTYPES);
-    out.push_str("thread_local! { static NATIVE_MODULE_NAMESPACES: std::cell::RefCell<Vec<(runtime::JsString, NativeValue)>> = const { std::cell::RefCell::new(Vec::new()) }; }\n#[allow(dead_code)] fn native_cached_namespace(name: runtime::JsString, build: impl FnOnce() -> NativeValue) -> NativeValue { if let Some(value) = NATIVE_MODULE_NAMESPACES.with(|cache| cache.borrow().iter().find(|(key, _)| *key == name).map(|(_, value)| value.clone())) { return value; } let value = build(); NATIVE_MODULE_NAMESPACES.with(|cache| cache.borrow_mut().push((name, value.clone()))); value }\n");
+    out.push_str("thread_local! { static NATIVE_MODULE_NAMESPACES: std::cell::RefCell<Vec<(runtime::JsString, NativeValue)>> = const { std::cell::RefCell::new(Vec::new()) }; }\n#[allow(dead_code)] fn native_cached_namespace(name: runtime::JsString, build: impl FnOnce() -> NativeValue) -> NativeValue { if let Some(value) = NATIVE_MODULE_NAMESPACES.with(|cache| cache.borrow().iter().find(|(key, _)| *key == name).map(|(_, value)| value.clone())) { return value; } let value = build(); if name == \"stream\" { native_value_set(value.clone(), runtime::string(\"Stream\"), value.clone()); } NATIVE_MODULE_NAMESPACES.with(|cache| cache.borrow_mut().push((name, value.clone()))); value }\n");
     out.push_str(include_str!("../map_values_support.rs"));
     out.push_str(include_str!("../erased_array_methods_support.rs"));
     out.push_str(include_str!("../async_bypass_support.rs"));
@@ -2374,6 +2374,7 @@ fn native_reflect_set(
     out.push_str("fn native_try_shared_record(value: &NativeValue, tag: usize) -> Option<runtime::Gc<NativeRecordData>> { if let NativeValue::Record(_, value) = value { Some(value.clone()) } else { native_callable_cast(value, tag) } }\n");
     out.push_str("#[track_caller] fn native_check_shared_record(value: &NativeValue, tag: usize) -> runtime::Gc<NativeRecordData> { if let NativeValue::NullConstructor(object) = value { return native_callable_attach(object.clone(), value.clone(), tag); } if let NativeValue::Object(object) = value { return object.clone(); } let location = std::panic::Location::caller(); native_try_shared_record(value, tag).unwrap_or_else(|| native_check_failed(value, tag, \"shared record\", location)) }\n");
     out.push_str("fn native_promise_property(promise: &runtime::JsPromise<NativeValue>, key: &runtime::JsString) -> NativeValue {\n");
+    out.push_str("if let Some(value) = native_promise_own(promise, key) { return value; }\n");
     if types.contains(&Type::Child) {
         writeln!(out, "if key == \"child\" {{ return runtime::promise_own_get::<_, runtime::JsChild>(promise, \"child\").map(|value| {}).unwrap_or(NativeValue::Undefined); }}", boxed(&Type::Child, "value", module)).unwrap();
     }
@@ -3782,6 +3783,7 @@ fn native_reflect_value() -> NativeValue {
         if let Some(value) = slot.borrow().as_ref(){return value.clone();}
         let value=native_ordinary_object_construct(vec![]);
         native_value_set(value.clone(), "getPrototypeOf".into(), NativeValue::WebConstructor(15));
+        native_value_set(value.clone(), "apply".into(), NativeValue::WebConstructor(57));
         *slot.borrow_mut()=Some(value.clone());
         value
     })
@@ -4111,6 +4113,48 @@ NativeValue::WebConstructor(32) => runtime::native_json_stringify(args),
 NativeValue::WebConstructor(33) => runtime::native_json_raw_json(args),
 NativeValue::WebConstructor(34) => runtime::native_json_is_raw_json(args),
 NativeValue::WebConstructor(35) => native_regex_exec_call(receiver, args),
+NativeValue::WebConstructor(57) => {
+    let target = args.first().cloned().unwrap_or(NativeValue::Undefined);
+    if !native_value_is_function(&target) {
+        runtime::throw_type_error("Reflect.apply requires a callable target".into());
+    }
+    let this = args.get(1).cloned().unwrap_or(NativeValue::Undefined);
+    let argv = args.get(2).unwrap_or(&NativeValue::Undefined);
+    if matches!(argv, NativeValue::Null | NativeValue::Undefined) {
+        runtime::throw_type_error("CreateListFromArrayLike called on non-object".into());
+    }
+    native_value_call_with_this(target, this, native_value_apply_arguments(argv), "apply")
+}
+NativeValue::WebConstructor(38) => native_bind(receiver, args),
+NativeValue::WebConstructor(39) => {
+    if !native_value_is_function(&receiver) {
+        runtime::throw_type_error("Function.prototype.apply requires a function".into());
+    }
+    let this = args.first().cloned().unwrap_or(NativeValue::Undefined);
+    let argv = match args.get(1) {
+        None | Some(NativeValue::Undefined | NativeValue::Null) => Vec::new(),
+        Some(value) => native_value_apply_arguments(value),
+    };
+    native_value_call_with_this(receiver, this, argv, "apply")
+}
+NativeValue::WebConstructor(37) => {
+    if !native_value_is_function(&receiver) {
+        runtime::throw_type_error("Function.prototype.toString requires that 'this' be a Function".into());
+    }
+    if let NativeValue::WebConstructor(kind) = receiver {
+        let name = match kind {
+            10 => "Array",
+            12 => "Symbol",
+            28 => "BigInt",
+            37 => "toString",
+            40..=56 => NATIVE_CTOR_NAMES[(kind - 40) as usize],
+            _ => runtime::throw_type_error("Source for this native function is unavailable".into()),
+        };
+        NativeValue::String(format!("function {name}() {{ [native code] }}").into())
+    } else {
+        runtime::throw_type_error("Source for this callable is unavailable".into())
+    }
+}
 NativeValue::WebConstructor(36) => {
     let join = native_value_get(receiver.clone(), runtime::string("join"));
     if native_value_is_function(&join) {
@@ -4533,7 +4577,7 @@ fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) 
         }
     }
     out.push_str("_ => None, } }\n");
-    out.push_str("fn native_value_own_keys(value: &NativeValue) -> Vec<runtime::JsString> { let mut keys = match value { NativeValue::Zlib(zlib) => native_zlib_own_keys(zlib), NativeValue::Bound(bound) => native_bound_properties(bound).with(|data| data.entries.iter().map(|(key,_)| key.clone()).collect()), NativeValue::Callable(function) => function.with(|function| function.properties.as_ref().expect(\"js-rust: cleared callable properties\").with(|data| data.entries.iter().map(|(key,_)| key.clone()).filter(|key| *key != \"prototype\").collect())), NativeValue::RawJson(_) => vec![runtime::string(\"rawJSON\")], NativeValue::Promise(promise) => runtime::promise_own_keys(promise).into_iter().map(runtime::JsString::from).collect(), NativeValue::Record(_,object) => object.with(|o| o.entries.iter().map(|(k,_)| k.clone()).collect()), NativeValue::Object(object) => object.with(|o| o.entries.iter().map(|(k,_)| k.clone()).collect()), NativeValue::BufferConstructor(store) => return native_value_own_keys(&NativeValue::Object(store.clone())), NativeValue::Array(array) => native_array_index_keys(array), NativeValue::ArrayBuffer(_) | NativeValue::Date(_) | NativeValue::Url(_) | NativeValue::HttpResponse(_) | NativeValue::FetchRequest(_) | NativeValue::Headers(_) => Vec::new(),\n");
+    out.push_str("fn native_value_own_keys(value: &NativeValue) -> Vec<runtime::JsString> { let mut keys = match value { NativeValue::Zlib(zlib) => native_zlib_own_keys(zlib), NativeValue::Bound(bound) => native_bound_properties(bound).with(|data| data.entries.iter().map(|(key,_)| key.clone()).collect()), NativeValue::Callable(function) => function.with(|function| function.properties.as_ref().expect(\"js-rust: cleared callable properties\").with(|data| data.entries.iter().map(|(key,_)| key.clone()).filter(|key| *key != \"prototype\").collect())), NativeValue::RawJson(_) => vec![runtime::string(\"rawJSON\")], NativeValue::Promise(promise) => native_promise_keys(promise), NativeValue::Record(_,object) => object.with(|o| o.entries.iter().map(|(k,_)| k.clone()).collect()), NativeValue::Object(object) => object.with(|o| o.entries.iter().map(|(k,_)| k.clone()).collect()), NativeValue::BufferConstructor(store) => return native_value_own_keys(&NativeValue::Object(store.clone())), NativeValue::Array(array) => native_array_index_keys(array), NativeValue::ArrayBuffer(_) | NativeValue::Date(_) | NativeValue::Url(_) | NativeValue::HttpResponse(_) | NativeValue::FetchRequest(_) | NativeValue::Headers(_) => Vec::new(),\n");
     if !module.classes.is_empty() {
         out.push_str("NativeValue::Instance(object) => native_instance_own_keys(object),\n");
     }
@@ -4801,8 +4845,9 @@ pub(super) fn expression(
         }
         Expr::LibCall { r#fn, args, .. } if r#fn == "web.readableStreamNew" => {
             format!(
-                "native_readable_stream_new({})",
-                expr(&args[0], function, module)
+                "native_readable_stream_new({}, {})",
+                expr(&args[0], function, module),
+                args.get(1).map(|limit| expr(limit, function, module)).unwrap_or_else(|| "1.0".into())
             )
         }
         Expr::LibCall { r#fn, args, .. } if r#fn == "util.isDeepStrictEqual" => format!(
@@ -4868,6 +4913,13 @@ pub(super) fn expression(
         ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "dyn.arrayFrom" => format!(
             "native_array_from_dynamic({})",
+            expr(&args[0], function, module)
+        ),
+        Expr::LibCall { r#fn, .. } if r#fn == "stream.legacyPrototype" => {
+            "native_legacy_stream_prototype()".into()
+        }
+        Expr::LibCall { r#fn, args, .. } if r#fn == "stream.legacyInit" => format!(
+            "native_legacy_stream_init({})",
             expr(&args[0], function, module)
         ),
         // The namespace object is built once per module, on first use.
@@ -5022,7 +5074,7 @@ pub(super) fn expression(
             expr(&args[0], function, module)
         ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "dyn.objectOwnNames" => format!(
-            "{{ let value = {}; let mut keys = native_value_own_keys(&value); if native_value_is_array(&value) && !keys.iter().any(|key| key == \"length\") {{ keys.push(runtime::string(\"length\")); }} keys.sort_by_key(|key| key.parse::<u32>().ok().filter(|index| *index != u32::MAX && *key == index.to_string()).map(|index| (0, index)).unwrap_or((1, 0))); runtime::array_new(keys) }}",
+            "{{ let value = {}; let mut keys = native_value_own_keys(&value); native_instance_error_names(&value, &mut keys); if native_value_is_array(&value) && !keys.iter().any(|key| key == \"length\") {{ keys.push(runtime::string(\"length\")); }} keys.sort_by_key(|key| key.parse::<u32>().ok().filter(|index| *index != u32::MAX && *key == index.to_string()).map(|index| (0, index)).unwrap_or((1, 0))); runtime::array_new(keys) }}",
             expr(&args[0], function, module)
         ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "promise.construct" => {
@@ -5199,6 +5251,11 @@ pub(super) fn expression(
         ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "dyn.compare" => format!(
             "{{ let left = {}; let right = {}; native_value_compare(left, right) }}",
+            expr(&args[0], function, module),
+            expr(&args[1], function, module)
+        ),
+        Expr::LibCall { r#fn, args, .. } if r#fn == "dyn.declaredFunctionKey" => format!(
+            "{{ let value = {}; native_value_own_to_string(&value).unwrap_or_else(|| {}) }}",
             expr(&args[0], function, module),
             expr(&args[1], function, module)
         ),
@@ -5430,6 +5487,11 @@ pub(super) fn expression(
         Expr::LibCall { r#fn, args, .. } if r#fn == "searchParams.entriesArray" => format!(
             "{{ let NativeValue::SearchParams(params) = {} else {{ runtime::throw_type_error(\"Value of this must be of type URLSearchParams\".into()) }}; runtime::array_new((0..runtime::search_params_size(&params) as usize).map(|index| runtime::array_new(vec![runtime::search_params_key_at(&params, index as f64), runtime::search_params_value_at(&params, index as f64)])).collect()) }}",
             expr(&args[0], function, module)
+        ),
+        Expr::LibCall { r#fn, args, .. } if r#fn == "url.newValueOptionalBase" => format!(
+            "{{ let input = {}; let base = {}; let text = native_value_string(input); NativeValue::Url(if matches!(&base, NativeValue::Undefined) {{ runtime::url_new(&text) }} else {{ runtime::url_new_base(&text, &native_value_string(base)) }}) }}",
+            expr(&args[0], function, module),
+            expr(&args[1], function, module)
         ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "url.newValueBase" => format!(
             "NativeValue::Url(runtime::url_new_base(&({}), &({})))",
@@ -5755,6 +5817,9 @@ pub(super) fn promise_expression(
         "global.uint8ArrayConstructor" => Some(9),
         "global.arrayConstructor" => Some(10),
         "global.symbolConstructor" => Some(12),
+        "function.toString.value" => Some(37),
+        "function.bind.value" => Some(38),
+        "function.apply.value" => Some(39),
         "global.eval" => Some(30),
         "global.bigintConstructor" => Some(28),
         "global.arrayBufferConstructor" => Some(40),

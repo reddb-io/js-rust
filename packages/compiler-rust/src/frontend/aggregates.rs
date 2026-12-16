@@ -6307,6 +6307,21 @@ impl Lowerer<'_> {
             self.expression(node.expression())?
         };
         let obj = self.live_member_receiver(node.expression(), obj);
+        // The declared ObjectConstructor interface is structural. An alias
+        // of the actual builtin is a constructor value with host properties.
+        if parameter_abi::is_javascript(node)
+            && node.name().text() == "getPrototypeOf"
+            && let Expr::DynCheck { value, r#type: Type::Record { .. }, .. } = &obj
+            && let symbol = self.symbol(node.name())
+            && self.primitive_symbol(symbol, "getPrototypeOf", Some("ObjectConstructor"))
+        {
+            let key = Expr::StrLit {
+                value: node.name().text().into(),
+                r#type: Type::String,
+                loc: self.loc(node.name()),
+            };
+            return Ok(self.dynamic_get(node, *value.clone(), key));
+        }
         // An `in` guard can refine unknown to Record<K, unknown>. It proves
         // membership, not the receiver's storage layout. An Error instance,
         // for example, still owns its properties on the original object.
@@ -6370,6 +6385,15 @@ impl Lowerer<'_> {
         } else {
             obj
         };
+        if parameter_abi::is_javascript(node) && matches!(obj.ty(), Type::Promise { .. }) {
+            let promise = self.coerce(obj, Type::Dyn, node.expression())?;
+            let key = Expr::StrLit {
+                value: node.name().text().into(),
+                r#type: Type::String,
+                loc: self.loc(node),
+            };
+            return Ok(self.dynamic_get(node, promise, key));
+        }
         if obj.ty() == Type::Dyn || matches!(obj.ty(), Type::Func { .. } | Type::Classval { .. }) {
             let parent = node.parent();
             if obj.ty() == Type::Dyn
@@ -6447,6 +6471,9 @@ impl Lowerer<'_> {
                 if !finite_constructors
                     && self.native_type_contains(&ty, |part| matches!(part, Type::Classval { .. }))
                 {
+                    if parameter_abi::is_javascript(node) && node.name().text() == "prototype" {
+                        return Ok(value);
+                    }
                     return Err(self.refuse(node, "mutable class constructor properties require dynamic construction identity"));
                 }
                 self.coerce(value, ty, node)
@@ -6877,7 +6904,9 @@ impl Lowerer<'_> {
             };
             return self.dynamic_property_set(node, obj, key);
         }
-        if obj.ty() == Type::Caught && parameter_abi::is_javascript(node) {
+        if matches!(obj.ty(), Type::Caught | Type::Promise { .. })
+            && parameter_abi::is_javascript(node)
+        {
             // `e.message = 'Unable to perform highlight. ' + e.message; throw
             // e` (cardinal): the caught error object, written in place.
             let obj = self.coerce(obj, Type::Dyn, member.expression())?;

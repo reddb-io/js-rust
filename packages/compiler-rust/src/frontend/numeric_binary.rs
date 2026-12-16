@@ -56,6 +56,21 @@ impl Lowerer<'_> {
         node: Node,
         operands: [Node; 2],
     ) -> Result<Expr, String> {
+        // A JS text accumulator can also hold an array in a separate
+        // control-flow branch. Keep the live tag across dynamic addition.
+        let operand = |value: Expr, site: Node| {
+            if op == "+" && parameter_abi::is_javascript(node)
+                && matches!(value.ty(), Type::Union { union_id }
+                    if self.unions[union_id].arms.contains(&Type::String)
+                        && self.unions[union_id].arms.iter().any(|arm| matches!(arm, Type::Array { .. })))
+            {
+                self.coerce(value, Type::Dyn, site)
+            } else {
+                Ok(value)
+            }
+        };
+        let left = operand(left, operands[0])?;
+        let right = operand(right, operands[1])?;
         for ty in [left.ty(), right.ty()] {
             if !self.numeric_operand_domain(&ty) {
                 return Err(self.refuse(node, "numeric object coercion hooks are not ported"));

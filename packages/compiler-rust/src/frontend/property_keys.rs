@@ -82,6 +82,34 @@ impl Lowerer<'_> {
             // Type-only assertions do not perform ToPropertyKey or erase
             // observable object conversion hooks.
             let value = self.primitive_operand(node)?;
+            // Under ToPropertyKey, an ordinary declared JS function defaults
+            // to the original source text. An own toString takes precedence.
+            if matches!(value.ty(), Type::Func { .. })
+                && parameter_abi::is_javascript(node)
+                && node.kind() == SyntaxKind::Identifier
+                && let id = self.checker.get_symbol_at_location(node, false)
+                && id.0 != 0
+                && let declaration = self.checker.sym(id).value_declaration
+                && !declaration.is_nil()
+                && declaration.kind() == SyntaxKind::FunctionDeclaration
+                && parameter_abi::is_javascript(declaration)
+            {
+                let file = source_frontend::prelude::get_source_file_of_node(declaration);
+                let text = source_frontend::prelude::source_file_text(file);
+                let start = source_frontend::prelude::get_token_pos_of_node(declaration, file, false).max(0) as usize;
+                let source = text.get(start..declaration.end().max(0) as usize)
+                    .ok_or_else(|| self.refuse(node, "function key source is unavailable"))?;
+                return Ok(Expr::LibCall {
+                    r#fn: "dyn.declaredFunctionKey".into(),
+                    args: vec![self.coerce(value, Type::Dyn, node)?, Expr::StrLit {
+                        value: source.into(),
+                        r#type: Type::String,
+                        loc: self.loc(node),
+                    }],
+                    r#type: Type::String,
+                    loc: self.loc(node),
+                });
+            }
             if (context != KeyContext::StringOnly && value.ty() == Type::Symbol)
                 || (context == KeyContext::DynamicRead && value.ty() == Type::Dyn)
             {

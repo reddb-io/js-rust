@@ -84,7 +84,7 @@ impl runtime::WebStreamSource<runtime::JsBytes<u8>> for NativeReadableStreamSour
         self.pull
     }
 }
-fn native_readable_stream_new(source: NativeValue) -> NativeValue {
+fn native_readable_stream_new(source: NativeValue, high_water_mark: f64) -> NativeValue {
     if matches!(source, NativeValue::Undefined | NativeValue::Null) {
         return NativeValue::WebBytesStream(runtime::web_stream_manual());
     }
@@ -96,11 +96,11 @@ fn native_readable_stream_new(source: NativeValue) -> NativeValue {
             runtime::throw_type_error(format!("ReadableStream {name} must be callable"));
         }
     }
-    let stream = runtime::web_stream_new(std::rc::Rc::new(NativeReadableStreamSource {
+    let stream = runtime::web_stream_new_with_limit(std::rc::Rc::new(NativeReadableStreamSource {
         source: source.clone(),
         pull: !matches!(pull, NativeValue::Undefined),
         cancel: !matches!(cancel, NativeValue::Undefined),
-    }));
+    }), high_water_mark);
     let started = if matches!(start, NativeValue::Undefined) {
         runtime::promise_resolved(runtime::bytes_empty())
     } else {
@@ -143,11 +143,19 @@ fn native_value_method(recv: NativeValue, method: &str) -> NativeValue {
     if matches!(&recv, NativeValue::Regex(_)) && method == "test" {
         return recv;
     }
+    if matches!(&recv, NativeValue::String(_)) && method == "concat" {
+        return recv;
+    }
+    if matches!(&recv, NativeValue::Array(_)) && method == "slice" {
+        return recv;
+    }
     if matches!(&recv, NativeValue::ArrayBuffer(_)) && method == "slice" {
         return recv;
     }
-    if matches!(&recv, NativeValue::Promise(_)) && matches!(method, "then" | "catch") {
-        return recv;
+    if let NativeValue::Promise(promise) = &recv
+        && let Some(value) = native_promise_own(promise, &runtime::string(method))
+    {
+        return value;
     }
     if native_value_is_set(&recv) && native_set_method_name(method) {
         return recv;
@@ -381,6 +389,18 @@ fn native_value_invoke(
             ),
             None => native_iterator_result(NativeValue::Undefined, true),
         };
+    }
+    if method == "concat" && let NativeValue::String(mut result) = recv {
+        for item in args {
+            result = runtime::string_concat(&result, &native_value_string(item));
+        }
+        return NativeValue::String(result);
+    }
+    if method == "slice" && let NativeValue::Array(array) = &recv {
+        let start = args.first().map(native_compare_number).unwrap_or(0.0);
+        let end = args.get(1).filter(|v| !matches!(v, NativeValue::Undefined))
+            .map(native_compare_number).unwrap_or(f64::INFINITY);
+        return NativeValue::Array(runtime::array_slice(array, start, end));
     }
     if method == "sort" && native_value_is_array(&holder) {
         return match args.first() {

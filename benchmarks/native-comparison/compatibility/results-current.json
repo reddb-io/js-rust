@@ -1,0 +1,245 @@
+[
+  {
+    "name": "jose",
+    "status": "pass",
+    "peakMiB": 677.7,
+    "bytes": 13425664,
+    "sha256": "fe9bbff9b468a3b00d0fcb2c54b885ba828df41c5b2ef9a8df70f5c9460fa7b5"
+  },
+  {
+    "name": "jose-base64",
+    "status": "pass",
+    "peakMiB": 664.2,
+    "bytes": 11953664,
+    "sha256": "fdf66af9f1c1deb4f927fbfdb5b3356748e3e75fe930d2556ddfbc575731f8b9"
+  },
+  {
+    "name": "aws-s3",
+    "status": "build-error",
+    "peakMiB": 374,
+    "error": "JSRN1001: node_modules/@smithy/core/dist-cjs/submodules/schema/index.js:4038..4333: class static/computed members, private accessors and decorators are not ported; native subset only, no fallback"
+  },
+  {
+    "name": "aws-cdk",
+    "status": "build-error",
+    "peakMiB": 597.9,
+    "error": "JSRN1001: node_modules/aws-cdk/bin/cdk.cjs:0..108: native library call 'process.setSourceMapsEnabled' is not ported; native subset only, no fallback"
+  },
+  {
+    "name": "zod",
+    "status": "build-error",
+    "peakMiB": 164.3,
+    "error": "JSRN1001: node_modules/zod/v4/core/util.cjs:37535..37563: property descriptor attributes are not ported; native subset only, no fallback"
+  },
+  {
+    "name": "uuid",
+    "status": "build-error",
+    "peakMiB": 41.3,
+    "error": "JSRN1001: uuid.cjs:40..49: unlowered binding; native subset only, no fallback; while reading module namespace export \"validate\""
+  },
+  {
+    "name": "commander",
+    "status": "build-error",
+    "peakMiB": 45.6,
+    "error": "JSRN1001: commander.cjs:499..507: unlowered binding; native subset only, no fallback; while reading module namespace export \"Command\""
+  },
+  {
+    "name": "chalk",
+    "status": "build-error",
+    "peakMiB": 182.7,
+    "error": "JSRN1001: node_modules/chalk/source/index.js:1375..1486: constructor early returns are not ported; native subset only, no fallback"
+  },
+  {
+    "name": "dotenv",
+    "status": "pass",
+    "peakMiB": 617.5,
+    "bytes": 11812864,
+    "sha256": "3e78efec3355dc7df1d4f132559593a4df69561c997870da9ba107e7d8a45c5c"
+  },
+  {
+    "name": "minimist",
+    "status": "build-error",
+    "peakMiB": 38.4,
+    "error": "JSRN1001: node_modules/minimist/index.js:1994..2011: standard constructor properties require their native member adapter; native subset only, no fallback"
+  },
+  {
+    "name": "debug",
+    "status": "pass",
+    "peakMiB": 578.6,
+    "bytes": 10910208,
+    "sha256": "5a88a49acb00d7fca5042894274b3d08054a025d203b54f0b7bd8f3878447162"
+  },
+  {
+    "name": "yaml",
+    "status": "pass",
+    "peakMiB": 1046.2,
+    "bytes": 21617664,
+    "sha256": "f369640947ed2f9750e0ef6130149c7f04296b988f5e446deda0465c9c0ecd95"
+  },
+  {
+    "name": "ajv",
+    "status": "runtime-error",
+    "peakMiB": 958.8,
+    "bytes": 19728384,
+    "error": "Uncaught TypeError: js-rust: native value does not match the required type",
+    "sha256": "2e09de800f91b80f33a6c11f19e053c90b10e4bc58d365705da37bc6cd59bb28"
+  },
+  {
+    "name": "date-fns",
+    "status": "runtime-error",
+    "peakMiB": 539.6,
+    "bytes": 10075136,
+    "error": "Uncaught TypeError: _date.setDate is not a function",
+    "sha256": "6af467bfd8a2b7e8bc60211d4e673a5cc7286ef00ce1481a98902543c454c793"
+  },
+  {
+    "name": "validator",
+    "status": "build-error",
+    "peakMiB": 37.6,
+    "error": "JSRN1001: node_modules/validator/lib/isIP.js:1517..1528: property receiver has no closed record representation: String; checker view: Some(String); receiver: (; alias source: None; storage: None; native subset only, no fallback"
+  },
+  {
+    "name": "marked",
+    "status": "build-error",
+    "peakMiB": 56.8,
+    "error": "JSRN1001: node_modules/marked/lib/marked.esm.js:19435..19438: unlowered binding; native subset only, no fallback"
+  },
+  {
+    "name": "kleur",
+    "status": "pass",
+    "peakMiB": 539,
+    "bytes": 10222592,
+    "sha256": "45b8b352030dbcdd32c25cd5160c027a736e653ce1c35839951141c934342f98"
+  },
+  {
+    "name": "nanoid",
+    "status": "pass",
+    "peakMiB": 544.4,
+    "bytes": 10183680,
+    "sha256": "bf9661ea86fd3a93bed24ee4a638d4fa3c03da1ecfc26216eb17d258cae3298f"
+  },
+  {
+    "name": "tslib",
+    "status": "build-error",
+    "peakMiB": 40.6,
+    "error": "JSRN1001: node_modules/tslib/tslib.js:3744..3776: native representation coercion is not ported: Array { elem: Symbol } -> String; native subset only, no fallback"
+  },
+  {
+    "name": "p-limit",
+    "status": "build-error",
+    "peakMiB": 40.7,
+    "error": "JSRN1001: node_modules/p-limit/index.js:519..544: relational object ToPrimitive is not ported; native subset only, no fallback"
+  },
+  {
+    "name": "mime-types",
+    "status": "pass",
+    "peakMiB": 3444.5,
+    "bytes": 14649856,
+    "sha256": "4c098ac8edcefcdb3708ef5a8ebc10f214e71b028c96e5460f7ffe7baace33dc"
+  },
+  {
+    "name": "qs",
+    "status": "runtime-error",
+    "peakMiB": 695.2,
+    "bytes": 14300160,
+    "error": "Uncaught TypeError: js-rust: symbol property access (Symbol(Symbol.iterator)) on this native value is not supported yet",
+    "sha256": "1f8cbc3193d83457464dac1865fc454dfeab6ae380bd664fa3c8b35c94921af2"
+  },
+  {
+    "name": "fast-deep-equal",
+    "status": "pass",
+    "peakMiB": 547.5,
+    "bytes": 10126336,
+    "sha256": "4f225e5cc5c4073039a5475f393672fb31b21ef5675c001b6e0e8e943b322c7c"
+  },
+  {
+    "name": "picomatch",
+    "status": "build-error",
+    "peakMiB": 46.7,
+    "error": "JSRN1001: node_modules/picomatch/lib/parse.js:14095..14767: standard string arguments require represented primitives, got Func { rest: false, params: [String, Dyn, Dyn, Dyn, Dyn, Dyn], ret: String }; object coercion hooks are not ported; storage: None; native subset only, no fallback"
+  },
+  {
+    "name": "escape-html",
+    "status": "pass",
+    "peakMiB": 517.5,
+    "bytes": 9763840,
+    "sha256": "86bef029c3126e2a34e9c92f1a0921de6131bb7f8900f095edd5f63a692aea2e"
+  },
+  {
+    "name": "bytes",
+    "status": "pass",
+    "peakMiB": 538.2,
+    "bytes": 10110976,
+    "sha256": "409498d85e77ceb73a9967ea32919d93f1b122799f4cf544e4c993b3dadd8c65"
+  },
+  {
+    "name": "nanoevents",
+    "status": "build-error",
+    "peakMiB": 41.1,
+    "error": "JSRN1001: node_modules/nanoevents/index.js:285..310: logical assignment currently requires a mutable local binding; native subset only, no fallback; while erasing dynamic property \"on\""
+  },
+  {
+    "name": "ms",
+    "status": "pass",
+    "peakMiB": 529.4,
+    "bytes": 9931776,
+    "sha256": "06725c3fdab90e2fd2909f9d58cbbdd4fe261f56083da59d19cca0bb9aaeb47d"
+  },
+  {
+    "name": "cookie",
+    "status": "pass",
+    "peakMiB": 546.2,
+    "bytes": 10217472,
+    "sha256": "231427b8087710ee963df0b4eafffac712a572ca0e32bdb0a6e29d4668da6a85"
+  },
+  {
+    "name": "axios",
+    "status": "runtime-error",
+    "peakMiB": 3235.9,
+    "bytes": 25172992,
+    "error": "Uncaught TypeError: js-rust: symbol property access (Symbol(Symbol.iterator)) on this native value is not supported yet",
+    "sha256": "721f8b206d2df72c8429109a4f90d874b295a933b2a3accf469e53d4cde2f61b"
+  },
+  {
+    "name": "express",
+    "status": "runtime-error",
+    "peakMiB": 3655.6,
+    "bytes": 30444544,
+    "error": "Uncaught TypeError: Cannot read properties of undefined (reading 'slice')",
+    "sha256": "759013ffa27e244a72ca8e5b3737cb604d6971a01249adfb0d0faee8a75ce142"
+  },
+  {
+    "name": "lodash",
+    "status": "build-error",
+    "peakMiB": 70.8,
+    "error": "JSRN1001: node_modules/lodash/lodash.js:86520..86527: native representation coercion is not ported: F64 -> union u1 [Bool, Undefined]; identifier: isDeep; native subset only, no fallback"
+  },
+  {
+    "name": "lodash-array",
+    "status": "pass",
+    "peakMiB": 555.6,
+    "bytes": 10371072,
+    "sha256": "37d50b62c60cab3c438a83ad87966932f6070b0b5413c8075b0457fd527b4027"
+  },
+  {
+    "name": "semver",
+    "status": "build-error",
+    "peakMiB": 42.3,
+    "error": "JSRN1001: node_modules/semver/internal/re.js:1458..1468: native representation coercion is not ported: Undefined -> String; identifier: undefined; native subset only, no fallback"
+  },
+  {
+    "name": "protobufjs",
+    "status": "pass",
+    "peakMiB": 788.9,
+    "bytes": 17195520,
+    "sha256": "22f0ab261b5edcbd632e8ab5ee650a1c148df8ec0dc19f86940afa3038e241bf"
+  },
+  {
+    "name": "dayjs",
+    "status": "runtime-error",
+    "peakMiB": 586.7,
+    "bytes": 11300352,
+    "error": "Uncaught TypeError: value is not a function",
+    "sha256": "f71f0e3a29d6d213eed4ec5bc44594c52e1ab7faf83a4fc3faa0019e14fbc7b1"
+  }
+]
