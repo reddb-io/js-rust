@@ -1884,6 +1884,29 @@ impl Lowerer<'_> {
                     owning_value_functions.insert(symbol);
                 }
                 let value = primitives::primitive_source(value);
+                // A function can own ordinary mutable lookup tables. An
+                // inferred scalar result (including a JSDoc annotation) is
+                // not a runtime guarantee for table[key]. Preserve the JS
+                // value across the return and direct forwarding edges.
+                if value.kind() == SyntaxKind::ElementAccessExpression
+                    && is_javascript(function)
+                    && self.literal_property_key(value.argument_expression()).is_none()
+                {
+                    let table = primitives::primitive_source(value.expression());
+                    if table.kind() == SyntaxKind::PropertyAccessExpression
+                        && table.expression().kind() == SyntaxKind::Identifier
+                    {
+                        let owner = self.symbol(table.expression());
+                        if owner != 0 {
+                            let declaration = self.checker.sym(SymbolId(owner)).value_declaration;
+                            if !declaration.is_nil()
+                                && declaration.kind() == SyntaxKind::FunctionDeclaration
+                            {
+                                owning_value_functions.insert(symbol);
+                            }
+                        }
+                    }
+                }
                 if value.kind() == SyntaxKind::CallExpression {
                     let callee = self.call_target(value.expression(), &mut HashSet::new());
                     if callee != 0 {

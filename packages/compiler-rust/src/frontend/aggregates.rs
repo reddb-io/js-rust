@@ -2509,6 +2509,20 @@ impl Lowerer<'_> {
                         || self.structural_callable_view_compatible(&value.ty(), arm)
                 })
                 .collect::<Vec<_>>();
+            // A compatible fixed-arity ABI needs only dynamic slot checks.
+            // Prefer that view over structural adaptations that would drop
+            // arguments or change the result representation. Keep ambiguous
+            // overloads ambiguous when more than one such view exists.
+            let direct = candidates
+                .iter()
+                .copied()
+                .filter(|(_, arm)| ir::callable_view_compatible(&value.ty(), arm))
+                .collect::<Vec<_>>();
+            let candidates = if direct.len() == 1 && parameter_abi::is_javascript(node) {
+                direct
+            } else {
+                candidates
+            };
             // A two-argument handler can also ignore a middleware's trailing
             // argument. Prefer its own signature when every other compatible
             // arm merely appends arguments to that exact prefix. Distinct

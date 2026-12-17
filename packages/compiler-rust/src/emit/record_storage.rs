@@ -307,19 +307,62 @@ fn native_array_restore_record(value: NativeValue) -> NativeValue {
         other => other,
     }
 }
+// The entry vector is authoritative for enumeration. Descriptor installs
+// can append directly, so an indexed miss still inspects the unindexed
+// suffix. Deletions invalidate all positions before the next lookup.
+fn native_property_index(data: &NativeRecordData, key: &runtime::JsString) -> Option<usize> {
+    let prefix = data.hash_index.indexed_prefix;
+    if prefix != 0 {
+        if let Some(bucket) = data.hash_index.buckets.get(&native_hash_key(key)) {
+            for &i in bucket {
+                if data.entries[i].0 == *key { return Some(i); }
+            }
+        }
+    }
+    data.entries[prefix..].iter().position(|(k, _)| k == key).map(|i| prefix + i)
+}
+fn native_property_entry(data: &NativeRecordData, key: &runtime::JsString) -> Option<NativeValue> {
+    native_property_index(data, key).map(|i| data.entries[i].1.clone())
+}
+fn native_index_properties(data: &mut NativeRecordData) {
+    if data.entries.len() < 32 { return; }
+    for i in data.hash_index.indexed_prefix..data.entries.len() {
+        let hash = native_hash_key(&data.entries[i].0);
+        data.hash_index.buckets.entry(hash).or_default().push(i);
+    }
+    data.hash_index.indexed_prefix = data.entries.len();
+}
+fn native_property_store(data: &mut NativeRecordData, key: runtime::JsString, value: NativeValue) {
+    if let Some(i) = native_property_index(data, &key) {
+        data.entries[i].1 = value;
+    } else {
+        data.entries.push((key, value));
+    }
+    native_index_properties(data);
+}
+fn native_remove_property(data: &mut NativeRecordData, key: &runtime::JsString) {
+    data.entries.retain(|(name, _)| name != key);
+    data.hash_index.clear();
+    native_index_properties(data);
+}
+fn native_literal_object(entries: Vec<(runtime::JsString, NativeValue)>) -> NativeValue {
+    let mut data = NativeRecordData {
+        null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default()
+    };
+    native_index_properties(&mut data);
+    NativeValue::Object(runtime::Gc::new(data))
+}
 fn native_record_get<K: runtime::JsStringSource + ?Sized>(object: &runtime::Gc<NativeRecordData>, key: &K) -> NativeValue {
     let key = runtime::string(key);
     if key == "\0js-rust.call" && let Some(view) = native_callable_view(object) { return view.function; }
     if let Some(value) = native_getter_read(&native_callable_receiver(object), &key) { return value; }
-    object.with(|data| data.entries.iter().find(|(name,_)| name == &key)
-        .map(|(_, value)| value.clone()).unwrap_or(NativeValue::Undefined))
+    object.with(|data| native_property_entry(data, &key)).unwrap_or(NativeValue::Undefined)
 }
 fn native_record_property<K: runtime::JsStringSource + ?Sized>(object: &runtime::Gc<NativeRecordData>, key: &K) -> NativeValue {
     let key = runtime::string(key);
     if key == "\0js-rust.call" && let Some(view) = native_callable_view(object) { return view.function; }
     if let Some(value) = native_getter_read(&native_callable_receiver(object), &key) { return value; }
-    object.with(|data| data.entries.iter().find(|(name,_)| name == &key)
-        .map(|(_, value)| value.clone())).unwrap_or_else(|| {
+    object.with(|data| native_property_entry(data, &key)).unwrap_or_else(|| {
             native_instance_prototype(object)
                 .map(|prototype| native_prototype_get(prototype, &key, native_callable_receiver(object)))
                 .unwrap_or_else(|| native_ordinary_object_missing(object, &key))
@@ -343,7 +386,7 @@ fn native_record_define(entries: &mut Vec<(runtime::JsString, NativeValue)>, key
 }
 fn native_record_set(object: &runtime::Gc<NativeRecordData>, key: runtime::JsString, value: NativeValue) {
     if native_getter_write(&NativeValue::Object(object.clone()), &key, value.clone()) { return; }
-    object.with_mut(|data| native_record_define(&mut data.entries, key, value));
+    object.with_mut(|data| native_property_store(data, key, value));
 }
 fn native_record_slot_set(object: &runtime::Gc<NativeRecordData>, slot: usize, key: runtime::JsString, value: NativeValue) {
     if native_getter_write(&NativeValue::Object(object.clone()), &key, value.clone()) { return; }

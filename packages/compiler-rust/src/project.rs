@@ -414,15 +414,27 @@ fn load_project(
         skip_module_resolution: false,
     };
     let program = version(options.clone());
-    // With implicit ambient packages disabled, an imported declaration may
-    // still explicitly reference Node. Runtime JS resolution drops the .d.ts
-    // that brought in those globals. Retain the exact Node declaration root
-    // from the checked program for both implementation and contract views.
+    // A declaration imported by a package can reference Node. The checked
+    // program and the contract resolver both follow that declaration. Do
+    // not promote its globals to runtime roots in a standalone plain JS
+    // graph. Doing so changes the inferred ABI of unrelated require() calls
+    // whenever a dependency adds a type-only reference. Direct references
+    // still resolve from source. Preserve ambient roots for project builds,
+    // TypeScript and files with an explicit checking directive.
     if options.config.parsed_config.compiler_options.types.as_ref().is_some_and(Vec::is_empty) {
         let _scope = source_frontend::core::enter_program(Some(program));
+        let files = program::source_files();
+        let plain_js = project.is_none() && files.iter().all(|&file| {
+            let info = source_file_info(file);
+            info.is_declaration_file || info.file_name.ends_with(".json")
+                || source_frontend::ast::is_plain_js_file(
+                    file,
+                    options.config.parsed_config.compiler_options.check_js,
+                )
+        });
         let mut roots = options.config.parsed_config.file_names.clone();
         let before = roots.len();
-        for file in program::source_files() {
+        for file in files.into_iter().filter(|_| !plain_js) {
             let name = source_file_info(file).file_name.to_string();
             if name.replace('\\', "/").ends_with("/@types/node/index.d.ts") {
                 roots.push(name);

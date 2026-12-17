@@ -26,7 +26,7 @@ struct WeakEntry<V> {
     value: V,
 }
 struct WeakEntries<V> {
-    entries: RefCell<Vec<WeakEntry<V>>>,
+    entries: RefCell<HashMap<(usize, usize), WeakEntry<V>>>,
 }
 struct Ephemeron {
     owner: WeakKey,
@@ -41,7 +41,7 @@ trait EphemeronTable {
 
 impl<V: HeapValue> EphemeronTable for WeakEntries<V> {
     fn snapshot(&self, output: &mut Vec<Ephemeron>) {
-        for entry in self.entries.borrow().iter() {
+        for entry in self.entries.borrow().values() {
             let mut edges = Vec::new();
             entry.value.trace_value(&mut Tracer {
                 visit: &mut |edge| edges.push(edge),
@@ -56,7 +56,7 @@ impl<V: HeapValue> EphemeronTable for WeakEntries<V> {
     fn retain_live(&self, live: &HashSet<usize>) {
         self.entries
             .borrow_mut()
-            .retain(|entry| live.contains(&entry.owner.id) && live.contains(&entry.key.id));
+            .retain(|_, entry| live.contains(&entry.owner.id) && live.contains(&entry.key.id));
     }
 }
 
@@ -75,7 +75,7 @@ fn weak_table<V: HeapValue>() -> Rc<WeakEntries<V>> {
             .entry(std::any::TypeId::of::<V>())
             .or_insert_with(|| {
                 let value = Rc::new(WeakEntries::<V> {
-                    entries: RefCell::new(Vec::new()),
+                    entries: RefCell::new(HashMap::new()),
                 });
                 WeakTableRegistration {
                     table: value.clone(),
@@ -109,55 +109,46 @@ fn weak_map_retain_live(live: &HashSet<usize>) {
 }
 
 pub fn weak_map_set<V: HeapValue>(owner: &WeakKey, key: &WeakKey, value: V) {
+    if !owner.alive() || !key.alive() {
+        return;
+    }
     let table = weak_table::<V>();
     let mut entries = table.entries.borrow_mut();
-    entries.retain(|entry| entry.owner.alive() && entry.key.alive());
-    if let Some(entry) = entries
-        .iter_mut()
-        .find(|entry| entry.owner.id == owner.id && entry.key.id == key.id)
-    {
-        entry.value = value;
-    } else {
-        entries.push(WeakEntry {
+    // Prune on growth as well as at GC safe points. Sweeping on every
+    // property read made accessing N objects with descriptors quadratic.
+    if entries.len() == entries.capacity() {
+        entries.retain(|_, entry| entry.owner.alive() && entry.key.alive());
+    }
+    entries.insert(
+        (owner.id, key.id),
+        WeakEntry {
             owner: owner.clone(),
             key: key.clone(),
             value,
-        });
-    }
+        },
+    );
 }
 
 pub fn weak_map_get<V: HeapValue>(owner: &WeakKey, key: &WeakKey) -> Option<V> {
-    let table = weak_table::<V>();
-    let mut entries = table.entries.borrow_mut();
-    entries.retain(|entry| entry.owner.alive() && entry.key.alive());
-    entries
-        .iter()
-        .find(|entry| entry.owner.id == owner.id && entry.key.id == key.id)
+    if !owner.alive() || !key.alive() {
+        return None;
+    }
+    weak_table::<V>()
+        .entries
+        .borrow()
+        .get(&(owner.id, key.id))
         .map(|entry| entry.value.clone())
 }
 
 pub fn weak_map_has<V: HeapValue>(owner: &WeakKey, key: &WeakKey) -> bool {
-    let table = weak_table::<V>();
-    let mut entries = table.entries.borrow_mut();
-    entries.retain(|entry| entry.owner.alive() && entry.key.alive());
-    entries
-        .iter()
-        .any(|entry| entry.owner.id == owner.id && entry.key.id == key.id)
+    owner.alive()
+        && key.alive()
+        && weak_table::<V>().entries.borrow().contains_key(&(owner.id, key.id))
 }
 
 pub fn weak_map_delete<V: HeapValue>(owner: &WeakKey, key: &WeakKey) -> bool {
-    let table = weak_table::<V>();
-    let mut entries = table.entries.borrow_mut();
-    entries.retain(|entry| entry.owner.alive() && entry.key.alive());
-    if let Some(index) = entries
-        .iter()
-        .position(|entry| entry.owner.id == owner.id && entry.key.id == key.id)
-    {
-        entries.remove(index);
-        true
-    } else {
-        false
-    }
+    let removed = weak_table::<V>().entries.borrow_mut().remove(&(owner.id, key.id));
+    removed.is_some() && owner.alive() && key.alive()
 }
 
 #[cfg(test)]

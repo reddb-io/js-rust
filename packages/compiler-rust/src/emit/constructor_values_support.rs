@@ -19,6 +19,12 @@ const NATIVE_CTOR_NAMES: &[&str] = &[
     "FinalizationRegistry",
     "Proxy",
 ];
+fn native_reflected_constructor_name(kind: u8) -> &'static str {
+    match kind {
+        110 => "Float16Array",
+        _ => NATIVE_CTOR_NAMES[(kind - 40) as usize],
+    }
+}
 thread_local! {
     static NATIVE_CTOR_PROTOTYPES: std::cell::RefCell<Vec<(u8,NativeValue)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -28,8 +34,8 @@ fn native_builtin_prototype(kind: u8) -> NativeValue {
     {
         return value;
     }
-    let value = if (42..=51).contains(&kind) {
-        native_typed_array_kind_prototype(NATIVE_CTOR_NAMES[(kind - 40) as usize])
+    let value = if matches!(kind, 42..=51 | 110) {
+        native_typed_array_kind_prototype(native_reflected_constructor_name(kind))
     } else {
         native_ordinary_object_construct(Vec::new())
     };
@@ -99,7 +105,7 @@ fn native_builtin_prototype(kind: u8) -> NativeValue {
     value
 }
 fn native_builtin_static(kind: u8, key: &runtime::JsString) -> NativeValue {
-    let name = NATIVE_CTOR_NAMES[(kind - 40) as usize];
+    let name = native_reflected_constructor_name(kind);
     match key.well_formed_utf8() {
         Some("isView") if kind == 40 => NativeValue::WebConstructor(109),
         Some("name") => NativeValue::String(runtime::string(name)),
@@ -109,9 +115,9 @@ fn native_builtin_static(kind: u8, key: &runtime::JsString) -> NativeValue {
             56 => 2.,
             _ => 1.,
         }),
-        Some("BYTES_PER_ELEMENT") if (42..=51).contains(&kind) => NativeValue::Number(match kind {
+        Some("BYTES_PER_ELEMENT") if matches!(kind, 42..=51 | 110) => NativeValue::Number(match kind {
             44 | 47 => 1.,
-            45 | 48 => 2.,
+            45 | 48 | 110 => 2.,
             42 | 46 | 49 => 4.,
             _ => 8.,
         }),
@@ -148,4 +154,40 @@ fn native_uint8_from(args: Vec<NativeValue>) -> NativeValue {
         runtime::bytes_set(&bytes, i as f64, native_compare_number(&next));
     }
     native_box_web_bytes(bytes)
+}
+
+// Function values and bound callbacks use the same queues as direct calls.
+const NATIVE_SCHEDULERS: &[&str] = &[
+    "setImmediate", "queueMicrotask", "setTimeout", "setInterval",
+    "clearTimeout", "clearInterval", "clearImmediate",
+];
+fn native_scheduler_call(op: u8, args: Vec<NativeValue>) -> NativeValue {
+    let mut args = args.into_iter();
+    let first = args.next().unwrap_or(NativeValue::Undefined);
+    if op >= 115 {
+        if let NativeValue::Number(id) = first {
+            if op == 117 { runtime::timer_clear_immediate(id); } else { runtime::timer_clear(id); }
+        }
+        return NativeValue::Undefined;
+    }
+    if !native_value_is_function(&first) {
+        runtime::throw_type_error_code(format!("The \"callback\" argument must be of type function. Received {}", native_util_inherits_received(&first)), "ERR_INVALID_ARG_TYPE");
+    }
+    if op == 112 {
+        runtime::timer_queue_microtask(Box::new(move || {
+            native_value_call(first, Vec::new(), "queueMicrotask");
+        }));
+        return NativeValue::Undefined;
+    }
+    let delay = if op == 111 { 0.0 } else { args.next().as_ref().map(native_compare_number).unwrap_or(0.0) };
+    let rest: Vec<_> = args.collect();
+    let callback = move || {
+        native_value_call(first.clone(), rest.clone(), NATIVE_SCHEDULERS[(op - 111) as usize]);
+    };
+    NativeValue::Number(match op {
+        111 => runtime::timer_set_immediate(Box::new(callback)),
+        113 => runtime::timer_set_timeout_handle(Box::new(callback), delay),
+        114 => runtime::timer_set_interval(Box::new(callback), delay),
+        _ => unreachable!("validated scheduler"),
+    })
 }

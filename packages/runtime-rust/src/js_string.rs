@@ -227,7 +227,9 @@ impl Hash for JsString {
 }
 impl PartialEq<str> for JsString {
     fn eq(&self, other: &str) -> bool {
-        self.encode_utf16().eq(other.encode_utf16())
+        // Only ill-formed UTF-16 sequences use the second representation.
+        // They cannot be equal to a Rust str, including a lossy replacement.
+        matches!(&self.repr, Repr::Utf8(text) if text.as_ref() == other)
     }
 }
 impl PartialEq<&str> for JsString {

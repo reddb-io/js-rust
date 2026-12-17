@@ -128,7 +128,7 @@ fn native_value_set(value: NativeValue, key: runtime::JsString, field: NativeVal
     // prototype chain: an inherited accessor runs its setter on the original
     // receiver and an inherited read-only data property rejects the write.
     if let NativeValue::Object(object) = &value
-        && !object.with(|o| o.entries.iter().any(|(k, _)| *k == key))
+        && !object.with(|o| native_property_index(o, &key).is_some())
     {
         let mut next = native_instance_prototype(object);
         while let Some(prototype) = next {
@@ -160,13 +160,7 @@ fn native_value_set(value: NativeValue, key: runtime::JsString, field: NativeVal
     }
     match value {
         NativeValue::RawJson(raw) => raw.refuse_write(&key),
-        NativeValue::Object(object) => object.with_mut(|o| {
-            if let Some((_, current)) = o.entries.iter_mut().find(|(k, _)| *k == key) {
-                *current = field;
-            } else {
-                o.entries.push((key, field));
-            }
-        }),
+        NativeValue::Object(object) => object.with_mut(|o| native_property_store(o, key, field)),
         NativeValue::Array(array) => {
             if key == "length" {
                 if let NativeValue::Number(length) = field {

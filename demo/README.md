@@ -1,10 +1,12 @@
 # One orders application, three standalone programs
 
-This is an independent npm application with its own [manifest](package.json) and lockfile. It imports 15 runtime dependencies from plain ESM and CommonJS. It has no TypeScript configuration, compiler profile or package-specific replacement. Use it to expose interactions between packages. When a failure appears, reduce it to a language or platform behavior, add a dependency-free regression against Node, and fix that behavior in the compiler or runtime. Never select an implementation by package name, path, version, or expected receipt.
+This is an independent npm application with its own [manifest](package.json) and lockfile. It imports 30 runtime dependencies from plain ESM and CommonJS. It has no TypeScript configuration, compiler profile or package-specific replacement. Use it to expose interactions between packages. When a failure appears, reduce it to a language or platform behavior, add a dependency-free regression against Node, and fix that behavior in the compiler or runtime. Never select an implementation by package name, path, version, or expected receipt.
 
 ## What runs
 
-[The entry point](index.mjs) signs a fixture order ID and verifies it with jose. [The order module](order.cjs) sends the decoded ID through an Axios interceptor and an in-memory adapter to an Express 5 parameterized route. The adapter uses qs and cookie. The route reads a YAML document, adds a fee with Lodash, crosses leap day with date-fns and Day.js, escapes a query value with escape-html, and uses ms and mime-types. A protobufjs writer and reader round-trip two unsigned integers. fast-deep-equal compares the result and bytes formats the wire length. Axios decodes the JSON response before the program prints the receipt.
+[The entry point](index.mjs) adds a random 12-character nanoid to a fixture order and signs and verifies the claims with jose. [The order module](order.cjs) sends the decoded ID through an Axios interceptor and an in-memory adapter to an Express 5 parameterized route. The adapter uses qs and cookie with a locale parsed from a string by dotenv. The route reads a YAML document, adds a fee with Lodash, crosses leap day with date-fns and Day.js, escapes a query value with escape-html, and uses ms and mime-types. A protobufjs writer and reader round-trip two unsigned integers. fast-deep-equal compares the result and bytes formats the wire length. Axios decodes the JSON response before the program prints the receipt and the length of the verified identifier.
+
+The receipt also contains the path from parseurl, an encodeurl filename, a pattern escaped by escape-string-regexp, content-type parameters, the media-typer subtype, the type-is match, the Vary header from vary, the last byte from range-parser, a fresh ETag check, the is-number result, the statuses label formatted by kleur, and the debug logger namespace. The runner checks imports against all 30 direct package names and verifies the computed values. Several direct dependencies are also transitive dependencies of other packages.
 
 The transport calls Express directly so there is no port, network service, credential or wall-clock dependency. This exercises routing and promises. It does not measure HTTP sockets, TLS, concurrent load, every API in the packages or general JavaScript compatibility. The public signing key is fixture data only.
 
@@ -21,7 +23,7 @@ npm run compare -- C:\tools\js-rust.exe C:\tools\node26\node.exe C:\tools\bun.ex
 An optional fourth argument selects a fresh output directory. To repeat just the checks and process timings, run `npm run compare -- --rerun C:\path\to\the\output`. This checks the source hashes, lockfile, platform, expected receipts and all three executable hashes against the original report and writes a separate `rerun-<timestamp>.json`. The default is `artifacts/<timestamp>`. The runner leaves the executables, logs, esbuild metadata and a machine-readable report there. It fails on a missing measurement, failed command, unexpected exit status, stderr, changed rebuild digest or byte difference. Only the report from a complete run should be used for comparison.
 
 ```text
-200 123|pt-BR|&lt;red db&gt;|131|2024-02-29|3600000|application/json|3B|true
+200 123|pt-BR|&lt;red db&gt;|131|2024-02-29|3600000|application/json|3B|true|/orders/123|receipt%20123.json|receipt\.json|utf-8|json|json|Accept, Cookie|2|true|true|OK|orders 12
 ```
 
 ## What is measured
@@ -30,8 +32,43 @@ An optional fourth argument selects a fresh output directory. To repeat just the
 - Each build runs serially in a Windows Job Object with a 3,800 MiB commit limit (3,984,588,800 bytes) for the command and its descendants. Cargo uses one worker. Peak committed memory differs from resident memory. Timings include the launcher, exclude dependency installation and compiler construction, and reflect the local caches. The runner repeats the Rust command unchanged and checks the binary SHA-256.
 - The runner checks the source output against an independent receipt formula, then checks all three executable copies in temporary directories outside the project with an empty working directory and search path. Eleven inputs per executable give 33 comparisons. The default and explicit IDs 0, 7, 42, 119, 120, 123, 1000, 16375, 16376 and 65535 cover both sides of two Protobuf varint boundaries after adding 8.
 - Fifteen additional runs per executable use order 123, rotate the order of the three programs and verify each result. Wall time spans process creation through exit, including initialization and one order with warm filesystem caches. These samples measure CLI latency. Server throughput requires a separate test. Sizes count the executable alone in decimal MB.
+- Nine further process launches per executable pass `--ready` to stop just after imports, configuration, adapter creation and route registration. These samples include process creation, printing the marker and exiting. They exclude signing, verification and dispatch. They measure warm filesystem startup, with a new process each time.
+- [The Windows sampler](measure.py) reads user and kernel CPU time and memory counters from the completed child process handle. CPU ms is their sum per launch. The CPU percentage divides total CPU time by total wall time across the 15 orders, where 100% represents one logical CPU. The reported RAM peak is the largest process working set across those launches. The JSON also gives peak committed bytes. Host busy percentage is a separate machine-wide counter.
 
-## Windows results on 2026-12-16
+## 30 dependencies on Windows x64, 2026-12-16
+
+[The measured build and all samples](results-30.json) used Node 24.15.0 as the reference, Node 26.14.0 for SEA, Bun 1.4.5, esbuild 0.27.4 and Rust 1.98.0. The two bundling routes shared 352 inputs and a 2,169,770-byte bundle. All 33 comparisons, 45 measured orders and 27 startup probes matched. The machine was 8.97% busy on average during the interleaved measurements.
+
+| Program | File bytes | Build s | Peak build MiB | Ready ms | Order ms | CPU ms per order | One core | Peak RAM MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node SEA | 102,103,368 | 2.04 | 563.6 | 120.82 | 128.39 | 62.50 | 46.16% | 59.62 |
+| Bun | 117,592,576 | 2.79 | 522.9 | 107.62 | 121.70 | 46.88 | 37.75% | 50.26 |
+| js-rust | 61,626,368 | 526.33 | 1,333.1 | 373.59 | 415.44 | 375.00 | 88.43% | 39.67 |
+
+Ready, order and CPU times are medians of separate process launches. Each order includes startup. The process measurement includes user and kernel time. Windows reports CPU time in coarse increments on this host. Node SEA and Bun include 0.48 s of bundling. js-rust measured 160.66 s of frontend work, 11.71 s of Rust emission and 348.18 s in Cargo, with the balance in validation, serialization and other steps. Cargo could reuse dependency builds and compiled all 13 application units. This is a translation cache miss with preinstalled dependencies. The 3,800 MiB cap applies to the whole build job. The compiler itself was built separately under the same cap with a peak of 2,067.1 MiB.
+
+The native program used the least resident memory and had the smallest executable. It used 6 times the CPU time of Node SEA and 8 times that of Bun on this workload. Startup alone took 343.75 CPU ms in the native program. Import and setup work is still the largest cost. There is no persistent server in this test.
+
+### Cache and repeated runs
+
+The same command completed in 5.99 s with a 93.8 MiB peak. Both translation stages hit, all 13 units were fresh and the executable digest matched. That saved 98.9% of the elapsed build time. To check reuse after invoking other programs or running tests in the same Cargo target directory, run `npm run compare -- --check-cache C:\tools\js-rust.exe C:\path\to\the\output`. This changes parent Cargo metadata, checks both translation stages and the crate counts, then checks the executable digest and the receipt from order 123. Changes to user code, toolchains or flags can still require rebuilding.
+
+[The cache probe](results-cache.json) ran after 13 focused compiler tests and a build of the old application using the new compiler. It took 5.74 s and peaked at 93.6 MiB. The two translation stages hit, Cargo reused all 13 units and the binary digest matched. The [independent crate regression](../packages/compiler-rust/tests/native.rs) also edits a function, checks that some units rebuild while others are reused and compares the changed program to Node.
+
+### Startup changes
+
+The native object store indexes string keys on larger objects and preserves insertion order in the original property vector. The emitter builds distinct static data properties in source order and keeps the general path for duplicates, computed names and prototype setters. WeakMap lookups use the map and key identities. Dead entries are swept on growth and during garbage collection. The compiler also avoids unnecessary prototype and socket checks, and the runtime compares UTF-8 strings directly when possible.
+
+[The same-source comparison](results-pair.json) replays the 15-dependency application from commit `5c0430bdcc`. The baseline digest matches [the archived report](results-after-tests.json). The new compiler built the unchanged sources with the same lockfile and options. After one warmup per executable, [the pair runner](compare_pair.py) alternated the order of ten pairs of launches for order 123. Each launch had to print the original receipt exactly. The archived entry point has no ready mode, so the difference measures startup plus one order.
+
+| Native program on the 15-dependency input | Median wall ms | Median CPU ms | Peak RAM MiB | File bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Previous compiler | 803.08 | 781.25 | 39.70 | 64,514,560 |
+| Updated compiler | 405.59 | 390.63 | 39.30 | 61,209,088 |
+
+The paired run saved 49.5% of wall time and 50.0% of CPU time. To repeat it, restore the archived application in a separate directory, install its locked dependencies, and rebuild it using the updated compiler. Pass the archived executable, new executable and archived report to `python -B compare_pair.py <before.exe> <after.exe> results-after-tests.json`. Keep the original executable because the runner checks its digest.
+
+## Archived 15-dependency results on 2026-12-16
 
 [Builds and original samples](results.json) came from an AMD Ryzen 5 3600 running Windows x64. The source oracle used Node 24.15.0. Node SEA 26.14.0 and Bun 1.4.5 used the same 2,152,064-byte esbuild 0.27.4 bundle with 346 inputs. Rust 1.98.0 built the native executable. Preinstalled toolchains and a shared Cargo dependency cache were available. All 33 output checks and all 45 timed launches matched.
 
@@ -69,6 +106,8 @@ js-rust reused both translation caches. The IR and Rust source matched the first
 
 ## What this workload caught
 
+- An imported declaration can reference Node even when the application has no TypeScript project. The compiler keeps the type contract while avoiding injection of those indirect globals into plain JavaScript implementation inference. It recognizes built-in codecs, base64 functions, structured cloning and scheduler references in plain JavaScript, respecting local bindings.
+- A JavaScript function may own a mutable lookup table. A computed read can produce a string even when JSDoc says number. The compiler carries the returned value across forwarding functions.
 - A dependency can expose Web platform types through declarations. Standalone JavaScript can now resolve them while explicit project settings and strict TypeScript diagnostics remain in force.
 - A string index beyond the end can produce `undefined` through a method return. Inferred local JavaScript constants now keep that possibility until the value is checked. This matters at the end of a multiline document.
 - An inherited accessor needs the original receiver as `this`, including when a typed record crosses a dynamic boundary. Otherwise a request getter may lose its URL.

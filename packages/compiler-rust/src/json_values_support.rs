@@ -32,7 +32,7 @@ impl runtime::NativeJsonValue for NativeValue {
     fn json_delete(&self, key: &runtime::JsString) {
         if native_getter_has_any(self) { runtime::throw_error_code("js-rust JSR1031: JSON reviver deletion with accessors is not ported".into(), "JSR1031"); }
         match self {
-            Self::Object(object) | Self::Record(_, object) => object.with_mut(|data| data.entries.retain(|(name, _)| name != key)),
+            Self::Object(object) | Self::Record(_, object) => object.with_mut(|data| native_remove_property(data, key)),
             Self::Array(array) => { runtime::array_delete(array, key.parse::<f64>().expect("JSON array index")); },
             _ => runtime::throw_type_error("js-rust: JSON reviver property deletion requires a native data object".into()),
         }

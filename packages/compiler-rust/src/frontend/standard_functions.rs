@@ -139,6 +139,22 @@ impl Lowerer<'_> {
         self.webassembly_global(root)
     }
 
+    // Host functions and codecs exist without ambient types. Local
+    // declarations, including hoisted functions, retain their own identity.
+    fn host_callable(&self, name: &str, symbol: u32) -> bool {
+        matches!(
+            name,
+            "TextEncoder" | "TextDecoder" | "Float16Array" | "AbortController"
+                | "structuredClone" | "atob" | "btoa"
+                | "setImmediate" | "queueMicrotask" | "setTimeout"
+                | "setInterval" | "clearTimeout" | "clearInterval" | "clearImmediate"
+        ) && self.ambient_reference(symbol)
+            && (symbol == 0 || self.checker.sym(source_frontend::prelude::SymbolId(symbol))
+                .declarations.iter().all(|decl| decl.is_nil() || is_declaration(
+                    &source_file_info(source_frontend::prelude::get_source_file_of_node(*decl)).file_name,
+                )))
+    }
+
     pub(super) fn unavailable_ambient_typeof(&mut self, node: Node) -> bool {
         if node.kind() != SyntaxKind::Identifier || self.webassembly_global(node) {
             return false;
@@ -146,6 +162,9 @@ impl Lowerer<'_> {
         let name = node.text().to_string();
         let symbol = self.symbol(node);
         if matches!(name.as_str(), "exports" | "module") && self.commonjs_binding(node).is_some() {
+            return false;
+        }
+        if self.host_callable(&name, symbol) {
             return false;
         }
         if name == "Buffer" && self.standard_buffer_value(node) {
@@ -167,6 +186,9 @@ impl Lowerer<'_> {
         let listed = matches!(
             name.as_str(),
             "File" | "define" | "self" | "window" | "SharedArrayBuffer" | "Atomics"
+                // Optional Web Storage declarations can also come from Node
+                // type packages. No backing store exists in the native host.
+                | "Storage" | "localStorage" | "sessionStorage"
         );
         // Browser-only globals (`document`, `importScripts`, ...) exist only
         // in the DOM/WebWorker lib declarations; Node has no such binding.
@@ -223,6 +245,9 @@ impl Lowerer<'_> {
             return false;
         }
         let symbol = self.symbol(node);
+        if self.host_callable(node.text(), symbol) {
+            return true;
+        }
         if symbol == 0 {
             return false;
         }
@@ -263,6 +288,7 @@ impl Lowerer<'_> {
                 | "Uint16Array"
                 | "Int32Array"
                 | "Uint32Array"
+                | "Float16Array"
                 | "Float32Array"
                 | "Float64Array"
                 | "BigInt64Array"
@@ -465,7 +491,8 @@ impl Lowerer<'_> {
     fn standard_web_function(&mut self, node: Node) -> bool {
         let symbol = self.symbol(node);
         if symbol == 0 {
-            return false;
+            return parameter_abi::is_javascript(node)
+                && self.host_callable(node.text(), symbol);
         }
         let symbol = self.checker.sym(source_frontend::prelude::SymbolId(symbol));
         symbol.name.as_ref() == node.text()

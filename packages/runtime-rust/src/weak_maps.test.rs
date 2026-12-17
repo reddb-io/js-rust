@@ -189,3 +189,30 @@ fn weak_map_dead_scalar_entries_are_pruned_without_cycle_candidates() {
     collect_cycles();
     assert!(weak_map_snapshot().is_empty());
 }
+
+#[test]
+fn weak_map_index_keeps_owners_separate_and_ignores_dead_keys() {
+    collect_cycles();
+    let owner = node();
+    let other = node();
+    let keys = (0..512).map(|_| node()).collect::<Vec<_>>();
+    let a = WeakKey::new(&owner);
+    let b = WeakKey::new(&other);
+    for (index, key) in keys.iter().enumerate() {
+        let k = WeakKey::new(key);
+        weak_map_set(&a, &k, index as f64);
+        weak_map_set(&b, &k, -(index as f64));
+    }
+    for (index, key) in keys.iter().enumerate().rev() {
+        let k = WeakKey::new(key);
+        assert_eq!(weak_map_get::<f64>(&a, &k), Some(index as f64));
+        assert!(weak_map_delete::<f64>(&a, &k));
+        assert_eq!(weak_map_get::<f64>(&b, &k), Some(-(index as f64)));
+    }
+    let expired = WeakKey::new(&keys[0]);
+    drop(keys);
+    assert_eq!(weak_map_get::<f64>(&b, &expired), None);
+    assert!(!weak_map_delete::<f64>(&b, &expired));
+    collect_cycles();
+    assert!(weak_map_snapshot().is_empty());
+}

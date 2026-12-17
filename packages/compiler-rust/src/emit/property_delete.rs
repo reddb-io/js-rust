@@ -14,7 +14,7 @@ impl runtime::NativeDeleteValue for NativeValue {
         if let Some(properties) = native_function_properties(self) {
             native_function_data_key(key);
             if !native_getter_delete(self, key) { return D::Unsupported("non-configurable getter on a function"); }
-            properties.with_mut(|data| data.entries.retain(|(name, _)| name != key));
+            properties.with_mut(|data| native_remove_property(data, key));
             return D::Deleted;
         }
         match self {
@@ -37,7 +37,7 @@ impl runtime::NativeDeleteValue for NativeValue {
             }
             Self::Object(object) | Self::Record(_, object) => {
                 if !native_getter_delete(self, key) { return D::NonConfigurable("\x23<Object>"); }
-                object.with_mut(|data| data.entries.retain(|(name, _)| name != key));
+                object.with_mut(|data| native_remove_property(data, key));
                 D::Deleted
             }
             Self::Array(array) => runtime::native_array_delete(array, key),

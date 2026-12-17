@@ -20,11 +20,23 @@ impl std::hash::Hasher for NativeFingerprintHasher {
         self.0 = value;
     }
 }
-type NativeHashIndex = std::collections::HashMap<
-    u64,
-    Vec<usize>,
-    std::hash::BuildHasherDefault<NativeFingerprintHasher>,
->;
+#[derive(Default)]
+struct NativeHashIndex {
+    buckets: std::collections::HashMap<
+        u64,
+        Vec<usize>,
+        std::hash::BuildHasherDefault<NativeFingerprintHasher>,
+    >,
+    // Only ordinary string properties can use negative hits. Other map
+    // keys keep their own SameValueZero lookup and linear repair path.
+    indexed_prefix: usize,
+}
+impl NativeHashIndex {
+    fn clear(&mut self) {
+        self.buckets.clear();
+        self.indexed_prefix = 0;
+    }
+}
 
 struct NativeKeyHasher(u64);
 impl Default for NativeKeyHasher {
@@ -132,7 +144,7 @@ fn js_map_set<K: NativeTrace + 'static, V: NativeTrace + 'static>(
 ) {
     map.with_mut(|map| {
         let indexed_position = hash
-            .and_then(|hash| map.hash_index.get(&hash))
+            .and_then(|hash| map.hash_index.buckets.get(&hash))
             .and_then(|positions| positions.iter().copied().find(|position| map.entries.get(*position).is_some_and(|(stored, _)| equal(stored, &key))));
         if let Some(position) = indexed_position {
             map.entries[position].1 = value;
@@ -151,7 +163,7 @@ fn js_map_set<K: NativeTrace + 'static, V: NativeTrace + 'static>(
             map.entries.len() - 1
         };
         if let Some(hash) = hash {
-            let positions = map.hash_index.entry(hash).or_default();
+            let positions = map.hash_index.buckets.entry(hash).or_default();
             if !positions.contains(&position) {
                 positions.push(position);
             }
@@ -166,7 +178,7 @@ fn js_map_get<K: NativeTrace + 'static, V: Clone + NativeTrace + 'static>(
 ) -> Option<V> {
     map.with_mut(|map| {
         let indexed_position = hash
-            .and_then(|hash| map.hash_index.get(&hash))
+            .and_then(|hash| map.hash_index.buckets.get(&hash))
             .and_then(|positions| positions.iter().copied().find(|position| map.entries.get(*position).is_some_and(|(stored, _)| equal(stored, key))));
         if let Some(position) = indexed_position {
             return Some(map.entries[position].1.clone());
@@ -176,7 +188,7 @@ fn js_map_get<K: NativeTrace + 'static, V: Clone + NativeTrace + 'static>(
             .iter()
             .position(|(stored, _)| equal(stored, key));
         if let (Some(hash), Some(position)) = (hash, linear_position) {
-            let positions = map.hash_index.entry(hash).or_default();
+            let positions = map.hash_index.buckets.entry(hash).or_default();
             if !positions.contains(&position) { positions.push(position); }
         }
         linear_position.map(|position| map.entries[position].1.clone())
@@ -190,7 +202,7 @@ fn js_map_has<K: NativeTrace + 'static, V: NativeTrace + 'static>(
 ) -> bool {
     map.with_mut(|map| {
         let indexed_position = hash
-            .and_then(|hash| map.hash_index.get(&hash))
+            .and_then(|hash| map.hash_index.buckets.get(&hash))
             .and_then(|positions| positions.iter().copied().find(|position| map.entries.get(*position).is_some_and(|(stored, _)| equal(stored, key))));
         if indexed_position.is_some() {
             return true;
@@ -200,7 +212,7 @@ fn js_map_has<K: NativeTrace + 'static, V: NativeTrace + 'static>(
             .iter()
             .position(|(stored, _)| equal(stored, key));
         if let (Some(hash), Some(position)) = (hash, linear_position) {
-            let positions = map.hash_index.entry(hash).or_default();
+            let positions = map.hash_index.buckets.entry(hash).or_default();
             if !positions.contains(&position) { positions.push(position); }
         }
         linear_position.is_some()
@@ -215,7 +227,7 @@ fn js_map_delete<K: NativeTrace + 'static, V: NativeTrace + 'static>(
     let removed = map.with_mut(|map| {
         let entries = &mut map.entries;
         let position = hash
-            .and_then(|hash| map.hash_index.get(&hash))
+            .and_then(|hash| map.hash_index.buckets.get(&hash))
             .and_then(|positions| positions.iter().copied().find(|position| entries.get(*position).is_some_and(|(stored, _)| equal(stored, key))))
             .or_else(|| entries.iter().position(|(stored, _)| equal(stored, key)));
         if let Some(index) = position {

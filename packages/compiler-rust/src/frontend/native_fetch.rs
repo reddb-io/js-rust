@@ -215,7 +215,8 @@ impl Lowerer<'_> {
         if self.bindings.contains_key(&symbol)
             || self.module_bindings.contains_key(&symbol)
             || self.outer.iter().any(|scope| scope.contains_key(&symbol))
-            || !self.standard_fetch_value_type(result)
+            || !(self.standard_fetch_value_type(result)
+                || (symbol == 0 && parameter_abi::is_javascript(node)))
         {
             return Ok(None);
         }

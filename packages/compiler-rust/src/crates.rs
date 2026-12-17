@@ -234,7 +234,7 @@ pub(crate) fn compile(
         );
     }
     drop(plan.root);
-    let mut cargo = Command::new(super::cargo_executable());
+    let mut cargo = super::application_cargo();
     cargo
         .current_dir(&root)
         .args([
@@ -365,7 +365,8 @@ fn large_codegen_unit(source: &str) -> bool {
     let dense_dispatch = body.split("\npub fn ").any(|item| {
         item.len() >= 400_000
             && (item.matches("=>").take(3_000).count() == 3_000
-                || item.matches("native_value_set(").take(3_000).count() == 3_000)
+                || item.matches("native_value_set(").take(3_000).count() == 3_000
+                || item.matches("literal_entries.push(").take(3_000).count() == 3_000)
     });
     dense_dispatch
         || source.len() >= 5_000_000

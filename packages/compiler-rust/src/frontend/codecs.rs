@@ -397,13 +397,22 @@ impl Lowerer<'_> {
         }
         None
     }
-    pub(super) fn codec_new(&mut self, node: Node) -> Result<Option<Expr>, String> {
-        let symbol = self.symbol(node.expression());
-        if self.standard_codec_symbol(symbol).is_some()
-            || (symbol == 0 && parameter_abi::is_javascript(node)
-                && node.expression().kind() == SyntaxKind::Identifier
-                && matches!(node.expression().text(), "TextEncoder" | "TextDecoder"))
+    // Use the same identity for direct construction and a chained call
+    // on the temporary, including plain JavaScript without DOM typings.
+    fn codec_constructor_name(&mut self, node: Node) -> Option<String> {
+        let callee = node.expression();
+        let symbol = self.symbol(callee);
+        if symbol == 0
+            && parameter_abi::is_javascript(node)
+            && callee.kind() == SyntaxKind::Identifier
+            && matches!(callee.text(), "TextEncoder" | "TextDecoder")
         {
+            return Some(callee.text().to_string());
+        }
+        self.standard_codec_symbol(symbol)
+    }
+    pub(super) fn codec_new(&mut self, node: Node) -> Result<Option<Expr>, String> {
+        if self.codec_constructor_name(node).is_some() {
             return self.class_new(node);
         }
         Ok(None)
@@ -939,8 +948,7 @@ impl Lowerer<'_> {
             return None;
         }
         if node.kind() == SyntaxKind::NewExpression {
-            let symbol = self.symbol(node.expression());
-            let name = self.standard_codec_symbol(symbol)?;
+            let name = self.codec_constructor_name(node)?;
             self.codec_class(&name);
             return Some(format!("native_builtin_{name}"));
         }

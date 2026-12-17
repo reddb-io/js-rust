@@ -8132,7 +8132,7 @@ fn independent_crates_reuse_unchanged_bodies_and_relink_edits() {
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("main.ts");
     let target = binary(temp.path(), "incremental graph");
-    let build = |value| {
+    let build = |value, parent: &str| {
         fs::write(
             &input,
             format!("function plus(n: number): number {{ return n + {value}; }} function twice(n: number): number {{ return plus(n) * 2; }} console.log(twice(3));"),
@@ -8143,6 +8143,8 @@ fn independent_crates_reuse_unchanged_bodies_and_relink_edits() {
             .arg(&input)
             .args(["--no-engine", "--crate-bytes", "1048576", "--out"])
             .arg(&target)
+            .env("CARGO_MANIFEST_DIR", temp.path().join(parent))
+            .env("CARGO_PKG_NAME", parent)
             .env("JS_RUST_TRACE_PHASES", "1")
             .output()
             .unwrap();
@@ -8161,10 +8163,10 @@ fn independent_crates_reuse_unchanged_bodies_and_relink_edits() {
         let (built, fresh) = counts.split_once(" fresh=").unwrap();
         (built.parse::<usize>().unwrap(), fresh.parse::<usize>().unwrap())
     };
-    let (cold, _) = build(1);
+    let (cold, _) = build(1, "outer-one");
     assert!(cold >= 3);
-    assert_eq!(build(1), (0, cold));
-    let (built, fresh) = build(2);
+    assert_eq!(build(1, "outer-two"), (0, cold));
+    let (built, fresh) = build(2, "outer-two");
     assert!(built >= 2 && fresh > 0);
     assert_eq!(built + fresh, cold);
 }
@@ -9235,6 +9237,105 @@ fn standalone_javascript_needs_no_project_or_type_annotations() {
 }
 
 #[test]
+fn standalone_javascript_optional_web_storage_probes_keep_reference_errors() {
+    compact::check_js(
+        r#"
+        console.log(typeof localStorage, typeof sessionStorage);
+        const copy = structuredClone({ value: btoa("hello") });
+        console.log(typeof structuredClone, atob(copy.value), typeof AbortController);
+        function shadow(structuredClone) { return structuredClone("own"); }
+        console.log(shadow(s => s + "!"));
+        if (typeof TextEncoder === "function" && typeof TextDecoder === "function") {
+            console.log(new TextDecoder().decode(new TextEncoder().encode("test")));
+        }
+        try { console.log(localStorage); } catch (e) { console.log(e.name); }
+        function local(localStorage) { return localStorage; }
+        console.log(local("lexical"));
+        "#,
+    );
+}
+
+#[test]
+fn standalone_javascript_schedulers_as_values_preserve_order_and_arguments() {
+    compact::check_js(
+        r#"
+        const later = setImmediate;
+        const micro = queueMicrotask.bind(globalThis);
+        const start = setTimeout;
+        const cancel = clearTimeout;
+        const stop = clearImmediate;
+        console.log(typeof later, typeof micro);
+        const handle = start(() => console.log("unexpected"), 1000);
+        cancel(handle);
+        stop(later(() => console.log("unexpected")));
+        later((a, b) => console.log(a + b), 20, 22);
+        micro(() => console.log("micro"));
+        console.log("sync");
+        "#,
+    );
+}
+
+#[test]
+fn standalone_javascript_float16_constructor_reflection_preserves_shadowing() {
+    compact::check_js(
+        r#"
+        const table = {
+            half: typeof Float16Array === "undefined" ? undefined : Float16Array,
+            single: Float32Array
+        };
+        console.log(typeof table.half, table.half.name, table.half.BYTES_PER_ELEMENT);
+        console.log(table.half.prototype.constructor === table.half, table.single !== table.half);
+        function shadow(Float16Array) { return typeof Float16Array; }
+        console.log(shadow(1), shadow("x"));
+        "#,
+    );
+}
+
+#[test]
+fn standalone_javascript_preserves_callable_table_results_across_forwarders() {
+    compact::check_js(
+        r#"
+        /** @returns {number} */
+        function lookup(key) { return read(key); }
+        lookup.labels = { 1: "first", 2: 42 };
+        /** @returns {number} */
+        function read(key) { return lookup.labels[key]; }
+        console.log(lookup(1), lookup(2), lookup(3));
+        lookup.labels[1] = false;
+        console.log(lookup(1));
+        "#,
+    );
+}
+
+#[test]
+fn standalone_javascript_large_properties_keep_order_and_descriptors() {
+    compact::check_js(
+        r#"
+        const values = Object.create(null);
+        for (let i = 0; i < 100; ++i) values['k' + i] = i;
+        for (let i = 0; i < 100; ++i) {
+            const key = 'k' + i;
+            if (i % 3 === 0) delete values[key];
+            else values[key] = values[key] + 1;
+        }
+        Object.defineProperty(values, 'extra', {
+            enumerable: true, configurable: true, get() { return this.k1 + this.k2; }
+        });
+        values.k0 = 300;
+        console.log(values.k30, values.k98, values.extra, Object.keys(values).join(','));
+        delete values.extra;
+        values.extra = 'back';
+        console.log(values.extra, values.k0, values.noSuchKey);
+        let seen = '';
+        function mark(s) { seen += s; return s; }
+        const name = 'a';
+        const literal = { a: mark('x'), b: mark('y'), [name]: mark('z') };
+        console.log(literal.a, literal.b, seen, Object.keys(literal).join(','));
+        "#,
+    );
+}
+
+#[test]
 fn standalone_javascript_inherited_accessors_keep_the_original_receiver() {
     compact::check_js(
         r#"
@@ -9279,6 +9380,48 @@ fn standalone_javascript_optional_call_result_survives_an_inferred_local() {
         }
         "#,
     );
+}
+
+#[test]
+fn standalone_javascript_keeps_transitive_globals_out_of_runtime_inference() {
+    let temp = tempfile::tempdir().unwrap();
+    let pkg = temp.path().join("node_modules/catalog");
+    let types = temp.path().join("node_modules/@types/node");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::create_dir_all(&types).unwrap();
+    fs::write(pkg.join("package.json"), r#"{"main":"index.js","types":"index.d.ts"}"#).unwrap();
+    fs::write(pkg.join("index.js"), "exports.value = 42;").unwrap();
+    fs::write(
+        pkg.join("index.d.ts"),
+        "/// <reference types=\"node\" />\nexport declare const value: Item;",
+    ).unwrap();
+    let ambient = types.join("index.d.ts");
+    fs::write(&ambient, "type Item = number; declare function extraHost(): void;").unwrap();
+    let input = temp.path().join("entry.mjs");
+    fs::write(&input, "import { value } from 'catalog'; console.log(value, typeof extraHost);").unwrap();
+    let target = binary(temp.path(), "plain");
+    let build = |path: &Path| {
+        Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .args(["--no-engine", "--compact", "--out"])
+            .arg(path)
+            .output()
+            .unwrap()
+    };
+    success(&build(&target));
+    let original = Command::new(oracle()).arg(&input).output().unwrap();
+    success(&original);
+    let result = Command::new(&target).output().unwrap();
+    success(&result);
+    assert_eq!(result.stdout, original.stdout);
+    assert_eq!(result.stderr, original.stderr);
+
+    // The same type-only root must still be checked and invalidate the cache.
+    fs::write(&ambient, "type Item = MissingItem;").unwrap();
+    let invalid = build(&binary(temp.path(), "invalid"));
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("MissingItem"));
 }
 
 #[test]

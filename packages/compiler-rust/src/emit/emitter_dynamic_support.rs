@@ -314,18 +314,19 @@ fn native_ordinary_emitter_property(value: &NativeValue, name: &str) -> Option<N
     let (NativeValue::Object(object) | NativeValue::Record(_, object)) = value else {
         return None;
     };
+    // Reject unrelated keys before inspecting the receiver or its prototypes.
+    let index = NATIVE_EMITTER_METHODS
+        .iter()
+        .chain(NATIVE_EMITTER_UNPORTED.iter())
+        .position(|method| *method == name)?;
     let key = runtime::string(name);
     let mut current = object.clone();
     loop {
         if native_has_emitter_methods(&current) {
-            let index = NATIVE_EMITTER_METHODS
-                .iter()
-                .chain(NATIVE_EMITTER_UNPORTED.iter())
-                .position(|method| *method == name)?;
             return Some(NativeValue::EmitterMethod(Box::new(value.clone()), index as u8));
         }
         let level = NativeValue::Object(current.clone());
-        if current.with(|data| data.entries.iter().any(|(entry, _)| entry == &key))
+        if current.with(|data| native_property_index(data, &key).is_some())
             || native_getter_lookup(&level, &key).is_some()
         {
             return None;

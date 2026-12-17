@@ -795,6 +795,28 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+// A compiler launched by cargo test/run inherits metadata for its parent
+// package. Cargo supplies these values afresh to each child build script.
+// Letting the outer values leak into fingerprint checks invalidates shared
+// dependencies when switching between a shell and a Cargo-launched driver.
+fn application_cargo() -> Command {
+    let mut command = Command::new(cargo_executable());
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy().to_ascii_uppercase();
+        if name.starts_with("CARGO_PKG_")
+            || name.starts_with("CARGO_CFG_")
+            || matches!(
+                name.as_str(),
+                "CARGO_MANIFEST_DIR" | "CARGO_MANIFEST_PATH" | "CARGO_MANIFEST_LINKS"
+                    | "CARGO_CRATE_NAME" | "CARGO_BIN_NAME" | "OUT_DIR"
+            )
+        {
+            command.env_remove(key);
+        }
+    }
+    command
+}
+
 fn cargo_executable() -> PathBuf {
     for variable in ["JS_RUST_CARGO", "CARGO"] {
         if let Some(value) = std::env::var_os(variable).filter(|value| !value.is_empty()) {
@@ -950,7 +972,7 @@ fn compile(
     let target = crate::native_target();
     // The only executable used by the compiler is the Rust build toolchain.
     // Offline dependencies are preloaded by the documented Cargo fetch step.
-    let mut command = Command::new(cargo_executable());
+    let mut command = application_cargo();
     command
         .current_dir(work)
         .args([

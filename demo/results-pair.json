@@ -1,0 +1,199 @@
+{
+  "reference": {
+    "args": [
+      "123"
+    ],
+    "stdout": "200 123|pt-BR|&lt;red db&gt;|131|2024-02-29|3600000|application/json|3B|true\n"
+  },
+  "directDependencies": 15,
+  "before": {
+    "sha256": "d55da100ac11dcfc7ce9e753fbca18a384dc701ccbf2357088d982cf70c993a3",
+    "bytes": 64514560,
+    "samples": [
+      {
+        "wallMs": 811.4,
+        "userMs": 750.0,
+        "kernelMs": 31.25,
+        "cpuMs": 781.25,
+        "peakWorkingBytes": 41476096,
+        "peakCommitBytes": 16117760
+      },
+      {
+        "wallMs": 811.71,
+        "userMs": 781.25,
+        "kernelMs": 15.625,
+        "cpuMs": 796.875,
+        "peakWorkingBytes": 41390080,
+        "peakCommitBytes": 15872000
+      },
+      {
+        "wallMs": 813.1,
+        "userMs": 750.0,
+        "kernelMs": 31.25,
+        "cpuMs": 781.25,
+        "peakWorkingBytes": 41394176,
+        "peakCommitBytes": 16015360
+      },
+      {
+        "wallMs": 822.79,
+        "userMs": 734.375,
+        "kernelMs": 31.25,
+        "cpuMs": 765.625,
+        "peakWorkingBytes": 41566208,
+        "peakCommitBytes": 16207872
+      },
+      {
+        "wallMs": 799.6,
+        "userMs": 781.25,
+        "kernelMs": 15.625,
+        "cpuMs": 796.875,
+        "peakWorkingBytes": 41164800,
+        "peakCommitBytes": 15798272
+      },
+      {
+        "wallMs": 795.03,
+        "userMs": 765.625,
+        "kernelMs": 15.625,
+        "cpuMs": 781.25,
+        "peakWorkingBytes": 41148416,
+        "peakCommitBytes": 15802368
+      },
+      {
+        "wallMs": 802.15,
+        "userMs": 750.0,
+        "kernelMs": 15.625,
+        "cpuMs": 765.625,
+        "peakWorkingBytes": 41406464,
+        "peakCommitBytes": 16048128
+      },
+      {
+        "wallMs": 795.7,
+        "userMs": 765.625,
+        "kernelMs": 15.625,
+        "cpuMs": 781.25,
+        "peakWorkingBytes": 41361408,
+        "peakCommitBytes": 15970304
+      },
+      {
+        "wallMs": 795.17,
+        "userMs": 765.625,
+        "kernelMs": 31.25,
+        "cpuMs": 796.875,
+        "peakWorkingBytes": 41627648,
+        "peakCommitBytes": 16064512
+      },
+      {
+        "wallMs": 804.01,
+        "userMs": 734.375,
+        "kernelMs": 31.25,
+        "cpuMs": 765.625,
+        "peakWorkingBytes": 41144320,
+        "peakCommitBytes": 15790080
+      }
+    ],
+    "medians": {
+      "wallMs": 803.0799999999999,
+      "userMs": 757.8125,
+      "kernelMs": 23.4375,
+      "cpuMs": 781.25,
+      "peakWorkingBytes": 41392128.0,
+      "peakCommitBytes": 15992832.0
+    },
+    "maxWorkingBytes": 41627648
+  },
+  "after": {
+    "sha256": "bfad9912f1e020a0ce0555967f5a6c2ceff84d633497689470683fd7397ef99e",
+    "bytes": 61209088,
+    "samples": [
+      {
+        "wallMs": 407.88,
+        "userMs": 390.625,
+        "kernelMs": 0.0,
+        "cpuMs": 390.625,
+        "peakWorkingBytes": 41205760,
+        "peakCommitBytes": 16162816
+      },
+      {
+        "wallMs": 406.74,
+        "userMs": 359.375,
+        "kernelMs": 15.625,
+        "cpuMs": 375.0,
+        "peakWorkingBytes": 40931328,
+        "peakCommitBytes": 16007168
+      },
+      {
+        "wallMs": 403.84,
+        "userMs": 343.75,
+        "kernelMs": 31.25,
+        "cpuMs": 375.0,
+        "peakWorkingBytes": 40120320,
+        "peakCommitBytes": 15732736
+      },
+      {
+        "wallMs": 404.49,
+        "userMs": 375.0,
+        "kernelMs": 31.25,
+        "cpuMs": 406.25,
+        "peakWorkingBytes": 40706048,
+        "peakCommitBytes": 15945728
+      },
+      {
+        "wallMs": 403.23,
+        "userMs": 375.0,
+        "kernelMs": 31.25,
+        "cpuMs": 406.25,
+        "peakWorkingBytes": 40615936,
+        "peakCommitBytes": 15724544
+      },
+      {
+        "wallMs": 399.04,
+        "userMs": 390.625,
+        "kernelMs": 15.625,
+        "cpuMs": 406.25,
+        "peakWorkingBytes": 40595456,
+        "peakCommitBytes": 15773696
+      },
+      {
+        "wallMs": 410.43,
+        "userMs": 375.0,
+        "kernelMs": 0.0,
+        "cpuMs": 375.0,
+        "peakWorkingBytes": 40472576,
+        "peakCommitBytes": 15646720
+      },
+      {
+        "wallMs": 401.96,
+        "userMs": 343.75,
+        "kernelMs": 31.25,
+        "cpuMs": 375.0,
+        "peakWorkingBytes": 40271872,
+        "peakCommitBytes": 15441920
+      },
+      {
+        "wallMs": 406.68,
+        "userMs": 375.0,
+        "kernelMs": 31.25,
+        "cpuMs": 406.25,
+        "peakWorkingBytes": 40468480,
+        "peakCommitBytes": 15806464
+      },
+      {
+        "wallMs": 406.7,
+        "userMs": 390.625,
+        "kernelMs": 0.0,
+        "cpuMs": 390.625,
+        "peakWorkingBytes": 40341504,
+        "peakCommitBytes": 15544320
+      }
+    ],
+    "medians": {
+      "wallMs": 405.58500000000004,
+      "userMs": 375.0,
+      "kernelMs": 23.4375,
+      "cpuMs": 390.625,
+      "peakWorkingBytes": 40534016.0,
+      "peakCommitBytes": 15753216.0
+    },
+    "maxWorkingBytes": 41205760
+  }
+}

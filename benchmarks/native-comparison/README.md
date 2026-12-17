@@ -1,6 +1,6 @@
 # Native comparison benchmark
 
-The [orders integration demo](../../demo/README.md) compares one application that combines 15 npm dependencies across Node SEA, Bun and js-rust. It checks the standalone programs against the same source and records memory, build time, file size and process latency.
+The [orders integration demo](../../demo/README.md) compares one application that combines 30 npm dependencies across Node SEA, Bun and js-rust. It checks the standalone programs against the same source and records build memory, cache reuse, build time, file size, startup latency, process CPU time and peak working set.
 
 The [library size comparison](library-sizes/README.md) measures standalone executables for eight library workloads and CLIs. It includes the measured byte counts, verification scope and build failures.
 
