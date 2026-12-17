@@ -36,7 +36,7 @@ struct Ephemeron {
 
 trait EphemeronTable {
     fn snapshot(&self, output: &mut Vec<Ephemeron>);
-    fn retain_live(&self, live: &HashSet<usize>);
+    fn retain_live(&self, live: &dyn Fn(&WeakKey) -> bool);
 }
 
 impl<V: HeapValue> EphemeronTable for WeakEntries<V> {
@@ -53,10 +53,10 @@ impl<V: HeapValue> EphemeronTable for WeakEntries<V> {
             });
         }
     }
-    fn retain_live(&self, live: &HashSet<usize>) {
+    fn retain_live(&self, live: &dyn Fn(&WeakKey) -> bool) {
         self.entries
             .borrow_mut()
-            .retain(|_, entry| live.contains(&entry.owner.id) && live.contains(&entry.key.id));
+            .retain(|_, entry| live(&entry.owner) && live(&entry.key));
     }
 }
 
@@ -100,7 +100,7 @@ fn weak_map_snapshot() -> Vec<Ephemeron> {
     result
 }
 
-fn weak_map_retain_live(live: &HashSet<usize>) {
+fn weak_map_retain_live(live: &dyn Fn(&WeakKey) -> bool) {
     WEAK_TABLES.with(|tables| {
         for table in tables.borrow().values() {
             table.table.retain_live(live);
@@ -111,6 +111,9 @@ fn weak_map_retain_live(live: &HashSet<usize>) {
 pub fn weak_map_set<V: HeapValue>(owner: &WeakKey, key: &WeakKey, value: V) {
     if !owner.alive() || !key.alive() {
         return;
+    }
+    if let Some(node) = key.node.upgrade() {
+        node.mark_weak_key();
     }
     let table = weak_table::<V>();
     let mut entries = table.entries.borrow_mut();
@@ -129,7 +132,14 @@ pub fn weak_map_set<V: HeapValue>(owner: &WeakKey, key: &WeakKey, value: V) {
     );
 }
 
-pub fn weak_map_get<V: HeapValue>(owner: &WeakKey, key: &WeakKey) -> Option<V> {
+/// Project only the requested metadata while borrowing the table. The
+/// projection must not run user code or mutate this table. Callers release
+/// this borrow before invoking accessors.
+pub fn weak_map_project<V: HeapValue, R>(
+    owner: &WeakKey,
+    key: &WeakKey,
+    project: impl FnOnce(&V) -> R,
+) -> Option<R> {
     if !owner.alive() || !key.alive() {
         return None;
     }
@@ -137,7 +147,11 @@ pub fn weak_map_get<V: HeapValue>(owner: &WeakKey, key: &WeakKey) -> Option<V> {
         .entries
         .borrow()
         .get(&(owner.id, key.id))
-        .map(|entry| entry.value.clone())
+        .map(|entry| project(&entry.value))
+}
+
+pub fn weak_map_get<V: HeapValue>(owner: &WeakKey, key: &WeakKey) -> Option<V> {
+    weak_map_project::<V, _>(owner, key, Clone::clone)
 }
 
 pub fn weak_map_has<V: HeapValue>(owner: &WeakKey, key: &WeakKey) -> bool {

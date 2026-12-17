@@ -25,7 +25,7 @@ assert(!existsSync(reportPath), 'Choose a new output directory');
 mkdirSync(out, { recursive: true });
 const env = { ...process.env, JS_RUST_LIMIT_MEMORY: '3800M', CARGO_BUILD_JOBS: '1',
   JS_RUST_TRANSLATION_CACHE: '1', NODE_ENV: 'production', NO_COLOR: '1' };
-for (const key of ['FORCE_COLOR', 'NODE_OPTIONS', 'NODE_PATH', 'JS_RUST_TRACE_PHASES', 'JS_RUST_FUNCTION_PROFILE_OUT']) delete env[key];
+for (const key of ['FORCE_COLOR', 'NODE_OPTIONS', 'NODE_PATH', 'JS_RUST_TRACE_PHASES', 'JS_RUST_TRACE_GC', 'JS_RUST_FUNCTION_PROFILE_OUT']) delete env[key];
 const sha = data => createHash('sha256').update(data).digest('hex');
 const hashFile = file => sha(readFileSync(file));
 const ms = t => Number(t.toFixed(2));
@@ -109,7 +109,7 @@ const imported = new Set();
 for (const name of ['index.mjs', 'order.cjs']) {
   const source = readFileSync(join(here, name), 'utf8');
   for (const match of source.matchAll(/(?:from |require\()['"]([^'"]+)['"]/g)) {
-    if (!match[1].startsWith('.')) imported.add(match[1].split('/')[0]);
+    if (!match[1].startsWith('.') && !match[1].startsWith('node:')) imported.add(match[1].split('/')[0]);
   }
 }
 assert.equal(imported.size, 30);

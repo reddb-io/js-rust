@@ -1,0 +1,32 @@
+{
+  "warmup": 20,
+  "orders": 100,
+  "scope": "Whole process including exit",
+  "beforeCollectorChange": {
+    "compilerSha256": "532e8ec8dd12cf5a929dfa93ed4d038eaa589729e4e1e434d1b7d57c18a9a99d",
+    "exeSha256": "8276c0a83276b8ad06af4649b17b375b808ed82bb1c212d8a859c8b49e614f3e",
+    "collections": 361,
+    "elapsedUs": 4463754,
+    "nodesTraced": 2955350,
+    "maxNodesPerPass": 17731,
+    "maxWeakEntries": 1450
+  },
+  "afterCollectorChange": {
+    "compilerSha256": "93fdc01fd4bdbc4c9c4b67ab3e61be6fc2c41b9b1440a353ff0a0762731dd86a",
+    "exeSha256": "8bcd8704949ceab8d14b84d75f55bd71c17763721309d819f948e1569df0c3a7",
+    "collections": 50,
+    "elapsedUs": 302170,
+    "nodesTraced": 510811,
+    "maxNodesPerPass": 17731,
+    "maxWeakEntries": 1482
+  },
+  "afterDispatchChange": {
+    "compilerSha256": "bf81a6e7346905aa2cbe1acc9c02b3c8a7cd07d59144dc0cafb90fb062894336",
+    "exeSha256": "441d334a19e98338c6b5d22c2a6460bfbba54712039eae78e787f692ae3b7ba8",
+    "collections": 26,
+    "elapsedUs": 179674,
+    "nodesTraced": 294689,
+    "maxNodesPerPass": 17731,
+    "maxWeakEntries": 1642
+  }
+}

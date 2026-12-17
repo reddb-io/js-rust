@@ -475,7 +475,7 @@ impl Lowerer<'_> {
         &mut self,
         declaration: Node,
     ) -> Result<Option<Type>, String> {
-        if !declaration.type_().is_nil() || declaration.initializer().is_nil() {
+        if declaration.initializer().is_nil() {
             return Ok(None);
         }
         let initializer = receivers::reference_node(declaration.initializer());
@@ -494,6 +494,18 @@ impl Lowerer<'_> {
             .or_else(|| self.outer.iter().rev().find_map(|scope| scope.get(&symbol)))
             .map(|local| local.r#type.clone())
             .or_else(|| self.var_types.get(&symbol).cloned());
+        // A numeric typed-array read can miss even with a checked number
+        // annotation. Keep its actual tag in the binding, as we already do
+        // for the return value of a function forwarding the same read.
+        if matches!(storage, Some(Type::Bytes { .. }))
+            && self.ty(declaration.name()).ok() == Some(Type::F64)
+            && self.ty(initializer.argument_expression()).ok() == Some(Type::F64)
+        {
+            return self.undefined_storage_type(Type::F64, initializer).map(Some);
+        }
+        if !declaration.type_().is_nil() {
+            return Ok(None);
+        }
         match storage {
             Some(Type::Array { elem })
                 if matches!(

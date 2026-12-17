@@ -12128,7 +12128,7 @@ catch (error: any) { const message: string = error.message; console.log(message.
 }
 
 #[test]
-fn getter_only_assignment_refuses_unrepresented_strictness_without_mutating() {
+fn getter_only_assignment_in_a_script_matches_node_without_mutating() {
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
     let input = temp.path().join("main.ts");
@@ -12139,7 +12139,7 @@ fn getter_only_assignment_refuses_unrepresented_strictness_without_mutating() {
 const target: any = {};
 Object.defineProperty(target, 'field', { get() { return 9; } });
 try { target.field = 3; }
-catch (error: any) { console.log(String(error.message).includes('JSR1031')); }
+catch (error: any) { console.log(error instanceof TypeError); }
 console.log(Number(target.field));
 "#,
     )
@@ -12157,10 +12157,14 @@ console.log(Number(target.field));
         .output()
         .unwrap();
     success(&result);
-    assert_eq!(
-        String::from_utf8_lossy(&result.stdout).replace("\r\n", "\n"),
-        "true\n9\n"
-    );
+    let expected = Command::new(oracle())
+        .arg(&input)
+        .env("NODE_NO_WARNINGS", "1")
+        .output()
+        .unwrap();
+    success(&expected);
+    assert_eq!(result.stdout, expected.stdout);
+    assert_eq!(result.stderr, expected.stderr);
 }
 
 #[test]
@@ -12221,6 +12225,50 @@ for (const descriptor of cases) {
 }
 
 #[test]
+fn typed_descriptor_and_byte_reads_match_node() {
+    let temp = tempfile::tempdir().unwrap();
+    metadata_project(temp.path());
+    let input = temp.path().join("main.mts");
+    let target = binary(temp.path(), "descriptor-positive");
+    fs::write(
+        &input,
+        r#"
+import { closeSync, openSync } from 'node:fs';
+const path = 'descriptor-fixture';
+closeSync(openSync(path, 'w', 0o600));
+closeSync(openSync(path, 0));
+const flags = 'r';
+closeSync(openSync(path, flags));
+const bytes = new Uint8Array(1);
+const value: number = bytes[99];
+function read(bytes: Uint8Array): number { return bytes[99]; }
+console.log(value, read(bytes), bytes[0]);
+"#,
+    )
+    .unwrap();
+    let built = Command::new(compiler())
+        .arg("build")
+        .arg(&input)
+        .args(["--no-engine", "--out"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    success(&built);
+    let run = |name: &str, command: &mut Command| {
+        let dir = temp.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        let result = command.current_dir(&dir).output().unwrap();
+        success(&result);
+        assert!(dir.join("descriptor-fixture").is_file());
+        result
+    };
+    let expected = run("node", Command::new(oracle()).arg(&input).env("NODE_NO_WARNINGS", "1"));
+    let result = run("rust", Command::new(&target).env("JS_RUST_RUST_HEAP_AUDIT", "1"));
+    assert_eq!(result.stdout, expected.stdout);
+    assert_eq!(result.stderr, expected.stderr);
+}
+
+#[test]
 fn descriptor_boundaries_preserve_existing_artifacts() {
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
@@ -12228,9 +12276,6 @@ fn descriptor_boundaries_preserve_existing_artifacts() {
     let target = binary(temp.path(), "descriptor-boundary");
     for source in [
         "openSync('unused', 'rs');",
-        "openSync('unused', 0);",
-        "const flags = 'r'; openSync('unused', flags);",
-        "openSync('unused', 'w', 0o600);",
         "openSync(new Uint8Array(1), 'r');",
         "closeSync('1');",
         "closeSync(1, 2);",
@@ -12238,8 +12283,6 @@ fn descriptor_boundaries_preserve_existing_artifacts() {
         "readSync(1, new Uint8Array(1), 0, 1, 1n);",
         "readSync(1, new Uint16Array(1), 0, 1, 0);",
         "const bytes = new Uint8Array(1); console.log(bytes['0']);",
-        "const bytes = new Uint8Array(1); const value: number = bytes[99]; console.log(value);",
-        "function bad(bytes: Uint8Array): number { return bytes[99]; } bad(new Uint8Array(1));",
     ] {
         fs::write(
             &input,

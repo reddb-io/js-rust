@@ -1,5 +1,7 @@
 trait DynNode {
     fn id(&self) -> usize;
+    fn mark_weak_key(&self);
+    fn collection_slot(&self) -> &Cell<usize>;
     fn clear_candidate(&self);
     fn trace(&self, tracer: &mut Tracer<'_>);
     fn clear_edges(&self);
@@ -13,6 +15,7 @@ thread_local! {
     static LIVE_NODES: Cell<usize> = const { Cell::new(0) };
     static CYCLE_CANDIDATES: RefCell<Vec<DynNodeWeak>> = const { RefCell::new(Vec::new()) };
     static CYCLE_DROPS: Cell<usize> = const { Cell::new(0) };
+    static CYCLE_BUDGET: Cell<(usize, usize)> = const { Cell::new((CYCLE_PRESSURE_THRESHOLD, 0)) };
     static CYCLE_PRUNE_AT: Cell<usize> = const { Cell::new(CYCLE_PRESSURE_THRESHOLD) };
     static EXCEPTION_SLOT: RefCell<Option<Rc<dyn Any>>> = const { RefCell::new(None) };
     static PROCESS_ARGV: RefCell<Option<JsArray<JsString>>> = const { RefCell::new(None) };

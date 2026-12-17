@@ -24,14 +24,17 @@ fn native_getter_registry(store: &runtime::Gc<NativeRecordData>) -> NativeGetter
     runtime::weak_map_get::<NativeGetters>(&key, &key).unwrap_or_default()
 }
 fn native_getter_registry_key(value: &NativeValue) -> Option<runtime::WeakKey> {
-    native_getter_store(value)
+    if let NativeValue::Object(store) | NativeValue::Record(_, store) = value {
+        return Some(runtime::WeakKey::new(store));
+    }
+    native_function_properties(value)
         .map(|store| runtime::WeakKey::new(&store))
         .or_else(|| native_instance_accessor_key(value))
 }
 fn native_object_frozen(value: &NativeValue) -> bool {
     native_getter_registry_key(value).is_some_and(|key| {
-        runtime::weak_map_get::<NativeGetters>(&key, &key)
-            .is_some_and(|registry| registry.frozen)
+        runtime::weak_map_project::<NativeGetters, _>(&key, &key, |registry| registry.frozen)
+            .unwrap_or(false)
     })
 }
 fn native_is_frozen_value(value: NativeValue) -> bool {
@@ -119,12 +122,15 @@ fn native_getter_lookup(
     if !NATIVE_HAS_GETTERS.with(|flag| flag.get()) {
         return None;
     }
+    if let NativeValue::Object(store) | NativeValue::Record(_, store) = value
+        && !store.was_weak_key()
+    {
+        return None;
+    }
     let weak = native_getter_registry_key(value)?;
-    runtime::weak_map_get::<NativeGetters>(&weak, &weak)
-        .unwrap_or_default()
-        .properties
-        .get(&runtime::PropertyKey::String(key.clone()))
-        .cloned()
+    runtime::weak_map_project::<NativeGetters, _>(&weak, &weak, |registry| {
+        registry.properties.get(&runtime::PropertyKey::String(key.clone())).cloned()
+    })?
 }
 fn native_getter_read(value: &NativeValue, key: &runtime::JsString) -> Option<NativeValue> {
     if key == "locked" {
@@ -161,12 +167,12 @@ fn native_getter_read(value: &NativeValue, key: &runtime::JsString) -> Option<Na
             _ => return None,
         });
     }
-    native_getter_read_with_receiver(value, key, value.clone())
+    native_getter_read_with_receiver(value, key, value)
 }
 fn native_getter_read_with_receiver(
     value: &NativeValue,
     key: &runtime::JsString,
-    receiver: NativeValue,
+    receiver: &NativeValue,
 ) -> Option<NativeValue> {
     match native_getter_lookup(value, key)? {
         runtime::OrdinaryProperty::Accessor(property) => {
@@ -175,7 +181,7 @@ fn native_getter_read_with_receiver(
             } else {
                 Some(native_value_call_with_this(
                     property.get,
-                    receiver,
+                    receiver.clone(),
                     vec![],
                     "getter",
                 ))
@@ -185,20 +191,20 @@ fn native_getter_read_with_receiver(
     }
 }
 fn native_getter_write(value: &NativeValue, key: &runtime::JsString, field: NativeValue) -> bool {
-    native_getter_write_with_receiver(value, key, field, value.clone())
+    native_getter_write_with_receiver(value, key, field, value)
 }
 fn native_getter_write_with_receiver(
     value: &NativeValue,
     key: &runtime::JsString,
     field: NativeValue,
-    receiver: NativeValue,
+    receiver: &NativeValue,
 ) -> bool {
     match native_getter_lookup(value, key) {
         Some(runtime::OrdinaryProperty::Accessor(property)) => {
             if matches!(property.set, NativeValue::Undefined) {
                 runtime::throw_type_error(format!("Cannot set property {} which has only a getter", key));
             }
-            native_value_call_with_this(property.set, receiver, vec![field], "setter");
+            native_value_call_with_this(property.set, receiver.clone(), vec![field], "setter");
             true
         }
         Some(runtime::OrdinaryProperty::Data(property)) => {
@@ -251,10 +257,8 @@ fn native_getter_delete(value: &NativeValue, key: &runtime::JsString) -> bool {
 }
 fn native_getter_own_keys(value: &NativeValue) -> Vec<runtime::JsString> {
     let Some(key) = native_getter_registry_key(value) else { return Vec::new() };
-    runtime::weak_map_get::<NativeGetters>(&key, &key)
+    runtime::weak_map_project::<NativeGetters, _>(&key, &key, |registry| registry.properties.own_keys(false))
         .unwrap_or_default()
-        .properties
-        .own_keys(false)
         .into_iter()
         .filter_map(|key| match key {
             runtime::PropertyKey::String(key) => Some(key),
@@ -274,11 +278,9 @@ fn native_getter_has_any(value: &NativeValue) -> bool {
         return false;
     }
     native_getter_registry_key(value).is_some_and(|key| {
-        !runtime::weak_map_get::<NativeGetters>(&key, &key)
-            .unwrap_or_default()
-            .properties
-            .own_keys(false)
-            .is_empty()
+        runtime::weak_map_project::<NativeGetters, _>(&key, &key, |registry| {
+            !registry.properties.own_keys(false).is_empty()
+        }).unwrap_or(false)
     })
 }
 fn native_own_property_descriptor(target: NativeValue, key: NativeValue) -> NativeValue {
@@ -684,8 +686,9 @@ fn native_symbol_accessor(
         return None;
     }
     let weak = runtime::WeakKey::new(object);
-    runtime::weak_map_get::<NativeGetters>(&weak, &weak)
-        .and_then(|registry| registry.properties.get(key).cloned())
+    runtime::weak_map_project::<NativeGetters, _>(&weak, &weak, |registry| {
+        registry.properties.get(key).cloned()
+    })?
 }
 /// [[Get]] for a symbol key: own accessor or data, then the prototype
 /// chain, with `receiver` as `this` for inherited getters.

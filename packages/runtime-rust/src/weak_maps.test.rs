@@ -216,3 +216,20 @@ fn weak_map_index_keeps_owners_separate_and_ignores_dead_keys() {
     collect_cycles();
     assert!(weak_map_snapshot().is_empty());
 }
+
+#[test]
+fn weak_map_projection_releases_borrow_before_reentrant_update() {
+    collect_cycles();
+    let object = node();
+    let key = WeakKey::new(&object);
+    assert!(!object.was_weak_key());
+    weak_map_set(&key, &key, 4.0);
+    assert!(object.clone().was_weak_key());
+    let projected = weak_map_project::<f64, _>(&key, &key, |value| value + 1.0);
+    assert_eq!(projected, Some(5.0));
+    weak_map_set(&key, &key, 19.0);
+    assert_eq!(weak_map_get::<f64>(&key, &key), Some(19.0));
+    drop(object);
+    assert_eq!(weak_map_project::<f64, _>(&key, &key, |_| 1), None);
+    collect_cycles();
+}

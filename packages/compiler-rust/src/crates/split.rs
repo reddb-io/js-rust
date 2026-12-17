@@ -21,6 +21,7 @@ pub(super) struct Bridge {
 }
 pub(super) struct Plan {
     pub libs: Vec<String>,
+    pub dense_units: BTreeSet<usize>,
     pub bridges: Vec<Bridge>,
     pub root: String,
     pub imports: usize,
@@ -36,6 +37,7 @@ struct Body<'a> {
 
 #[derive(Default)]
 struct Unit {
+    dense: bool,
     src: String,
     imports: BTreeSet<usize>,
 }
@@ -281,6 +283,12 @@ pub(super) fn partition(
                     .to_owned(),
             );
         }
+        // The shared crate interleaves generic functions, impls, and types.
+        // Preserve real item boundaries instead of attributing every match
+        // arm between two free functions to one giant dispatch table.
+        if compact && item.kind == "impl" {
+            types.dense |= super::dense_item(item.text);
+        }
         if item.kind != "fn" {
             return expose(&item, &mut types.src);
         }
@@ -298,6 +306,7 @@ pub(super) fn partition(
                 .trim_start()
                 .starts_with('<')
         {
+            types.dense |= compact && super::dense_item(item.text);
             return expose(&item, &mut types.src);
         }
         while ranges.peek().is_some_and(|r| r.body.end <= item.start) {
@@ -340,6 +349,7 @@ pub(super) fn partition(
             }
             let body = &mut bodies[id];
             if aliases.contains(body.name) {
+                units[0].dense |= compact && super::dense_item(body.source);
                 let at = body
                     .source
                     .find(body.signature)
@@ -361,6 +371,7 @@ pub(super) fn partition(
                     units.len() - 1
                 }
             };
+            units[index].dense |= compact && super::dense_item(body.source);
             body.owner = index;
             if ids.insert(body.name, id).is_some() {
                 return Err(format!("duplicate function {}", body.name));
@@ -449,6 +460,9 @@ pub(super) fn partition(
     root.push_str(&entry.src.replacen('{', &format!("{{\n{connect}"), 1));
     Ok(Plan {
         libs,
+        dense_units: units.iter().enumerate()
+            .filter_map(|(index, unit)| unit.dense.then_some(index))
+            .collect(),
         bridges,
         root,
         imports,

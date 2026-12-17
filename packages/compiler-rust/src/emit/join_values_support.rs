@@ -46,7 +46,7 @@ fn native_join_property(
             "js-rust: object string conversion prototype is not supported yet".into(),
         ),
     };
-    if let Some(value) = native_getter_read_with_receiver(&current, key, receiver.clone()) {
+    if let Some(value) = native_getter_read_with_receiver(&current, key, receiver) {
         return Some(value);
     }
     if let Some(value) = object.with(|data| {

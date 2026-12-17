@@ -40,6 +40,7 @@ fn source_contracts_are_unique_and_bind_only_implemented_operations() {
                     include_str!("../emit/system_metrics_support.rs"),
                     include_str!("../emit/readline_support.rs"),
                     include_str!("../emit/path_parse_support.rs"),
+                    include_str!("../emit/legacy_url_support.rs"),
                     include_str!("../emit/util_inherits_support.rs"),
                     include_str!("../emit/zlib_handle_support.rs"),
                 );

@@ -39,7 +39,7 @@ fn native_prototype_get(
     if matches!(prototype, NativeValue::Null) {
         return NativeValue::Undefined;
     }
-    if let Some(found) = native_getter_read_with_receiver(&prototype, key, receiver.clone()) {
+    if let Some(found) = native_getter_read_with_receiver(&prototype, key, &receiver) {
         return found;
     }
     if let NativeValue::Object(object) | NativeValue::Record(_, object) = &prototype {
@@ -134,7 +134,7 @@ fn native_value_set(value: NativeValue, key: runtime::JsString, field: NativeVal
         while let Some(prototype) = next {
             match native_getter_lookup(&prototype, &key) {
                 Some(runtime::OrdinaryProperty::Accessor(_)) => {
-                    native_getter_write_with_receiver(&prototype, &key, field, value.clone());
+                    native_getter_write_with_receiver(&prototype, &key, field, &value);
                     return;
                 }
                 Some(runtime::OrdinaryProperty::Data(property)) => {

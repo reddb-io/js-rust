@@ -165,7 +165,7 @@ pub(crate) fn compile(
     let mut deps_by_part = Vec::with_capacity(count);
     let mut large_parts = Vec::new();
     for (i, src) in plan.libs.into_iter().enumerate() {
-        if compact && large_codegen_unit(&src) {
+        if compact && (plan.dense_units.contains(&i) || large_codegen_unit(&src)) {
             large_parts.push(i);
         }
         let name = format!("{base}_p{i}");
@@ -346,6 +346,15 @@ pub(crate) fn compile(
     Ok(dest)
 }
 
+// Only one large function or impl should trigger this guard. LLVM may
+// exhaust its stack optimizing a dense match or thousands of writes.
+fn dense_item(item: &str) -> bool {
+    item.len() >= 400_000
+        && (item.matches("=>").take(3_000).count() == 3_000
+            || item.matches("native_value_set(").take(3_000).count() == 3_000
+            || item.matches("literal_entries.push(").take(3_000).count() == 3_000)
+}
+
 // Count the entire translation unit including typed imports. LLVM sees the
 // shared layouts and large dispatch tables even when the body budget is met.
 // Small accessors can be optimized cheaply. Very large bodies with thousands
@@ -357,19 +366,7 @@ fn large_codegen_unit(source: &str) -> bool {
     let body = source
         .split_once("pub struct JsLinks_")
         .map_or(source, |(s, _)| s);
-    // A dense dispatch function among ordinary helpers can dominate LLVM's
-    // memory even if the total library is well below the byte budget.
-    // A JS object literal (including imported JSON) may produce thousands
-    // of consecutive property writes in one function without any match
-    // arms. LLVM can exhaust its optimizer stack even in a small crate.
-    let dense_dispatch = body.split("\npub fn ").any(|item| {
-        item.len() >= 400_000
-            && (item.matches("=>").take(3_000).count() == 3_000
-                || item.matches("native_value_set(").take(3_000).count() == 3_000
-                || item.matches("literal_entries.push(").take(3_000).count() == 3_000)
-    });
-    dense_dispatch
-        || source.len() >= 5_000_000
+    source.len() >= 5_000_000
         || (source.len() >= 3_000_000
             && body.len() >= 1_750_000
             && body.matches("\npub fn ").count() < 150
@@ -385,7 +382,7 @@ mod profile_tests {
             " ".repeat(1_700_000),
             "a => 1, ".repeat(55_000)
         );
-        assert!(super::large_codegen_unit(&dense));
+        assert!(super::dense_item(&dense));
         let tiny = "\npub fn get() -> i32 { 1 }".repeat(100_000);
         assert!(!super::large_codegen_unit(&tiny));
         assert!(!super::large_codegen_unit("fn main() {}"));
@@ -395,8 +392,27 @@ mod profile_tests {
     fn compact_profile_limits_large_object_initializers_per_function() {
         let write = format!("native_value_set(object.clone(), key, value);{}", " ".repeat(100));
         let init = format!("\npub fn init() {{ {} }}", write.repeat(3_100));
-        assert!(super::large_codegen_unit(&init));
+        assert!(super::dense_item(&init));
         let small = format!("\npub fn init() {{ {} }}", write.repeat(100));
+        assert!(!super::dense_item(&small));
         assert!(!super::large_codegen_unit(&small.repeat(31)));
+    }
+
+    #[test]
+    fn shared_impls_are_counted_independently() {
+        let mut source = String::from("fn get<T>(v:T)->T { v }\n");
+        for i in 0..1000 {
+            source.push_str(&format!(
+                "impl Trace for R{i} {{ fn trace(&self) {{ match 0 {{ 0=>(), 1=>(), 2=>(), _=>() }} {} }} }}\n",
+                " ".repeat(420)
+            ));
+        }
+        source.push_str("fn main() { get(0); }");
+        let plan = super::split::partition(&source, 1_000_000, &[], true).unwrap();
+        assert!(plan.dense_units.is_empty());
+        let writes = "literal_entries.push((key, value));".repeat(12_000);
+        let source = format!("fn init() {{ {writes} }} fn main() {{ init() }}");
+        let plan = super::split::partition(&source, 1_000_000, &[], true).unwrap();
+        assert_eq!(plan.dense_units.into_iter().collect::<Vec<_>>(), [1]);
     }
 }

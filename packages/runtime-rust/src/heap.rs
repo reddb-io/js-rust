@@ -25,6 +25,8 @@ pub trait ClearEdges {
 struct Node<T> {
     id: usize,
     candidate: Cell<bool>,
+    weak_key: Cell<bool>,
+    collection_slot: Cell<usize>,
     value: RefCell<T>,
 }
 
@@ -34,6 +36,14 @@ where
 {
     fn id(&self) -> usize {
         self.id
+    }
+
+    fn mark_weak_key(&self) {
+        self.weak_key.set(true);
+    }
+
+    fn collection_slot(&self) -> &Cell<usize> {
+        &self.collection_slot
     }
 
     fn clear_candidate(&self) {
@@ -87,6 +97,8 @@ where
             inner: Some(Rc::new(Node {
                 id,
                 candidate: Cell::new(false),
+                weak_key: Cell::new(false),
+                collection_slot: Cell::new(usize::MAX),
                 value: RefCell::new(value),
             })),
         }
@@ -102,6 +114,12 @@ where
 
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(self.rc(), other.rc())
+    }
+
+    /// A negative result rules out all WeakMap metadata without creating
+    /// a weak handle. Deleting an entry keeps this conservative hint set.
+    pub fn was_weak_key(&self) -> bool {
+        self.rc().weak_key.get()
     }
 
     pub fn identity(&self) -> usize {
@@ -208,8 +226,16 @@ const CYCLE_PRESSURE_THRESHOLD: usize = 4096;
 /// repeated access to one object still schedules collection at the next
 /// safe point, without retaining one Weak allocation per operation.
 pub fn collect_cycles_if_pressured() -> usize {
-    let pressured = CYCLE_DROPS.with(|count| count.get() >= CYCLE_PRESSURE_THRESHOLD);
-    if pressured { collect_cycles() } else { 0 }
+    let drops = CYCLE_DROPS.with(Cell::get);
+    if drops < CYCLE_PRESSURE_THRESHOLD {
+        return 0;
+    }
+    let (budget, previous_live) = CYCLE_BUDGET.with(Cell::get);
+    if drops >= budget || live_heap_objects().saturating_sub(previous_live) >= CYCLE_PRESSURE_THRESHOLD {
+        collect_cycles()
+    } else {
+        0
+    }
 }
 
 /// Collect cycles reachable from handles whose reference count decreased.
@@ -219,135 +245,133 @@ pub fn collect_cycles_if_pressured() -> usize {
 /// then clears edges only in the unmarked remainder. Working references are
 /// explicitly discounted, so the collector itself never keeps garbage live.
 pub fn collect_cycles() -> usize {
+    let trace_start = std::env::var_os("JS_RUST_TRACE_GC").map(|_| std::time::Instant::now());
     let candidates = CYCLE_CANDIDATES.with(|buffer| std::mem::take(&mut *buffer.borrow_mut()));
     CYCLE_DROPS.with(|count| count.set(0));
     CYCLE_PRUNE_AT.with(|next| next.set(CYCLE_PRESSURE_THRESHOLD));
-    let mut nodes = Vec::<DynNodeRc>::new();
-    let mut positions = HashMap::<usize, usize>::new();
-    let mut queue = VecDeque::<DynNodeRc>::new();
+    // Keep exactly one strong handle per node. The slot stored on the node
+    // is only a hint, validated against this pass even after an early exit.
+    let mut nodes = Vec::<DynNodeRc>::with_capacity(candidates.len());
+    let mut incoming = Vec::<usize>::with_capacity(candidates.len());
+    let mut edges = Vec::new();
+    let mut offsets = vec![0usize];
 
-    let ephemerons = weak_map_snapshot();
-    let weak_edges = ephemerons.iter().flat_map(|entry| {
-        [entry.owner.node.clone(), entry.key.node.clone()]
-            .into_iter()
-            .chain(entry.edges.iter().cloned())
-    });
-    for candidate in candidates.into_iter().chain(weak_edges) {
+    fn register(node: DynNodeRc, nodes: &mut Vec<DynNodeRc>, incoming: &mut Vec<usize>) -> usize {
+        let slot = node.collection_slot();
+        if nodes.get(slot.get()).is_some_and(|existing| existing.id() == node.id()) {
+            return slot.get();
+        }
+        let index = nodes.len();
+        slot.set(index);
+        node.clear_candidate();
+        nodes.push(node);
+        incoming.push(0);
+        index
+    }
+
+    for candidate in candidates {
         if let Some(node) = candidate.upgrade() {
-            node.clear_candidate();
-            if positions.contains_key(&node.id()) {
-                continue;
-            }
-            positions.insert(node.id(), nodes.len());
-            nodes.push(node.clone());
-            queue.push_back(node);
+            register(node, &mut nodes, &mut incoming);
         }
     }
 
-    while let Some(node) = queue.pop_front() {
-        node.trace(&mut Tracer {
-            visit: &mut |child| {
-                let Some(child) = child.upgrade() else {
-                    return;
-                };
-                if positions.contains_key(&child.id()) {
-                    return;
-                }
-                positions.insert(child.id(), nodes.len());
-                nodes.push(child.clone());
-                queue.push_back(child);
-            },
-        });
-    }
-
-    if nodes.is_empty() {
-        weak_map_retain_live(&HashSet::new());
-        return 0;
-    }
-
-    let mut incoming = vec![0usize; nodes.len()];
-    for node in &nodes {
-        node.trace(&mut Tracer {
-            visit: &mut |child| {
-                if let Some(child) = child.upgrade()
-                    && let Some(index) = positions.get(&child.id())
-                {
-                    incoming[*index] += 1;
-                }
-            },
-        });
-    }
-
-    // Registry values physically own these edges, but they are not outside
-    // roots. Their reachability is conditional on both owner and weak key.
+    // A weak value owns its edges physically, but they are live only when
+    // both its owner and key are live. Account for dead owners as well.
+    let ephemerons = weak_map_snapshot();
+    let mut conditional = Vec::with_capacity(ephemerons.len());
     for entry in &ephemerons {
-        for edge in &entry.edges {
-            if let Some(child) = edge.upgrade()
-                && let Some(index) = positions.get(&child.id())
-            {
-                incoming[*index] += 1;
-            }
+        let owner = entry.owner.node.upgrade().map(|n| register(n, &mut nodes, &mut incoming));
+        let key = entry.key.node.upgrade().map(|n| register(n, &mut nodes, &mut incoming));
+        let start = edges.len();
+        for child in entry.edges.iter().filter_map(Weak::upgrade) {
+            let index = register(child, &mut nodes, &mut incoming);
+            incoming[index] += 1;
+            edges.push(index);
+        }
+        if let (Some(owner), Some(key)) = (owner, key)
+            && start < edges.len()
+        {
+            conditional.push((owner, key, start..edges.len()));
         }
     }
 
-    let mut live = HashSet::<usize>::new();
-    let mut live_queue = VecDeque::<usize>::new();
+    // Traverse each payload once. Store the indices in one flat edge list
+    // for both trial deletion and marking. Repeated edges count separately.
+    offsets[0] = edges.len();
+    let mut cursor = 0;
+    while cursor < nodes.len() {
+        nodes[cursor].clone().trace(&mut Tracer {
+            visit: &mut |child| {
+                if let Some(child) = child.upgrade() {
+                    let index = register(child, &mut nodes, &mut incoming);
+                    incoming[index] += 1;
+                    edges.push(index);
+                }
+            },
+        });
+        offsets.push(edges.len());
+        cursor += 1;
+    }
+
+    let mut live = vec![false; nodes.len()];
+    let mut queue = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
-        // One strong reference per node belongs to `nodes`; every other
-        // reference not represented by an incoming edge is an outside root.
-        let outside = Rc::strong_count(node).saturating_sub(1 + incoming[index]);
-        if outside > 0 && live.insert(node.id()) {
-            live_queue.push_back(index);
+        if Rc::strong_count(node) > 1 + incoming[index] {
+            live[index] = true;
+            queue.push(index);
         }
     }
 
     loop {
-        while let Some(index) = live_queue.pop_front() {
-            nodes[index].trace(&mut Tracer {
-                visit: &mut |child| {
-                    let Some(child) = child.upgrade() else {
-                        return;
-                    };
-                    let Some(child_index) = positions.get(&child.id()).copied() else {
-                        return;
-                    };
-                    if live.insert(child.id()) {
-                        live_queue.push_back(child_index);
-                    }
-                },
-            });
-        }
-
-        for entry in &ephemerons {
-            if live.contains(&entry.owner.id) && live.contains(&entry.key.id) {
-                for edge in &entry.edges {
-                    if let Some(child) = edge.upgrade()
-                        && let Some(index) = positions.get(&child.id()).copied()
-                        && live.insert(child.id())
-                    {
-                        live_queue.push_back(index);
-                    }
+        while let Some(index) = queue.pop() {
+            for &child in &edges[offsets[index]..offsets[index + 1]] {
+                if !live[child] {
+                    live[child] = true;
+                    queue.push(child);
                 }
             }
         }
-        if live_queue.is_empty() {
+        conditional.retain(|(owner, key, range)| {
+            if !live[*owner] || !live[*key] {
+                return true;
+            }
+            for &child in &edges[range.clone()] {
+                if !live[child] {
+                    live[child] = true;
+                    queue.push(child);
+                }
+            }
+            false
+        });
+        if queue.is_empty() {
             break;
         }
     }
-    // Drop inactive values while the collector still owns every snapshotted
-    // node. A dead value cannot keep its own weak key or map owner alive.
-    weak_map_retain_live(&live);
 
-    let garbage: Vec<_> = nodes
-        .iter()
-        .filter(|node| !live.contains(&node.id()))
-        .cloned()
-        .collect();
-    let collected = garbage.len();
-    for node in &garbage {
-        node.clear_edges();
+    // Keep every node pinned until all unreachable edges have been cleared.
+    weak_map_retain_live(&|key| {
+        key.node.upgrade().is_some_and(|node| {
+            let index = node.collection_slot().get();
+            nodes.get(index).is_some_and(|n| n.id() == key.id && live[index])
+        })
+    });
+    let mut collected = 0;
+    for (index, node) in nodes.iter().enumerate() {
+        if !live[index] {
+            node.clear_edges();
+            collected += 1;
+        }
     }
-    drop(garbage);
+    let traced = nodes.len();
     drop(nodes);
+    // Avoid retracing a large stable graph at every promise callback.
+    // Only charge survivors of this scan. Heap growth still triggers the
+    // original threshold, and even a stable graph gets a bounded rescan.
+    let survivors = traced - collected;
+    let budget = survivors.saturating_mul(16).clamp(CYCLE_PRESSURE_THRESHOLD, 65_536);
+    CYCLE_BUDGET.with(|limit| limit.set((budget, live_heap_objects())));
+    if let Some(start) = trace_start {
+        eprintln!("js-rust: gc nodes={traced} freed={collected} weak={} us={}", ephemerons.len(), start.elapsed().as_micros());
+    }
     collected
 }

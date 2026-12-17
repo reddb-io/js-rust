@@ -26,6 +26,17 @@ An optional fourth argument selects a fresh output directory. To repeat just the
 200 123|pt-BR|&lt;red db&gt;|131|2024-02-29|3600000|application/json|3B|true|/orders/123|receipt%20123.json|receipt\.json|utf-8|json|json|Accept, Cookie|2|true|true|OK|orders 12
 ```
 
+Use the output directory from a completed comparison to measure warm execution. The optional `--before` directory supplies a second js-rust executable built with a different compiler from exactly the same application and lockfile.
+
+```powershell
+node index.mjs --batch 500
+python -B compare_batch.py C:\path\to\current --before C:\path\to\previous --orders 500 --rounds 5
+```
+
+[The batch runner](compare_batch.py) checks the source, lockfile and executable hashes. It starts a fresh process per round, rotates the order of executables and checks every receipt against the source and an independent formula. Each process first runs 20 complete warmup orders. Then it times 500 sequential orders with distinct IDs, including token creation, verification, dispatch and receipt accumulation. It prints receipts after stopping the clock. The phase timers cover authentication and the adapter plus route, with a small remainder for the loop and recording results. The table reports the median of the per-round means. Throughput is sequential and in memory.
+
+CPU time and peak working set cover each entire process, including startup, warmup, printing and shutdown. CPU percentage divides total process CPU time by total process wall time, with 100% representing one logical processor. This avoids estimating short intervals from a buffered output pipe.
+
 ## What is measured
 
 - Node SEA and Bun compile the same CommonJS bundle produced by esbuild from the entry point. Charge each the bundle time and take the higher peak across its two sequential steps. js-rust consumes the original JavaScript files directly with `build index.mjs --no-engine --compact`. The runner rejects an embedded engine, external FFI, binary packing, a project file or ignored semantic diagnostics.
@@ -35,7 +46,36 @@ An optional fourth argument selects a fresh output directory. To repeat just the
 - Nine further process launches per executable pass `--ready` to stop just after imports, configuration, adapter creation and route registration. These samples include process creation, printing the marker and exiting. They exclude signing, verification and dispatch. They measure warm filesystem startup, with a new process each time.
 - [The Windows sampler](measure.py) reads user and kernel CPU time and memory counters from the completed child process handle. CPU ms is their sum per launch. The CPU percentage divides total CPU time by total wall time across the 15 orders, where 100% represents one logical CPU. The reported RAM peak is the largest process working set across those launches. The JSON also gives peak committed bytes. Host busy percentage is a separate machine-wide counter.
 
-## 30 dependencies on Windows x64, 2026-12-16
+## Repeated orders with 30 dependencies on Windows x64, 2026-12-17
+
+[The final batch samples](results-batch.json) compare two compiler builds against Node SEA and Bun on the same application. The baseline compiler predates the runtime and code generation changes below. Both js-rust programs include the batch harness, use compact mode and run without a JS engine. Each of the four programs produced 2,500 verified receipts over five rounds. The Node source oracle produced the same 500 receipts as the independent formula.
+
+| Program | ms/order | Auth ms | Route ms | Orders/s | CPU ms/process | CPU share | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node SEA | 2.081 | 1.757 | 0.316 | 480.6 | 578.1 | 15.4% | 76.08 |
+| Bun | 1.573 | 1.214 | 0.358 | 635.9 | 546.9 | 21.5% | 69.43 |
+| js-rust before | 97.443 | 26.212 | 71.164 | 10.3 | 32562.5 | 64.3% | 40.00 |
+| js-rust current | 19.728 | 3.617 | 15.939 | 50.7 | 6750.0 | 64.0% | 40.75 |
+
+The host was 99.04% busy across the batch rounds, including other projects compiling at the same time. Use the raw samples to judge variability. Node SEA ranged from 256 to 8,113 ms per 500 orders. The new js-rust executable took 8,847 to 10,334 ms, while its predecessor took 44,006 to 51,149 ms. These measurements describe this machine under load. They give no estimate of idle-host latency or concurrent HTTP capacity.
+
+The final median fell by 79.8% per order and process CPU time fell by 79.3%. Peak working set rose by 0.75 MiB. Two earlier series with the same current and baseline js-rust executable hashes measured [72.28 to 17.21 ms](results-batch-busy.json) and [102.74 to 18.48 ms](results-batch-repeat.json). The remaining gap is substantial. In the final series js-rust took 9.5 times the Node SEA time per order and 12.5 times the Bun time. The route alone took about 16 ms. It includes Axios, the Express handler, transformations, serialization and the return through the adapter. The phase totals cannot isolate one package.
+
+### Where execution time went
+
+[Collector diagnostics](results-gc.json) cover separate processes with 20 warmup orders, 100 measured orders and shutdown. Set `JS_RUST_TRACE_GC=1` when invoking the executable directly to see each collection on stderr. The comparison runners disable this diagnostic. The initial trace used the optimized shared crate with the original collector. It recorded 361 collections and 2,955,350 nodes across the snapshots. The new collector and property handling reduced that to 50 collections. Removing redundant copies during dynamic dispatch and shortening ordinary object reads brought the count to 26 collections and 294,689 nodes. These counts include startup and shutdown. Each diagnostic run was separate from the timing rounds.
+
+- The compact compiler checks actual function and implementation boundaries before disabling optimization for a dense Rust item. This keeps the shared types optimized while protecting two oversized initializers in this application.
+- The cycle collector visits each payload once per pass, counts repeated references and follows weak values only when their owner and key survive. After a large live scan it amortizes work over up to 65,536 drops. Growth of at least 4,096 live objects restores the original drop threshold. Explicit collection and program exit still collect immediately.
+- Accessor lookups borrow just the requested entry and release the borrow before calling user code. Ordinary property reads can skip metadata for objects that have never been weak keys. Dynamic calls move matched arguments without cloning the callee for 15 unrelated patterns.
+
+### Build and startup
+
+[The build and launch report](results-30-execution.json) includes all three standalone files, their hashes, 33 correctness checks, 45 one-order runs and 27 startup probes. This separate launch series ran at 99.84% host utilization. The js-rust executable was 64,950,272 bytes. Its median launch to exit with one order was 614.55 ms and the ready probe was 633.65 ms. Independent launch medians fluctuate enough to reverse their order here. Use the in-process timers above for execution time.
+
+The last compiler edit affected typed-array storage. The emitted Rust and executable remained byte-identical for this demo. Analysis and Rust emission missed the translation cache, while Cargo reused all 13 crates. That build took 506.71 s with a 494.2 MiB peak. The immediate unchanged rebuild hit both translation caches, reused all 13 crates and took 15.18 s with a 93.5 MiB peak. A preceding runtime change that rebuilt all 13 crates peaked at 1,388.4 MiB. The next dispatch edit rebuilt four crates and reused nine. These runs used a 3,800 MiB job cap and one Cargo worker. The build times depend on both machine load and which inputs changed.
+
+## Archived 30-dependency results on Windows x64, 2026-12-16
 
 [The measured build and all samples](results-30.json) used Node 24.15.0 as the reference, Node 26.14.0 for SEA, Bun 1.4.5, esbuild 0.27.4 and Rust 1.98.0. The two bundling routes shared 352 inputs and a 2,169,770-byte bundle. All 33 comparisons, 45 measured orders and 27 startup probes matched. The machine was 8.97% busy on average during the interleaved measurements.
 

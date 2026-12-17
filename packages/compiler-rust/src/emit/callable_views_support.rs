@@ -31,7 +31,7 @@ impl runtime::HeapValue for NativeCallableView {
 }
 thread_local! { static NATIVE_HAS_CALLABLE_VIEWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn native_callable_view(store: &runtime::Gc<NativeRecordData>) -> Option<NativeCallableView> {
-    if !NATIVE_HAS_CALLABLE_VIEWS.with(|flag| flag.get()) {
+    if !store.was_weak_key() || !NATIVE_HAS_CALLABLE_VIEWS.with(|flag| flag.get()) {
         return None;
     }
     let key = runtime::WeakKey::new(store);
@@ -89,6 +89,9 @@ impl runtime::HeapValue for NativeInstancePrototype {
     }
 }
 fn native_instance_prototype(object: &runtime::Gc<NativeRecordData>) -> Option<NativeValue> {
+    if !object.was_weak_key() {
+        return None;
+    }
     let key = runtime::WeakKey::new(object);
     runtime::weak_map_get::<NativeInstancePrototype>(&key, &key).map(|value| value.0)
 }
