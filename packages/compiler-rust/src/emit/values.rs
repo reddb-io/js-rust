@@ -296,6 +296,18 @@ pub(super) fn specialized(ty: &Type, module: &Emission<'_>) -> bool {
     )
 }
 pub(super) fn boxed(ty: &Type, value: &str, module: &Emission<'_>) -> String {
+    // Plain scalar variants need no adapter call or unwind edge. Dynamic
+    // and caught values already have the representation required here.
+    let variant = match ty {
+        Type::Dyn | Type::Caught => return value.to_owned(),
+        Type::F64 => Some("Number"),
+        Type::String => Some("String"),
+        Type::Bool => Some("Boolean"),
+        _ => None,
+    };
+    if let Some(variant) = variant {
+        return format!("NativeValue::{variant}({value})");
+    }
     // A generator's void yield channel has unit storage. Preserve the
     // expression's side effects and expose the JS iterator value undefined.
     if *ty == Type::Void {
@@ -334,6 +346,16 @@ fn checked(ty: &Type, value: &str, module: &Emission<'_>) -> String {
         );
     }
     format!("native_check_{}(&({value}))", id(ty, module))
+}
+
+// Only use this when the expression produces an owned value. A typed
+// conversion may still need validation and the ordinary adapter path.
+pub(super) fn checked_owned(ty: &Type, value: &str, module: &Emission<'_>) -> String {
+    if matches!(ty, Type::Dyn | Type::Caught) {
+        value.to_owned()
+    } else {
+        checked(ty, value, module)
+    }
 }
 
 fn dynamic_generator_adapter(
@@ -531,23 +553,19 @@ fn function_call_body(ty: &Type, module: &Emission<'_>) -> String {
                 let Type::Array { elem } = ty else {
                     unreachable!("validated rest ABI")
                 };
-                let value = checked(elem, "item.clone()", module);
+                let value = checked_owned(elem, "item", module);
                 let value = if **elem == Type::String {
                     format!("runtime::JsString::from({value})")
                 } else {
                     value
                 };
                 return format!(
-                    ", runtime::array_new(args.iter().skip({index}).map(|item| {value}).collect())"
+                    ", runtime::array_new(args.map(|item| {value}).collect())"
                 );
             }
             format!(
                 ", {}",
-                checked(
-                    ty,
-                    &format!("args.get({index}).cloned().unwrap_or(NativeValue::Undefined)"),
-                    module
-                )
+                checked_owned(ty, "args.next().unwrap_or(NativeValue::Undefined)", module)
             )
         })
         .collect::<String>();
@@ -561,7 +579,7 @@ fn function_call_body(ty: &Type, module: &Emission<'_>) -> String {
         boxed(ret, &call, module)
     };
     format!(
-        "{{ let original = function.with(|value| match value {{ {function_name}::Forward {{ original, .. }} => original.clone(), _ => None }}); if let Some(original) = original {{ {forward_result} }} else {{ {result} }} }}"
+        "{{ let original = function.with(|value| match value {{ {function_name}::Forward {{ original, .. }} => original.clone(), _ => None }}); if let Some(original) = original {{ {forward_result} }} else {{ let mut args = args.into_iter(); {result} }} }}"
     )
 }
 
@@ -625,6 +643,7 @@ fn record_tag_pattern(tags: &[usize]) -> String {
 }
 
 pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
+    out.push_str(literal_data::SUPPORT);
     out.push_str("thread_local! {\n    static NATIVE_NAVIGATOR: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) };\n    static NATIVE_PROCESS: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) };\n    static NATIVE_GLOBAL_OBJECT: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) };\n}\nfn native_navigator_value() -> NativeValue { NativeValue::Object(NATIVE_NAVIGATOR.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let mut entries = Vec::new(); js_data_set(&mut entries, runtime::string(\"userAgent\"), NativeValue::String(runtime::navigator_user_agent())); runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone())) }\nfn native_process_value() -> NativeValue { NativeValue::Object(NATIVE_PROCESS.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let mut entries = Vec::new(); js_data_set(&mut entries, runtime::string(\"version\"), NativeValue::String(runtime::process_version())); js_data_set(&mut entries, runtime::string(\"platform\"), NativeValue::String(runtime::process_platform())); js_data_set(&mut entries, runtime::string(\"arch\"), NativeValue::String(runtime::process_arch())); js_data_set(&mut entries, runtime::string(\"execPath\"), NativeValue::String(runtime::process_exec_path())); js_data_set(&mut entries, runtime::string(\"pid\"), NativeValue::Number(runtime::process_pid())); runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone())) }\nfn native_global_object() -> NativeValue { NativeValue::Object(NATIVE_GLOBAL_OBJECT.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let mut entries = Vec::new(); js_data_set(&mut entries, runtime::string(\"navigator\"), native_navigator_value()); js_data_set(&mut entries, runtime::string(\"process\"), native_process_value()); js_data_set(&mut entries, runtime::string(\"WeakRef\"), NativeValue::WeakConstructor(0)); js_data_set(&mut entries, runtime::string(\"FinalizationRegistry\"), NativeValue::WeakConstructor(1)); js_data_set(&mut entries, runtime::string(\"fetch\"), NativeValue::Fetch); js_data_set(&mut entries, runtime::string(\"AbortSignal\"), NativeValue::AbortSignalConstructor); js_data_set(&mut entries, runtime::string(\"RegExp\"), NativeValue::RegexConstructor); js_data_set(&mut entries, runtime::string(\"unescape\"), NativeValue::LegacyUnescape); js_data_set(&mut entries, runtime::string(\"Uint8Array\"), NativeValue::WebConstructor(9)); runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone())) }\nfn clear_native_global_object() { NATIVE_GLOBAL_OBJECT.with(|slot| *slot.borrow_mut() = None); NATIVE_NAVIGATOR.with(|slot| *slot.borrow_mut() = None); NATIVE_PROCESS.with(|slot| *slot.borrow_mut() = None); }\n");
     out.push_str("fn native_intl_value() -> NativeValue { let NativeValue::Object(global) = native_global_object() else { unreachable!() }; if let Some(value) = global.with(|data| data.entries.iter().find(|(key, _)| key == \"Intl\").map(|(_, value)| value.clone())) { return value; } let intl = NativeValue::Object(runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: vec![(runtime::string(\"Segmenter\"), NativeValue::Undefined)], hash_index: NativeHashIndex::default() })); global.with_mut(|data| data.entries.push((runtime::string(\"Intl\"), intl.clone()))); intl }\n");
     if module.classes.is_empty() {
@@ -3820,6 +3839,18 @@ fn native_symbol_static(key: &runtime::JsString) -> NativeValue {
     // Keep the common reads out of the large builtin dispatcher. The
     // special properties on sockets and emitters still take precedence.
     out.push_str(r#"
+// Share literal conversion and its cleanup across all static property reads.
+// A separate entry point also avoids constructing a key for intrinsic lengths.
+fn native_value_get_static(value: NativeValue, key: &'static str) -> NativeValue {
+    if key == "length" {
+        match &value {
+            NativeValue::Array(array) => return NativeValue::Number(runtime::array_len(array)),
+            NativeValue::String(text) => return NativeValue::Number(text.encode_utf16().count() as f64),
+            _ => {}
+        }
+    }
+    native_value_get(value, runtime::JsString::literal(key))
+}
 fn native_value_get(value: NativeValue, key: runtime::JsString) -> NativeValue {
     match &value {
         NativeValue::Object(object) => {
@@ -4870,6 +4901,9 @@ pub(super) fn expression(
     function: &Function,
     module: &Emission<'_>,
 ) -> Option<String> {
+    if let Some(data) = literal_data::expression(value) {
+        return Some(data);
+    }
     Some(match value {
         Expr::LibCall { r#fn, args, .. } if r#fn == "sqlite.open.node" => format!(
             "native_node_sqlite_open({}, {})",
@@ -5710,7 +5744,7 @@ pub(super) fn expression(
         ),
         Expr::DynFrom { value, .. } => boxed(&value.ty(), &expr(value, function, module), module),
         Expr::DynCheck { value, r#type, .. } => {
-            checked(r#type, &expr(value, function, module), module)
+            checked_owned(r#type, &expr(value, function, module), module)
         }
         Expr::DynObjLit { fields, .. } => {
             // Literal data properties are created in source order. For
@@ -5762,6 +5796,9 @@ pub(super) fn expression(
         ),
         Expr::DynKeyGet { value, key, .. } => {
             let value = expr(value, function, module);
+            if let Expr::StrLit { value: name, .. } = &**key {
+                return Some(format!("native_value_get_static({value}, {name:?})"));
+            }
             let key_value = expr(key, function, module);
             match key.ty() {
                 Type::Symbol => format!("native_value_symbol_get({value}, {key_value})"),

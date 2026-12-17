@@ -58,7 +58,9 @@ pub(super) fn call(
             r#type: local.r#type.clone(),
             loc: function.loc.clone(),
         };
-        values::box_value(&local.r#type, &format!("{}.clone()", local.id), module)
+        // Resolving the target above reads the temporary by value. Its
+        // remaining owner is the receiver for this single invocation.
+        values::box_value(&local.r#type, &local.id, module)
     } else {
         "NativeValue::Undefined".into()
     };

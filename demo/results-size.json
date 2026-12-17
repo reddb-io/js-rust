@@ -1,0 +1,240 @@
+{
+  "builds": [
+    {
+      "measuredAt": "2026-12-17T08:37:49.768Z",
+      "compilerSha256": "ab9274965d2cf1257a63a0cec01da824ef6fe7be2a4ec2175516e80741986312",
+      "generatedRustBytes": 17738865,
+      "outputs": {
+        "node": {
+          "sha256": "ca67710d56182169b817d9655acec77be0ed02202b11f1c963acadb8ecfe0d36",
+          "bytes": 102104392,
+          "sectionBytes": {
+            ".text": 40333312,
+            ".rdata": 57835520,
+            ".data": 277504,
+            ".pdata": 964096,
+            ".fptable": 512,
+            ".tls": 1024,
+            "_RDATA": 512,
+            "malloc_h": 1024,
+            ".rsrc": 2455552,
+            ".reloc": 218624
+          },
+          "outsideSectionsBytes": 16712
+        },
+        "bun": {
+          "sha256": "61b1417a95143a31b839736f4a893978c400dd33c4cc699a00d67d3a6fefd480",
+          "bytes": 117593600,
+          "sectionBytes": {
+            ".text": 88419328,
+            ".rdata": 22366720,
+            ".data": 112640,
+            ".pdata": 1184768,
+            ".bunblt": 2718720,
+            ".fptable": 512,
+            ".tls": 23040,
+            "_RDATA": 512,
+            "__DATA,_": 32768,
+            ".rsrc": 273408,
+            ".reloc": 235008,
+            ".bun": 2225152
+          },
+          "outsideSectionsBytes": 1024
+        },
+        "rust": {
+          "sha256": "441d334a19e98338c6b5d22c2a6460bfbba54712039eae78e787f692ae3b7ba8",
+          "bytes": 64950272,
+          "sectionBytes": {
+            ".text": 41963008,
+            ".rdata": 19101696,
+            ".data": 73216,
+            ".pdata": 3603968,
+            ".tls": 36864,
+            ".reloc": 170496
+          },
+          "outsideSectionsBytes": 1024
+        }
+      }
+    },
+    {
+      "measuredAt": "2026-12-17T10:23:16.275Z",
+      "compilerSha256": "013d7a1fcd03b05c5bcedc201428b24fa5d887c93b5d4f1327730209b1466935",
+      "generatedRustBytes": 17709675,
+      "outputs": {
+        "node": {
+          "sha256": "7556bc2c8f27ed609475bb8fc83a6cd0731059dac6cad361c2db6d88ed4526e6",
+          "bytes": 102104392,
+          "sectionBytes": {
+            ".text": 40333312,
+            ".rdata": 57835520,
+            ".data": 277504,
+            ".pdata": 964096,
+            ".fptable": 512,
+            ".tls": 1024,
+            "_RDATA": 512,
+            "malloc_h": 1024,
+            ".rsrc": 2455552,
+            ".reloc": 218624
+          },
+          "outsideSectionsBytes": 16712
+        },
+        "bun": {
+          "sha256": "ec3b81703efd9e37cb7dc54ba95c481d5b1090640370589f7ac50ed3c4ddec43",
+          "bytes": 117593600,
+          "sectionBytes": {
+            ".text": 88419328,
+            ".rdata": 22366720,
+            ".data": 112640,
+            ".pdata": 1184768,
+            ".bunblt": 2718720,
+            ".fptable": 512,
+            ".tls": 23040,
+            "_RDATA": 512,
+            "__DATA,_": 32768,
+            ".rsrc": 273408,
+            ".reloc": 235008,
+            ".bun": 2225152
+          },
+          "outsideSectionsBytes": 1024
+        },
+        "rust": {
+          "sha256": "5e765a9eae376c3fee5676b018f89e9f50cd982e67e12009cccd38c0376556b2",
+          "bytes": 80571392,
+          "sectionBytes": {
+            ".text": 51766272,
+            ".rdata": 23730688,
+            ".data": 72704,
+            ".pdata": 4697088,
+            ".tls": 82944,
+            ".reloc": 220672
+          },
+          "outsideSectionsBytes": 1024
+        }
+      }
+    },
+    {
+      "measuredAt": "2026-12-17T11:58:39.730Z",
+      "compilerSha256": "ff4ddc57b36c3e09dbab9c7d6993d79cb797a971fb2972be0a1a1d7e7e18a9cc",
+      "generatedRustBytes": 15361929,
+      "outputs": {
+        "node": {
+          "sha256": "7d08e0cf9c56138519a8c9719de4939d49e2e1e804820723aa7b4e1c1299e6b5",
+          "bytes": 102104392,
+          "sectionBytes": {
+            ".text": 40333312,
+            ".rdata": 57835520,
+            ".data": 277504,
+            ".pdata": 964096,
+            ".fptable": 512,
+            ".tls": 1024,
+            "_RDATA": 512,
+            "malloc_h": 1024,
+            ".rsrc": 2455552,
+            ".reloc": 218624
+          },
+          "outsideSectionsBytes": 16712
+        },
+        "bun": {
+          "sha256": "0f5bfb5ff88abcd348671e45901111251e8cc30f9e33f160671b87a6dd7034b6",
+          "bytes": 117593600,
+          "sectionBytes": {
+            ".text": 88419328,
+            ".rdata": 22366720,
+            ".data": 112640,
+            ".pdata": 1184768,
+            ".bunblt": 2718720,
+            ".fptable": 512,
+            ".tls": 23040,
+            "_RDATA": 512,
+            "__DATA,_": 32768,
+            ".rsrc": 273408,
+            ".reloc": 235008,
+            ".bun": 2225152
+          },
+          "outsideSectionsBytes": 1024
+        },
+        "rust": {
+          "sha256": "b77b2844891e56a10733d0d2a52d1c368a1834cb6f4e24e6648bdc6a1cda37ea",
+          "bytes": 59148288,
+          "sectionBytes": {
+            ".text": 36619264,
+            ".rdata": 18964992,
+            ".data": 72192,
+            ".pdata": 3215360,
+            ".tls": 82944,
+            ".reloc": 192512
+          },
+          "outsideSectionsBytes": 1024
+        }
+      }
+    },
+    {
+      "measuredAt": "2026-12-17T12:48:03.157Z",
+      "compilerSha256": "b96e48dd0e5dcee64f8d7b91a0a8708b57667a8711a88235d194bc1584704dfc",
+      "generatedRustBytes": 15225362,
+      "outputs": {
+        "node": {
+          "sha256": "a60111451049f8fd0c9459032f1b083573bd92434b5d65bad727d6d8d810dcd7",
+          "bytes": 102104392,
+          "sectionBytes": {
+            ".text": 40333312,
+            ".rdata": 57835520,
+            ".data": 277504,
+            ".pdata": 964096,
+            ".fptable": 512,
+            ".tls": 1024,
+            "_RDATA": 512,
+            "malloc_h": 1024,
+            ".rsrc": 2455552,
+            ".reloc": 218624
+          },
+          "outsideSectionsBytes": 16712
+        },
+        "bun": {
+          "sha256": "a22722f6bfb43f26096a596980e90015622ba11b69685fd7cd30ae8eff22447c",
+          "bytes": 117593600,
+          "sectionBytes": {
+            ".text": 88419328,
+            ".rdata": 22366720,
+            ".data": 112640,
+            ".pdata": 1184768,
+            ".bunblt": 2718720,
+            ".fptable": 512,
+            ".tls": 23040,
+            "_RDATA": 512,
+            "__DATA,_": 32768,
+            ".rsrc": 273408,
+            ".reloc": 235008,
+            ".bun": 2225152
+          },
+          "outsideSectionsBytes": 1024
+        },
+        "rust": {
+          "sha256": "887ae2b432d47363ea26b10307f36b090c4fbae7fadddffc2404c9ed3a9d4c0b",
+          "bytes": 55877632,
+          "sectionBytes": {
+            ".text": 34264576,
+            ".rdata": 18224128,
+            ".data": 72192,
+            ".pdata": 3040768,
+            ".tls": 82944,
+            ".reloc": 192000
+          },
+          "outsideSectionsBytes": 1024
+        }
+      }
+    }
+  ],
+  "platform": "win32-x64",
+  "sources": {
+    "index.mjs": "d03d44ca2bb2e2f7ab23b0cf23ab0b9afda9143894ae76ef6750ab302b079ca1",
+    "order.cjs": "d6a6fa8b37b5c1dcf5866cf4d8ec02b6c9370d0b083648da47c78f83bc00518d"
+  },
+  "lockSha256": "1a7931fc3aadbc276c04554e04ac28d038157a4cfa2e7ebcea4785c1f937cb2d",
+  "versions": {
+    "reference": "v24.15.0",
+    "node": "v26.14.0",
+    "bun": "1.4.5",
+    "esbuild": "0.27.4"
+  }
+}

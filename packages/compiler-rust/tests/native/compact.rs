@@ -10,21 +10,80 @@ fn check_js_with_dependency(source: &str, dependency: &str) {
     let input = tmp.path().join("entry.cjs");
     fs::write(&input, source).unwrap();
     fs::write(tmp.path().join("dep.cjs"), dependency).unwrap();
-    let target = binary(tmp.path(), "check");
+    compile_and_compare(&input, tmp.path());
+}
+
+fn compile_and_compare(input: &std::path::Path, root: &std::path::Path) {
+    let target = binary(root, "check");
     let build = Command::new(compiler())
         .arg("build")
-        .arg(&input)
+        .arg(input)
         .args(["--no-engine", "--compact", "--out"])
         .arg(&target)
         .output()
         .unwrap();
     success(&build);
-    let original = Command::new(oracle()).arg(&input).output().unwrap();
+    let original = Command::new(oracle()).arg(input).output().unwrap();
     success(&original);
     let result = Command::new(&target).output().unwrap();
     success(&result);
     assert_eq!(result.stdout, original.stdout);
     assert_eq!(result.stderr, original.stderr);
+}
+
+#[test]
+fn javascript_dynamic_arguments_keep_rest_and_receiver() {
+    check_js(
+        r#"
+        function invoke(obj, name) {
+            return obj[name](2, 4, 8);
+        }
+        function shorter(obj, name) {
+            return obj[name](10);
+        }
+        const target = {
+            base: 3,
+            sum(a, b, ...tail) {
+                console.log(this.base, a, b, tail.length, tail[0]);
+                return this.base + a;
+            }
+        };
+        console.log(invoke(target, 'sum'), shorter(target, 'sum'));
+        "#,
+    );
+}
+
+#[test]
+fn javascript_literal_data_preserves_order_and_module_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let fields = (0..96)
+        .map(|i| format!(r#""k{i}":{{"name":"é😀","items":[null,true,false,-0,{i}]}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    fs::write(
+        root.join("data.json"),
+        format!(r#"{{{fields},"k0":{{"name":"first"}}}}"#),
+    )
+    .unwrap();
+    let input = root.join("entry.cjs");
+    fs::write(
+        &input,
+        r#"
+        const data = require('./data.json');
+        const again = require('./data.json');
+        const keys = Object.keys(data);
+        console.log(keys.length, keys[0], keys[95], data.k0.name);
+        console.log(data.k1.name, data.k1.items[0], data.k1.items[1], data.k1.items[2]);
+        console.log(1 / data.k1.items[3], data.k1.items[4], data.k95.items[4]);
+        data.k1.name = 'changed';
+        console.log(again === data, again.k1.name, data.k2.name, data.k1.items === data.k2.items);
+    "#,
+    )
+    .unwrap();
+    compile_and_compare(&input, root);
+    let generated = fs::read_to_string(root.join("check.rs")).unwrap();
+    assert!(generated.contains("native_literal_data(&["));
 }
 
 #[test]

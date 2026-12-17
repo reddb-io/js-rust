@@ -201,13 +201,13 @@ pub(crate) fn compile(
     manifest.push_str("[profile.dev]\ndebug=0\nincremental=false\n[profile.release]\ndebug=0\nincremental=false\n");
     if compact {
         manifest.push_str("opt-level=\"z\"\nlto=\"off\"\ncodegen-units=64\n");
-        // Repeated property access and call dispatch go through the shared
-        // helpers. Give LLVM room to inline there while keeping application
-        // code size-oriented and respecting the dense-unit memory fallback.
+        // The shared helpers participate in most calls and property reads.
+        // Keep inlining size-aware, including the unwind paths it duplicates.
+        // Dense initializers still use the memory fallback below.
         for i in 0..plan.support_units {
             if !large_parts.contains(&i) {
                 manifest.push_str(&format!(
-                    "[profile.release.package.{base}_p{i}]\nopt-level=2\n"
+                    "[profile.release.package.{base}_p{i}]\nopt-level=\"s\"\ncodegen-units=16\n"
                 ));
             }
         }

@@ -214,7 +214,7 @@ fn properties_static(function: &runtime::Gc<NativeFunctionStatic>) -> runtime::G
             let forward_result = if **ret == Type::Void {
                 format!("{{ {call}; }}")
             } else {
-                values::checked_value(ret, &call, module)
+                values::checked_owned(ret, &call, module)
             };
             writeln!(output, "fn call_{name}_with_this(function: runtime::Gc<{name}>, receiver: NativeValue{arguments}) -> {result_type} {{ let target = function.with(Clone::clone); match target {{ {name}::Forward {{ original, .. }} => {forward_result}, }} }}").unwrap();
             continue;
@@ -261,7 +261,7 @@ fn properties_static(function: &runtime::Gc<NativeFunctionStatic>) -> runtime::G
             let forward_result = if **ret == Type::Void {
                 format!("{{ {forward_call}; }}")
             } else {
-                values::checked_value(ret, &forward_call, module)
+                values::checked_owned(ret, &forward_call, module)
             };
             writeln!(output, "fn call_{name}_with_this(function: runtime::Gc<{name}>, receiver: NativeValue{arguments}) -> {result_type} {{ let target = function.with(Clone::clone); match target {{ {name}::Forward {{ original, .. }} => {forward_result}, {name}::Target {{ target, .. }} => match target {{").unwrap();
             for (index, function) in &targets {
@@ -434,7 +434,7 @@ fn properties_static(function: &runtime::Gc<NativeFunctionStatic>) -> runtime::G
             let result = if **ret == Type::Void {
                 format!("{{ {call}; }}")
             } else {
-                values::checked_value(ret, &call, module)
+                values::checked_owned(ret, &call, module)
             };
             writeln!(output, "{name}::Forward {{ original, .. }} => {result},").unwrap();
         }

@@ -46,7 +46,43 @@ CPU time and peak working set cover each entire process, including startup, warm
 - Nine further process launches per executable pass `--ready` to stop just after imports, configuration, adapter creation and route registration. These samples include process creation, printing the marker and exiting. They exclude signing, verification and dispatch. They measure warm filesystem startup, with a new process each time.
 - [The Windows sampler](measure.py) reads user and kernel CPU time and memory counters from the completed child process handle. CPU ms is their sum per launch. The CPU percentage divides total CPU time by total wall time across the 15 orders, where 100% represents one logical CPU. The reported RAM peak is the largest process working set across those launches. The JSON also gives peak committed bytes. Host busy percentage is a separate machine-wide counter.
 
-## Route execution with 30 dependencies on Windows x64, 2026-12-17
+## Binary size and repeated orders on Windows x64, 2026-12-17
+
+[The section report](results-size.json) covers four builds of the same application, lockfile and 30 direct dependencies. [The final build](results-size-build.json) passed all 33 standalone comparisons. Its executable is 30.6% smaller than the large route checkpoint and 14.0% smaller than the version preceding that checkpoint. Node SEA measured 102.10 MB and Bun measured 117.59 MB. The table counts raw file bytes in decimal MB, including section padding. The total also includes headers and smaller sections.
+
+| js-rust build | Total MB | Machine code (.text) | Read-only data (.rdata) | Function tables (.pdata) | Generated Rust MB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before route changes, `e3729cfbcb` | 64.95 | 41.96 | 19.10 | 3.60 | 17.74 |
+| Route checkpoint, `0cc70e1135` | 80.57 | 51.77 | 23.73 | 4.70 | 17.71 |
+| Shared literal construction and size-aware support crates | 59.15 | 36.62 | 18.96 | 3.22 | 15.36 |
+| Plus shared property reads and fewer copies | 55.88 | 34.26 | 18.22 | 3.04 | 15.23 |
+
+The route changes increased the executable by 15.62 MB even though the generated Rust shrank slightly. The shared support crates had moved from `opt-level="z"` to `2` and the partitioner isolated dense initializers. That let LLVM optimize and inline more code. The increase includes 9.80 MB of instructions, 4.63 MB in read-only data and 1.09 MB in function tables. A diagnostic relink of the large checkpoint with `/MAP` placed 16.24 MB of Windows unwind data (`.xdata`) inside its 23.73 MB read-only section. That figure describes the entire section contribution at that checkpoint. The comparison cannot attribute each extra byte to a particular compiler flag.
+
+The first reduction uses `opt-level="s"` and 16 code generation units for shared support crates in compact builds. The compiler also stored 15 large, pure array or object literals as data with interned strings and exact number bits. A shared constructor creates fresh values in property order. Expressions with observable evaluation, duplicate keys and prototype syntax keep their normal lowering. This removed thousands of construction and cleanup paths and reduced the generated library count from 12 to 9. The second reduction shares fixed-key property reads, handles intrinsic length reads directly and moves owned arguments and receivers through dynamic calls. Typed conversions retain their checks. These changes apply by expression and type across packages.
+
+[Node's MSVC settings](https://github.com/nodejs/node/blob/main/common.gypi#L359-L367) enable function-level linking and aggressive inlining. [Bun's build configuration](https://github.com/oven-sh/bun/blob/main/scripts/build/config.ts#L1100-L1115) distinguishes size-focused builds and defaults to ThinLTO for releases without assertions or ASAN. [V8](https://github.com/nodejs/node/blob/main/deps/v8/src/ic/accessor-assembler.cc#L71-L98) and [JavaScriptCore](https://github.com/WebKit/WebKit/blob/main/Source/JavaScriptCore/jit/JITInlineCacheGenerator.cpp#L152-L170) check the object's layout before reusing a property access path. Here we kept LTO off under the build memory budget and used guarded intrinsic reads and a shared lookup path. These changes preserve calls to user functions and read current property values.
+
+The final build used one Cargo worker and peaked at 1,431.4 MiB committed under the 3,800 MiB job cap. Cargo built 11 crates and reused one. The unchanged repeat hit both translation caches, reused all 12 crates and produced the same SHA-256 with a peak of 83.8 MiB. The launch series recorded 100% host CPU usage. Its timings are unsuitable for conclusions about startup. The [section reader](compare_size.py) verifies each executable against its own build report and rejects mismatched inputs. Supply completed comparison directories in chronological order.
+
+```powershell
+python -B compare_size.py C:\path\to\before C:\path\to\after
+```
+
+### Warm execution under contention
+
+[The first run](results-size-busy.json) verified 10,000 receipts across four executables over five rounds of 500 orders after 20 warmups. System CPU usage averaged 98.59%. The table reports medians from that series and maximum working sets.
+
+| Program | ms/order | Auth ms | Route ms | Orders/s | CPU ms/process | CPU share | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node SEA 26.14.0 | 1.666 | 1.322 | 0.342 | 600 | 593.75 | 17.8% | 79.00 |
+| Bun 1.4.5 | 1.706 | 1.313 | 0.362 | 586 | 562.50 | 6.8% | 73.02 |
+| Route checkpoint | 10.846 | 2.441 | 8.353 | 92 | 4,843.75 | 58.0% | 40.86 |
+| Compact revision | 10.654 | 2.207 | 8.416 | 94 | 4,812.50 | 73.4% | 33.38 |
+
+The compact revision used 33.38 MiB of peak working memory against 40.86 MiB for the route checkpoint. The median route took 8.416 ms against 8.353 ms previously. The small difference in overall time is within the observed variation. Attempts to start below 25% and 55% system CPU usage timed out. A [second complete run](results-size-repeat.json) verified another 10,000 receipts at 99.98% host usage. The compact revision ranged from 10.688 to 32.068 ms per order across those five rounds. Neither run establishes a speedup or a reliable comparison with Node or Bun. Repeat on an idle machine before drawing a performance conclusion.
+
+## Archived route execution with 30 dependencies on Windows x64, 2026-12-17
 
 The [quietest complete series](results-route.json) compares the same 30-dependency program with the previous js-rust executable from [the earlier batch](results-batch.json) at revision `e3729cfbcb`. The previous executable's SHA-256 matches across both reports. The two js-rust binaries used compact mode without a JavaScript engine. CPU usage across the host averaged 16.48% and ranged from 13.83% to 19.02% per round. The older measurement at 99.04% host usage is unsuitable as the denominator for this change.
 
