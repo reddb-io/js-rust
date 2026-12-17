@@ -1,0 +1,199 @@
+{
+  "orders": 200,
+  "warmup": 20,
+  "scope": "Separate instrumented builds. Phase markers reset after warmup. Nested helper counters cover the whole application and overlap. Endpoint markers include loop boundaries.",
+  "baseline": {
+    "elapsedMs": 1678.3,
+    "authMs": 275.69470000000166,
+    "routeMs": 1398.6293,
+    "rows": {
+      "adapter": {
+        "count": 200,
+        "us": 61084
+      },
+      "auth": {
+        "count": 200,
+        "us": 275568
+      },
+      "axios": {
+        "count": 200,
+        "us": 650951
+      },
+      "cookie": {
+        "count": 200,
+        "us": 7383
+      },
+      "date": {
+        "count": 200,
+        "us": 89556
+      },
+      "dayjs": {
+        "count": 200,
+        "us": 124068
+      },
+      "describe": {
+        "count": 200,
+        "us": 94089
+      },
+      "interceptor": {
+        "count": 200,
+        "us": 93153
+      },
+      "mime": {
+        "count": 200,
+        "us": 2781
+      },
+      "misc": {
+        "count": 200,
+        "us": 52585
+      },
+      "protobuf": {
+        "count": 200,
+        "us": 38528
+      },
+      "query": {
+        "count": 200,
+        "us": 14437
+      },
+      "resolve": {
+        "count": 201,
+        "us": 67902
+      },
+      "rest": {
+        "count": 199,
+        "us": 4432
+      },
+      "router": {
+        "count": 200,
+        "us": 92270
+      },
+      "send": {
+        "count": 200,
+        "us": 5305
+      },
+      "sum": {
+        "count": 200,
+        "us": 3160
+      }
+    }
+  },
+  "intermediate": {
+    "elapsedMs": 3687.6512000000002,
+    "authMs": 785.6550999999979,
+    "routeMs": 2895.3980999999994,
+    "rows": {
+      "adapter": {
+        "count": 200,
+        "us": 129888
+      },
+      "auth": {
+        "count": 200,
+        "us": 785352
+      },
+      "axios": {
+        "count": 200,
+        "us": 1116649
+      },
+      "cookie": {
+        "count": 200,
+        "us": 9362
+      },
+      "date": {
+        "count": 200,
+        "us": 212287
+      },
+      "dayjs": {
+        "count": 200,
+        "us": 367888
+      },
+      "describe": {
+        "count": 200,
+        "us": 158477
+      },
+      "interceptor": {
+        "count": 200,
+        "us": 195953
+      },
+      "mime": {
+        "count": 200,
+        "us": 3497
+      },
+      "misc": {
+        "count": 200,
+        "us": 71571
+      },
+      "protobuf": {
+        "count": 200,
+        "us": 86797
+      },
+      "query": {
+        "count": 200,
+        "us": 22314
+      },
+      "resolve": {
+        "count": 201,
+        "us": 297051
+      },
+      "rest": {
+        "count": 199,
+        "us": 7161
+      },
+      "router": {
+        "count": 200,
+        "us": 208660
+      },
+      "send": {
+        "count": 200,
+        "us": 7999
+      },
+      "sum": {
+        "count": 200,
+        "us": 4903
+      },
+      "target_clone": {
+        "count": 250242,
+        "us": 39983
+      },
+      "read_desc": {
+        "count": 307672,
+        "us": 106789
+      },
+      "write_desc": {
+        "count": 40480,
+        "us": 14347
+      },
+      "get_proto": {
+        "count": 131562,
+        "us": 11582
+      },
+      "make_props": {
+        "count": 21285,
+        "us": 5196
+      },
+      "box": {
+        "count": 58752,
+        "us": 4752
+      },
+      "read": {
+        "count": 448534,
+        "us": 1170163
+      },
+      "own_keys": {
+        "count": 17536,
+        "us": 16839
+      },
+      "write": {
+        "count": 42544,
+        "us": 64841
+      },
+      "dyn_call": {
+        "count": 316686,
+        "us": 42507907
+      },
+      "compiled": {
+        "count": 218374,
+        "us": 39819238
+      }
+    }
+  }
+}

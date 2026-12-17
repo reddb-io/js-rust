@@ -1077,7 +1077,9 @@ impl Lowerer<'_> {
     pub(super) fn closure(&mut self, node: Node, expected: Option<Type>) -> Result<Expr, String> {
         let erased = matches!(expected, None | Some(Type::Dyn));
         let checkpoint = erased.then(|| self.diagnostic_checkpoint());
-        let value = match self.closure_value(node, expected) {
+        // The callable metadata describes the default prototype. Its owning
+        // property store materializes it only on a read or construction.
+        match self.closure_value(node, expected) {
             // `debug: (msgOrObj: string | object, ...args: unknown[]) => {...}`
             // in an erased object literal (Recker's console logger): when the
             // function's own annotated type has no native layout, the erased
@@ -1112,46 +1114,10 @@ impl Lowerer<'_> {
                     ret: Box::new(ret),
                     rest,
                 };
-                self.closure_value(node, Some(signature))?
+                self.closure_value(node, Some(signature))
             }
-            other => other?,
-        };
-        // Every ordinary JavaScript `function` owns a prototype object from
-        // creation (Babel's `_createClass(Constructor)` reads
-        // `Constructor.prototype` through an erased parameter); arrows, async
-        // functions and methods have none, and generators own a different one.
-        if !function_properties::ordinary_prototype(node)
-            || !parameter_abi::is_javascript(node)
-            || !matches!(value.ty(), Type::Func { .. })
-        {
-            return Ok(value);
+            other => other,
         }
-        let ty = value.ty();
-        let local = self.construction_local(ty.clone(), false);
-        let loc = self.loc(node);
-        let read = self.construction_read(&local, node);
-        let boxed = self.coerce(read, Type::Dyn, node)?;
-        Ok(Expr::Sequence {
-            stmts: vec![
-                Stmt::VarDecl {
-                    local_id: local.id.clone(),
-                    init: value,
-                    loc: loc.clone(),
-                },
-                Stmt::Expression {
-                    expr: Expr::LibCall {
-                        r#fn: "function.prototype".into(),
-                        args: vec![boxed],
-                        r#type: Type::Dyn,
-                        loc: loc.clone(),
-                    },
-                    loc: loc.clone(),
-                },
-            ],
-            result: Box::new(self.construction_read(&local, node)),
-            r#type: ty,
-            loc,
-        })
     }
 
     fn closure_value(&mut self, node: Node, expected: Option<Type>) -> Result<Expr, String> {

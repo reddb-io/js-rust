@@ -292,6 +292,20 @@ fn native_own_property_descriptor(target: NativeValue, key: NativeValue) -> Nati
             | NativeValue::Boolean(_) | NativeValue::BigInt(_)) => NativeValue::String(native_value_string(value)),
         other => other,
     };
+    // Descriptor reflection is also a first read of an ordinary function's
+    // lazy prototype. Consult the shared property store for any replacement.
+    let ordinary_prototype = if let NativeValue::String(name) = &key
+        && name == "prototype"
+        && let NativeValue::Callable(function) = &target
+        && function.with(native_callable_target_index).and_then(native_function_metadata)
+            .is_some_and(|(_, _, ordinary)| ordinary)
+        && native_getter_lookup(&target, name).is_none()
+    {
+        let _ = native_callable_get(function.clone(), name.clone());
+        true
+    } else {
+        false
+    };
     let property = match key {
         NativeValue::String(key) => native_getter_lookup(&target, &key)
         .or_else(|| native_array_own_descriptor(&target, &key)).or_else(|| {
@@ -304,8 +318,8 @@ fn native_own_property_descriptor(target: NativeValue, key: NativeValue) -> Nati
                             runtime::OrdinaryProperty::Data(runtime::DataProperty {
                                 value: value.clone(),
                                 writable: true,
-                                enumerable: true,
-                                configurable: true,
+                                enumerable: !ordinary_prototype,
+                                configurable: !ordinary_prototype,
                             })
                         })
                 })

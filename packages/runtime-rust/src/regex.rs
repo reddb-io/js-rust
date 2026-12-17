@@ -1,5 +1,5 @@
 pub struct RegexData {
-    compiled: regress::Regex,
+    compiled: Rc<regress::Regex>,
     source: JsString,
     flags: JsString,
     unicode: bool,
@@ -89,10 +89,52 @@ fn validate_regex_flags(flags: &str) -> String {
         .collect()
 }
 
+// Compiled patterns are immutable. LastIndex and observable object identity
+// belong to the JS wrapper, including for two evaluations of one literal.
+const REGEX_CACHE_SLOTS: usize = 64;
+struct CachedRegex {
+    source: JsString,
+    flags: JsString,
+    compiled: Rc<regress::Regex>,
+    named_groups: Vec<(JsString, usize)>,
+}
+thread_local! {
+    static REGEX_PROGRAMS: RefCell<[Option<CachedRegex>; REGEX_CACHE_SLOTS]> =
+        const { RefCell::new([const { None }; REGEX_CACHE_SLOTS]) };
+}
+
+impl CachedRegex {
+    fn instantiate(&self) -> JsRegex {
+        Rc::new(RegexData {
+            compiled: self.compiled.clone(),
+            source: self.source.clone(),
+            flags: self.flags.clone(),
+            unicode: self.flags.contains('u') || self.flags.contains('v'),
+            global: self.flags.contains('g'),
+            sticky: self.flags.contains('y'),
+            named_groups: self.named_groups.clone(),
+            last_index: Cell::new(0.0),
+        })
+    }
+}
+
 pub fn regex_new<S: JsStringSource + ?Sized>(pattern: &S, flags: &str) -> JsRegex {
     let flags = validate_regex_flags(flags);
     let pattern = pattern.to_js_string();
     let source = if pattern.is_empty() { string("(?:)") } else { pattern };
+    // Limit the retained set to short patterns, including dynamic inputs.
+    // A collision can only evict a program, never change which pattern runs.
+    let cacheable = source.to_utf8_lossy().len() <= 1024;
+    let hash = source.stable_hash();
+    let slot = (hash ^ (hash >> 32)) as usize % REGEX_CACHE_SLOTS;
+    if cacheable && let Some(regex) = REGEX_PROGRAMS.with(|cache| {
+        let cache = cache.borrow();
+        let entry = cache[slot].as_ref()?;
+        (entry.source == source && entry.flags == flags).then(|| entry.instantiate())
+    }) {
+        return regex;
+    }
+    // Compile outside of the borrow. Invalid patterns must throw every time.
     let named_groups = regex_named_capture_groups(source.to_utf8_lossy());
     let parsed_flags = regress::Flags::from(flags.as_str());
     let unicode = flags.contains('u') || flags.contains('v');
@@ -102,16 +144,17 @@ pub fn regex_new<S: JsStringSource + ?Sized>(pattern: &S, flags: &str) -> JsRege
         regress::Regex::from_unicode(source.encode_utf16().map(u32::from), parsed_flags)
     }
     .unwrap_or_else(|error| throw_syntax_error_trap(error.to_string()));
-    Rc::new(RegexData {
-        compiled,
+    let entry = CachedRegex {
+        compiled: Rc::new(compiled),
         source,
         flags: string(&flags),
-        unicode,
-        global: flags.contains('g'),
-        sticky: flags.contains('y'),
         named_groups,
-        last_index: Cell::new(0.0),
-    })
+    };
+    let result = entry.instantiate();
+    if cacheable {
+        REGEX_PROGRAMS.with(|cache| cache.borrow_mut()[slot] = Some(entry));
+    }
+    result
 }
 
 fn regex_find(

@@ -99,7 +99,33 @@ impl JsStringSource for JsString {
     }
 }
 
+// A direct-mapped, per-thread table only holds literals from the program.
+// Dynamic string contents and mutable JS objects never enter this cache.
+const LITERAL_SLOTS: usize = 1024;
+thread_local! {
+    static LITERALS: std::cell::RefCell<[Option<(&'static str, JsString)>; LITERAL_SLOTS]> =
+        const { std::cell::RefCell::new([const { None }; LITERAL_SLOTS]) };
+}
+
 impl JsString {
+    /// Reuse the immutable backing and UTF-16 hash across executions of a
+    /// literal. Rust can merge static strings, including overlapping slices.
+    pub fn literal(text: &'static str) -> Self {
+        let address = text.as_ptr() as usize;
+        let index = (address ^ (address >> 10) ^ text.len()) % LITERAL_SLOTS;
+        LITERALS.with(|table| {
+            let mut table = table.borrow_mut();
+            if let Some((source, value)) = &table[index]
+                && std::ptr::eq(*source, text)
+            {
+                return value.clone();
+            }
+            let value = Self::from(text);
+            table[index] = Some((text, value.clone()));
+            value
+        })
+    }
+
     pub fn from_utf16(units: &[u16]) -> Self {
         match String::from_utf16(units) {
             Ok(text) => Self::from(text),
@@ -199,8 +225,11 @@ impl fmt::Debug for JsString {
 }
 impl PartialEq for JsString {
     fn eq(&self, other: &Self) -> bool {
+        if self.stable_hash != other.stable_hash {
+            return false;
+        }
         match (&self.repr, &other.repr) {
-            (Repr::Utf8(a), Repr::Utf8(b)) => a == b,
+            (Repr::Utf8(a), Repr::Utf8(b)) => Rc::ptr_eq(a, b) || a == b,
             _ => self.encode_utf16().eq(other.encode_utf16()),
         }
     }
@@ -251,6 +280,18 @@ impl PartialEq<JsString> for &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn literals_share_backing_but_check_length_and_content() {
+        const TEXT: &str = "orders-😀";
+        let first = JsString::literal(TEXT);
+        let again = JsString::literal(TEXT);
+        assert!(JsString::ptr_eq(&first, &again));
+        assert_eq!(first, JsString::from(TEXT.to_owned()));
+        assert_eq!(first.stable_hash(), JsString::from(TEXT).stable_hash());
+        assert_eq!(JsString::literal(&TEXT[..6]), "orders");
+        assert_ne!(JsString::literal(""), first);
+        assert_ne!(JsString::literal("�"), JsString::from_utf16(&[0xd800]));
+    }
     #[test]
     fn isolated_units_survive_and_do_not_equal_replacement_text() {
         let high = JsString::from_utf16(&[0xd83d]);

@@ -2533,7 +2533,7 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
             }
         }
         Expr::NumLit { value, .. } => format!("f64::from_bits({}_u64)", value.to_bits()),
-        Expr::StrLit { value, .. } => format!("runtime::JsString::from({value:?})"),
+        Expr::StrLit { value, .. } => format!("runtime::JsString::literal({value:?})"),
         Expr::BoolLit { value, .. } => value.to_string(),
         Expr::VarRef {
             local_id, r#type, ..

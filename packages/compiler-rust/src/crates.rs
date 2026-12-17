@@ -201,6 +201,16 @@ pub(crate) fn compile(
     manifest.push_str("[profile.dev]\ndebug=0\nincremental=false\n[profile.release]\ndebug=0\nincremental=false\n");
     if compact {
         manifest.push_str("opt-level=\"z\"\nlto=\"off\"\ncodegen-units=64\n");
+        // Repeated property access and call dispatch go through the shared
+        // helpers. Give LLVM room to inline there while keeping application
+        // code size-oriented and respecting the dense-unit memory fallback.
+        for i in 0..plan.support_units {
+            if !large_parts.contains(&i) {
+                manifest.push_str(&format!(
+                    "[profile.release.package.{base}_p{i}]\nopt-level=2\n"
+                ));
+            }
+        }
         for i in &large_parts {
             manifest.push_str(&format!(
                 "[profile.release.package.{base}_p{i}]\nopt-level=0\ncodegen-units=16\n"

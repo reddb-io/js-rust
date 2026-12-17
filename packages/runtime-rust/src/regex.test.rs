@@ -299,3 +299,26 @@ fn regex_exec_preserves_captures_metadata_and_assigned_last_index() {
     assert_eq!(array_regex_metadata(&row).unwrap().0, 0.0);
     assert_eq!(regex_last_index(&unicode), 2.0);
 }
+
+#[test]
+fn regex_cache_shares_only_the_program_and_checks_flags() {
+    let first = regex_new("(?<letter>a)", "ig");
+    let second = regex_new("(?<letter>a)", "gi");
+    assert!(!Rc::ptr_eq(&first, &second));
+    assert!(Rc::ptr_eq(&first.compiled, &second.compiled));
+    assert!(regex_test(&first, &string("A")));
+    assert_eq!(regex_last_index(&first), 1.0);
+    assert_eq!(regex_last_index(&second), 0.0);
+    assert_eq!(second.named_groups, first.named_groups);
+    let sensitive = regex_new("(?<letter>a)", "g");
+    assert!(!regex_test(&sensitive, &string("A")));
+    for i in 0..REGEX_CACHE_SLOTS * 2 {
+        let pattern = format!("^item{i}$");
+        assert!(regex_test(&regex_new(&pattern, ""), &string(&format!("item{i}"))));
+    }
+    assert!(regex_test(&second, &string("A")));
+    let large = "x".repeat(1025);
+    let a = regex_new(&large, "");
+    let b = regex_new(&large, "");
+    assert!(!Rc::ptr_eq(&a.compiled, &b.compiled));
+}

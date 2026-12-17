@@ -26,7 +26,7 @@ An optional fourth argument selects a fresh output directory. To repeat just the
 200 123|pt-BR|&lt;red db&gt;|131|2024-02-29|3600000|application/json|3B|true|/orders/123|receipt%20123.json|receipt\.json|utf-8|json|json|Accept, Cookie|2|true|true|OK|orders 12
 ```
 
-Use the output directory from a completed comparison to measure warm execution. The optional `--before` directory supplies a second js-rust executable built with a different compiler from exactly the same application and lockfile.
+Use the output directory from a completed comparison to measure warm execution. The optional `--before` directory supplies a second js-rust executable built with a different compiler from exactly the same application and lockfile. On a shared host, `--start-below 16` waits up to 120 seconds for a two-second system CPU sample at or below 16% before starting the series. The runner records system CPU usage over each full round in `roundBusyPercent` and over the entire comparison in `hostBusyPercent`. Every round is kept even if the machine gets busy later.
 
 ```powershell
 node index.mjs --batch 500
@@ -46,7 +46,40 @@ CPU time and peak working set cover each entire process, including startup, warm
 - Nine further process launches per executable pass `--ready` to stop just after imports, configuration, adapter creation and route registration. These samples include process creation, printing the marker and exiting. They exclude signing, verification and dispatch. They measure warm filesystem startup, with a new process each time.
 - [The Windows sampler](measure.py) reads user and kernel CPU time and memory counters from the completed child process handle. CPU ms is their sum per launch. The CPU percentage divides total CPU time by total wall time across the 15 orders, where 100% represents one logical CPU. The reported RAM peak is the largest process working set across those launches. The JSON also gives peak committed bytes. Host busy percentage is a separate machine-wide counter.
 
-## Repeated orders with 30 dependencies on Windows x64, 2026-12-17
+## Route execution with 30 dependencies on Windows x64, 2026-12-17
+
+The [quietest complete series](results-route.json) compares the same 30-dependency program with the previous js-rust executable from [the earlier batch](results-batch.json) at revision `e3729cfbcb`. The previous executable's SHA-256 matches across both reports. The two js-rust binaries used compact mode without a JavaScript engine. CPU usage across the host averaged 16.48% and ranged from 13.83% to 19.02% per round. The older measurement at 99.04% host usage is unsuitable as the denominator for this change.
+
+| Program | ms/order | Auth ms | Route ms | Orders/s | CPU ms/process | CPU share | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node SEA 26.14.0 | 0.279 | 0.165 | 0.112 | 3,588 | 156.25 | 36.8% | 73.79 |
+| Bun 1.4.5 | 0.241 | 0.122 | 0.119 | 4,155 | 78.13 | 19.1% | 69.89 |
+| js-rust previous | 7.753 | 1.601 | 6.134 | 129 | 3,609.38 | 79.0% | 40.84 |
+| js-rust current | 5.348 | 1.319 | 4.014 | 187 | 2,375.00 | 79.6% | 40.93 |
+
+Five rounds of 500 orders after 20 warmups produced 2,500 verified receipts per program. The median order time fell by 31.0%, the route by 34.6% and process CPU time by 34.2%. The route still accounts for about 75% of the total. The current program takes 19.2 times as long as Node SEA and 22.2 times as long as Bun per order. These times cover sequential, in-memory requests. Each column uses its own median. The CPU and memory columns cover the whole process.
+
+[Another series](results-route-final-repeat.json) averaged 26.17% host usage and measured 8.593 to 5.725 ms per order. A [confirmation run](results-route-confirmation.json) averaged 26.37% and measured 8.246 to 5.526 ms. The same input, warmup, count and executable hashes were used for all three comparisons. Use the following command to request the starting conditions for the quietest series.
+
+```powershell
+python -B compare_batch.py C:\path\to\current --before C:\path\to\previous --orders 500 --rounds 5 --start-below 16
+```
+
+### What changed
+
+- [Separate diagnostic runs](results-route-diagnostics.json) timed sections of the generated Rust using local instrumentation. The previous program spent 651 of 1,399 route milliseconds between starting the order and reaching the first interceptor. Entering the handler after adapter dispatch took 92 ms. This includes runtime work and scheduling within each interval. The timing labels identify boundaries in this application. They do not assign all costs in an interval to a package.
+- The runtime caches up to 64 compiled regex programs per thread for sources up to 1,024 UTF-8 bytes. It verifies both pattern and canonical flags and creates a fresh object with independent `lastIndex` for each evaluation. [V8 in Node](https://github.com/nodejs/node/blob/main/deps/v8/src/regexp/regexp.cc#L396-L410) and [JavaScriptCore](https://github.com/WebKit/WebKit/blob/main/Source/JavaScriptCore/runtime/RegExpCache.cpp#L41-L51) provided examples of pattern and flag matching. [Bun's node:util implementation](https://github.com/oven-sh/bun/blob/main/src/js/node/util.ts#L339-L357) provides an example of bounding a reusable cache.
+- A 1,024-slot per-thread literal table reuses immutable string data and UTF-16 hashes. The compiler defers ordinary function prototype creation until a read, construction or descriptor query. The function's property store preserves identity and reassignment. Typed record reads check the declared slot and key before falling back to normal lookup. Compact builds isolate oversized initializers and enable more inlining in the shared support crates.
+- The intermediate [build](results-route-build.json) measured 9.491 to 6.262 ms per order at [59.99% host usage](results-route-busy.json) and 11.102 to 7.897 ms at [41.43%](results-route-repeat.json). Instrumentation of that version recorded 448,534 dynamic reads taking 1,170 ms including nested operations, and 250,242 typed target copies taking 40 ms. Those counters include warmup. Nested timers overlap and cannot be added. The production binaries contain no such counters.
+- The last change moves compiled function calls, common object reads and array and string length reads out of the large builtin dispatchers. It retains receiver, accessor, socket and emitter behavior. No function results or mutable object values are cached. [A direct comparison with the intermediate version](results-route-dispatch.json) measured 5.890 to 5.200 ms per order. The host rose from 11.58% to 68.37% across rounds, so this estimate is sensitive to scheduling.
+
+### Build and launch
+
+The [final build report](results-route-final-build.json) covers 33 matching outputs, 45 single-order processes and 27 startup probes. The js-rust executable grew from 64,950,272 to 80,571,392 bytes. Node SEA used 102,104,392 bytes and Bun used 117,593,600. The separate launch series averaged 45.6% host CPU usage. Median js-rust startup was 222.55 ms and launch through one order and exit took 232.42 ms. The warm timings above are measured inside the process.
+
+Both js-rust builds used one Cargo worker and a 3,800 MiB Windows job cap. The first optimized version peaked at 1,849.6 MiB. The final compiler change missed the analysis and Rust caches and emitted 3,614 function bodies. Only one of 12 generated library sources changed, but Cargo rebuilt all 15 crates after the shared runtime had also been rebuilt during testing. That build took 2,753.13 s under heavy contention and peaked at 1,848.4 MiB. The unchanged repeat took 15.15 s, hit both translation caches, reused all 15 crates and reproduced the binary hash with a 93.0 MiB peak. These are measurements of the local cache state and workload.
+
+## Archived repeated orders with 30 dependencies on Windows x64, 2026-12-17
 
 [The final batch samples](results-batch.json) compare two compiler builds against Node SEA and Bun on the same application. The baseline compiler predates the runtime and code generation changes below. Both js-rust programs include the batch harness, use compact mode and run without a JS engine. Each of the four programs produced 2,500 verified receipts over five rounds. The Node source oracle produced the same 500 receipts as the independent formula.
 

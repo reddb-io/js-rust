@@ -22,6 +22,7 @@ pub(super) struct Bridge {
 pub(super) struct Plan {
     pub libs: Vec<String>,
     pub dense_units: BTreeSet<usize>,
+    pub support_units: usize,
     pub bridges: Vec<Bridge>,
     pub root: String,
     pub imports: usize,
@@ -341,7 +342,9 @@ pub(super) fn partition(
     }
     let mut units = vec![types];
     let mut ids = HashMap::new();
-    for members in groups.values() {
+    // Group zero holds generated support functions shared across modules.
+    let mut support_units = 1;
+    for (group, members) in &groups {
         let mut current: Option<usize> = None;
         for &id in members {
             if !live[id] {
@@ -363,15 +366,23 @@ pub(super) fn partition(
                 .unwrap();
                 continue;
             }
+            // Isolate oversized initializers. Other functions in the same
+            // source group should keep optimization and their own cache key.
+            let dense = compact && super::dense_item(body.source);
             let index = match current {
-                Some(i) if units[i].src.len() + body.frames.len() + body.source.len() <= limit => i,
+                Some(i)
+                    if !dense
+                        && units[i].src.len() + body.frames.len() + body.source.len() <= limit =>
+                {
+                    i
+                }
                 _ => {
                     units.push(Unit::default());
-                    current = Some(units.len() - 1);
+                    current = (!dense).then_some(units.len() - 1);
                     units.len() - 1
                 }
             };
-            units[index].dense |= compact && super::dense_item(body.source);
+            units[index].dense = dense;
             body.owner = index;
             if ids.insert(body.name, id).is_some() {
                 return Err(format!("duplicate function {}", body.name));
@@ -380,6 +391,9 @@ pub(super) fn partition(
             units[index].src.push_str(body.frames);
             let at = rest.find(body.signature).ok_or("missing function header")?;
             writeln!(units[index].src, "{}pub {}", &rest[..at], &rest[at..]).unwrap();
+        }
+        if *group == 0 {
+            support_units = units.len();
         }
     }
     let mut root = format!("{PREAMBLE}use js_part_0::*;\n");
@@ -460,6 +474,7 @@ pub(super) fn partition(
     root.push_str(&entry.src.replacen('{', &format!("{{\n{connect}"), 1));
     Ok(Plan {
         libs,
+        support_units,
         dense_units: units.iter().enumerate()
             .filter_map(|(index, unit)| unit.dense.then_some(index))
             .collect(),
@@ -472,6 +487,19 @@ pub(super) fn partition(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_initializer_does_not_disable_optimization_for_neighbors() {
+        let writes = "literal_entries.push((key, value));".repeat(12_000);
+        let input = format!(
+            "fn before() {{}} fn load() {{ {writes} }} fn after() {{}} fn main() {{ before(); load(); after(); }}"
+        );
+        let plan = partition(&input, 2_300_000, &[], true).unwrap();
+        assert_eq!(plan.dense_units, BTreeSet::from([2]));
+        assert!(plan.libs[1].contains("pub fn before("));
+        assert!(plan.libs[2].contains("pub fn load("));
+        assert!(plan.libs[3].contains("pub fn after("));
+    }
 
     #[test]
     fn compact_keeps_function_values_and_removes_unreachable_cycles() {
@@ -534,6 +562,7 @@ mod tests {
         };
         src.push_str("fn main() { caller(); }");
         let plan = split(&src, usize::MAX, &[owner]).unwrap();
+        assert_eq!(plan.support_units, 2);
         assert_eq!(plan.imports, size);
         assert_eq!(plan.bridges.len(), 2);
         assert_eq!(plan.root.matches("::install();").count(), 2);

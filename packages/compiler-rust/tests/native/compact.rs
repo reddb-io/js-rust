@@ -28,6 +28,43 @@ fn check_js_with_dependency(source: &str, dependency: &str) {
 }
 
 #[test]
+fn javascript_dynamic_reads_and_calls_keep_receiver_and_mutation() {
+    check_js(
+        r#"
+        function read(value, key) { return value[key]; }
+        function invoke(value) { return value.next(2); }
+        const first = { n: 1, next(x) { return this.n + x; } };
+        const second = { next(x) { return this.n * x; }, n: 6 };
+        console.log(invoke(first), invoke(second), read(first, 'n'), read(second, 'n'));
+        first.next = second.next;
+        first.n = 5;
+        console.log(invoke(first), read(first, 'n'));
+        const withGetter = { n: 2, get total() { return this.n + 1; } };
+        console.log(read(withGetter, 'total'), read([1, 2, 3], 'length'), read('A😀', 'length'));
+        "#,
+    );
+}
+
+#[test]
+fn javascript_lazy_function_prototype_identity_and_descriptor() {
+    check_js(
+        r#"
+        function make(id) {
+            return function Thing() { return id; };
+        }
+        const a = make(1), b = make(2);
+        const desc = Object.getOwnPropertyDescriptor(a, 'prototype');
+        console.log(desc.value === a.prototype, desc.enumerable, desc.configurable, desc.writable);
+        console.log(a.prototype === a.prototype, a.prototype === b.prototype);
+        console.log(a.prototype.constructor === a, a(), b());
+        const replacement = { tag: 5 };
+        b.prototype = replacement;
+        console.log(b.prototype === replacement, a.prototype === replacement);
+        "#,
+    );
+}
+
+#[test]
 fn javascript_stream_constructor_alias() {
     check_js(
         r#"

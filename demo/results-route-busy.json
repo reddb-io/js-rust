@@ -1,0 +1,253 @@
+{
+  "measuredAt": "2026-12-17T09:43:11.070566+00:00",
+  "platform": "win32-x64",
+  "versions": {
+    "reference": "v24.15.0",
+    "node": "v26.14.0",
+    "bun": "1.4.5",
+    "esbuild": "0.27.4"
+  },
+  "compilerSha256": "1d45dd125ddb99a04a14602000dfc3e64b19b32cf6b1121ead73d3cdca83d06d",
+  "sourceBuild": "2026-12-17T09:23:58.717Z",
+  "sources": {
+    "index.mjs": "d03d44ca2bb2e2f7ab23b0cf23ab0b9afda9143894ae76ef6750ab302b079ca1",
+    "order.cjs": "d6a6fa8b37b5c1dcf5866cf4d8ec02b6c9370d0b083648da47c78f83bc00518d"
+  },
+  "lockSha256": "1a7931fc3aadbc276c04554e04ac28d038157a4cfa2e7ebcea4785c1f937cb2d",
+  "warmup": 20,
+  "orders": 500,
+  "rounds": 5,
+  "receiptsSha256": "c6633695ca2842d0571c986a93f56852c0937729c3ff79c36ff9c828fe8f7377",
+  "outputs": {
+    "node": {
+      "sha256": "8ba434f83a140d65dc8fb10a0157ad60eaaaf6e9d8799b5ffe64645b24ad0fd9",
+      "bytes": 102104392,
+      "samples": [
+        {
+          "batchMs": 135.20319999999998,
+          "authMs": 80.24130000000025,
+          "routeMs": 54.49509999999944,
+          "processWallMs": 12519.87,
+          "processCpuMs": 62.5,
+          "peakWorkingBytes": 75739136
+        },
+        {
+          "batchMs": 148.22469999999998,
+          "authMs": 88.02790000000033,
+          "routeMs": 59.722599999999616,
+          "processWallMs": 297.52,
+          "processCpuMs": 15.625,
+          "peakWorkingBytes": 76779520
+        },
+        {
+          "batchMs": 217.5274,
+          "authMs": 130.6777000000007,
+          "routeMs": 86.10440000000028,
+          "processWallMs": 424.97,
+          "processCpuMs": 156.25,
+          "peakWorkingBytes": 77905920
+        },
+        {
+          "batchMs": 2512.5148,
+          "authMs": 2369.3087000000132,
+          "routeMs": 142.34699999998566,
+          "processWallMs": 6238.3,
+          "processCpuMs": 625.0,
+          "peakWorkingBytes": 75517952
+        },
+        {
+          "batchMs": 1574.4326,
+          "authMs": 1277.6989999999994,
+          "routeMs": 295.5391000000025,
+          "processWallMs": 2028.38,
+          "processCpuMs": 796.875,
+          "peakWorkingBytes": 74051584
+        }
+      ],
+      "medianMsPerOrder": {
+        "batchMs": 0.4350548,
+        "authMs": 0.2613554000000014,
+        "routeMs": 0.17220880000000058
+      },
+      "medianProcessCpuMs": 156.25,
+      "corePercent": 7.700250685293253,
+      "maxWorkingBytes": 77905920,
+      "ordersPerSecond": 2298.5610088660096
+    },
+    "bun": {
+      "sha256": "e7651e79d3f471774c97f3ec080d3eb8c8256cbe3dd682db79dbbe0b78b58f81",
+      "bytes": 117593600,
+      "samples": [
+        {
+          "batchMs": 124.33280000000002,
+          "authMs": 63.57249999999965,
+          "routeMs": 60.46870000000027,
+          "processWallMs": 5723.95,
+          "processCpuMs": 46.875,
+          "peakWorkingBytes": 72744960
+        },
+        {
+          "batchMs": 133.58849999999998,
+          "authMs": 67.52769999999967,
+          "routeMs": 65.73890000000023,
+          "processWallMs": 290.49,
+          "processCpuMs": 109.375,
+          "peakWorkingBytes": 72683520
+        },
+        {
+          "batchMs": 151.62290000000002,
+          "authMs": 75.88199999999935,
+          "routeMs": 75.37139999999997,
+          "processWallMs": 315.45,
+          "processCpuMs": 62.5,
+          "peakWorkingBytes": 73138176
+        },
+        {
+          "batchMs": 4296.6301,
+          "authMs": 3245.771700000002,
+          "routeMs": 1050.0068000000092,
+          "processWallMs": 6271.74,
+          "processCpuMs": 562.5,
+          "peakWorkingBytes": 70737920
+        },
+        {
+          "batchMs": 819.0771,
+          "authMs": 618.7778999999994,
+          "routeMs": 199.70270000000068,
+          "processWallMs": 1194.99,
+          "processCpuMs": 687.5,
+          "peakWorkingBytes": 69521408
+        }
+      ],
+      "medianMsPerOrder": {
+        "batchMs": 0.3032458,
+        "authMs": 0.1517639999999987,
+        "routeMs": 0.15074279999999993
+      },
+      "medianProcessCpuMs": 109.375,
+      "corePercent": 10.6457233728261,
+      "maxWorkingBytes": 73138176,
+      "ordersPerSecond": 3297.6549056903673
+    },
+    "rust": {
+      "sha256": "dec83ab826e7ee39368ec2982d06e8c124ac565e4c7c3b7d1b0049962ee1140d",
+      "bytes": 80578048,
+      "samples": [
+        {
+          "batchMs": 3131.2324,
+          "authMs": 781.1145000000024,
+          "routeMs": 2341.2457999999956,
+          "processWallMs": 3672.23,
+          "processCpuMs": 2703.125,
+          "peakWorkingBytes": 42913792
+        },
+        {
+          "batchMs": 3040.4561,
+          "authMs": 771.4703999999986,
+          "routeMs": 2260.2360000000067,
+          "processWallMs": 3340.94,
+          "processCpuMs": 2828.125,
+          "peakWorkingBytes": 42496000
+        },
+        {
+          "batchMs": 3082.258,
+          "authMs": 769.439799999999,
+          "routeMs": 2304.264800000003,
+          "processWallMs": 3380.79,
+          "processCpuMs": 2968.75,
+          "peakWorkingBytes": 42520576
+        },
+        {
+          "batchMs": 7946.671500000001,
+          "authMs": 1912.8289000000068,
+          "routeMs": 6019.092200000013,
+          "processWallMs": 8692.0,
+          "processCpuMs": 5671.875,
+          "peakWorkingBytes": 42930176
+        },
+        {
+          "batchMs": 8882.52,
+          "authMs": 2021.190999999988,
+          "routeMs": 6845.939200000013,
+          "processWallMs": 9563.53,
+          "processCpuMs": 5765.625,
+          "peakWorkingBytes": 42471424
+        }
+      ],
+      "medianMsPerOrder": {
+        "batchMs": 6.2624648,
+        "authMs": 1.5622290000000048,
+        "routeMs": 4.682491599999991
+      },
+      "medianProcessCpuMs": 2968.75,
+      "corePercent": 69.59111663069744,
+      "maxWorkingBytes": 42930176,
+      "ordersPerSecond": 159.68153625390437
+    },
+    "baseline": {
+      "sha256": "441d334a19e98338c6b5d22c2a6460bfbba54712039eae78e787f692ae3b7ba8",
+      "bytes": 64950272,
+      "samples": [
+        {
+          "batchMs": 4138.389400000001,
+          "authMs": 851.1694000000086,
+          "routeMs": 3277.8250999999973,
+          "processWallMs": 4773.74,
+          "processCpuMs": 3656.25,
+          "peakWorkingBytes": 42549248
+        },
+        {
+          "batchMs": 4020.0641,
+          "authMs": 812.7078000000001,
+          "routeMs": 3198.059200000006,
+          "processWallMs": 4418.31,
+          "processCpuMs": 3609.375,
+          "peakWorkingBytes": 42094592
+        },
+        {
+          "batchMs": 4745.6826,
+          "authMs": 938.0885000000142,
+          "routeMs": 3797.110399999998,
+          "processWallMs": 5153.24,
+          "processCpuMs": 3546.875,
+          "peakWorkingBytes": 42385408
+        },
+        {
+          "batchMs": 8405.8999,
+          "authMs": 1504.6971999999928,
+          "routeMs": 6832.869899999999,
+          "processWallMs": 8876.39,
+          "processCpuMs": 5125.0,
+          "peakWorkingBytes": 42242048
+        },
+        {
+          "batchMs": 9515.712,
+          "authMs": 1705.6997999999828,
+          "routeMs": 7783.160100000024,
+          "processWallMs": 10445.54,
+          "processCpuMs": 7609.375,
+          "peakWorkingBytes": 41975808
+        }
+      ],
+      "medianMsPerOrder": {
+        "batchMs": 9.4913652,
+        "authMs": 1.8761770000000284,
+        "routeMs": 7.594220799999996
+      },
+      "medianProcessCpuMs": 3656.25,
+      "corePercent": 69.94006336133485,
+      "maxWorkingBytes": 42549248,
+      "ordersPerSecond": 105.35892139099231
+    }
+  },
+  "baselineCompilerSha256": "ab9274965d2cf1257a63a0cec01da824ef6fe7be2a4ec2175516e80741986312",
+  "baselineBuild": "2026-12-17T08:37:49.768Z",
+  "roundBusyPercent": [
+    14.4,
+    19.22,
+    21.41,
+    93.12,
+    99.59
+  ],
+  "hostBusyPercent": 59.99
+}

@@ -11,6 +11,7 @@ import shutil
 import statistics
 import subprocess
 import tempfile
+import time
 
 from measure import measure
 
@@ -31,6 +32,23 @@ def host_cpu_ticks():
     return idle.value, kernel.value + user.value
 
 
+def busy_percent(start, end):
+    idle, total = (b - a for a, b in zip(start, end))
+    if total <= 0:
+        raise ValueError("Host CPU counters did not advance")
+    return round(100 * (1 - idle / total), 2)
+
+
+def wait_for_idle(limit, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        start = host_cpu_ticks()
+        time.sleep(2)
+        if busy_percent(start, host_cpu_ticks()) <= limit:
+            return
+    raise TimeoutError(f"Host CPU load stayed above {limit}% for {timeout} seconds")
+
+
 def expected(count):
     rows = []
     for i in range(count):
@@ -45,7 +63,7 @@ def expected(count):
     return "".join(rows)
 
 
-def compare(directory, before, count, rounds, oracle):
+def compare(directory, before, count, rounds, oracle, start_below=None):
     original = json.loads((directory / "results.json").read_text(encoding="utf8"))
     oracle_version = subprocess.check_output([oracle, "--version"], text=True).strip()
     if oracle_version != original["reference"]:
@@ -94,7 +112,11 @@ def compare(directory, before, count, rounds, oracle):
                 "sha256": sha, "bytes": exe.stat().st_size, "samples": [],
             }
             copies[name] = exe
-        idle_start, total_start = host_cpu_ticks()
+        if start_below is not None:
+            wait_for_idle(start_below)
+            report["startBelowPercent"] = start_below
+        report["roundBusyPercent"] = []
+        start = previous = host_cpu_ticks()
         for i in range(rounds):
             order = list(copies)
             for name in order[i % len(order):] + order[:i % len(order)]:
@@ -107,11 +129,10 @@ def compare(directory, before, count, rounds, oracle):
                         or sample["authMs"] + sample["routeMs"] > sample["batchMs"] + 0.001):
                     raise ValueError(f"Invalid timing for {name}: {sample}")
                 report["outputs"][name]["samples"].append(sample)
-        idle_end, total_end = host_cpu_ticks()
-        if total_end > total_start:
-            report["hostBusyPercent"] = round(
-                100 * (1 - (idle_end - idle_start) / (total_end - total_start)), 2
-            )
+            current = host_cpu_ticks()
+            report["roundBusyPercent"].append(busy_percent(previous, current))
+            previous = current
+        report["hostBusyPercent"] = busy_percent(start, previous)
     for row in report["outputs"].values():
         samples = row["samples"]
         row["medianMsPerOrder"] = {
@@ -132,8 +153,11 @@ if __name__ == "__main__":
     parser.add_argument("--before", type=Path)
     parser.add_argument("--orders", type=int, default=500)
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--start-below", type=float, help="Wait up to 120s for host CPU usage at or below this percent")
     args = parser.parse_args()
+    if args.start_below is not None and not 0 < args.start_below <= 100:
+        parser.error("Expected --start-below in (0, 100]")
     if not 1 <= args.orders <= 10000 or args.rounds < 1:
         parser.error("Expected 1 to 10000 orders and at least one round")
     print(json.dumps(compare(args.directory, args.before, args.orders, args.rounds,
-                             os.environ.get("JS_RUST_NODE_ORACLE", "node")), indent=2))
+                             os.environ.get("JS_RUST_NODE_ORACLE", "node"), args.start_below), indent=2))

@@ -1,0 +1,930 @@
+{
+  "platform": "win32-x64",
+  "measuredAt": "2026-12-17T10:23:16.275Z",
+  "capMiB": 3800,
+  "workers": 1,
+  "directDependencies": 30,
+  "lockSha256": "1a7931fc3aadbc276c04554e04ac28d038157a4cfa2e7ebcea4785c1f937cb2d",
+  "sources": {
+    "index.mjs": "d03d44ca2bb2e2f7ab23b0cf23ab0b9afda9143894ae76ef6750ab302b079ca1",
+    "order.cjs": "d6a6fa8b37b5c1dcf5866cf4d8ec02b6c9370d0b083648da47c78f83bc00518d"
+  },
+  "reference": "v24.15.0",
+  "references": [
+    {
+      "args": [],
+      "stdout": "200 42|pt-BR|&lt;red db&gt;|50|2024-02-29|3600000|application/json|2B|true|/orders/42|receipt%2042.json|receipt\\.json|utf-8|json|json|Accept, Cookie|1|true|true|OK|orders 12\n"
+    },
+    {
+      "args": [
+        "0"
+      ],
+      "stdout": "200 0|pt-BR|&lt;red db&gt;|8|2024-02-29|3600000|application/json|2B|true|/orders/0|receipt%200.json|receipt\\.json|utf-8|json|json|Accept, Cookie|1|true|true|OK|orders 12\n"
+    },
+    {
+      "args": [
+        "7"
+      ],
+      "stdout": "200 7|pt-BR|&lt;red db&gt;|15|2024-02-29|3600000|application/json|2B|true|/orders/7|receipt%207.json|receipt\\.json|utf-8|json|json|Accept, Cookie|1|true|true|OK|orders 12\n"
+    },
+    {
+      "args": [
+        "42"
+      ],
+      "stdout": "200 42|pt-BR|&lt;red db&gt;|50|2024-02-29|3600000|application/json|2B|true|/orders/42|receipt%2042.json|receipt\\.json|utf-8|json|json|Accept, Cookie|1|true|true|OK|orders 12\n"
+    },
+    {
+      "args": [
+        "119"
+      ],
+      "stdout": "200 119|pt-BR|&lt;red db&gt;|127|2024-02-29|3600000|application/json|2B|true|/orders/119|receipt%20119.json|receipt\\.json|utf-8|json|json|Accept, Cookie|1|true|true|OK|orders 12\n"
+    },
+    {
+      "args": [
+        "120"
+      ],
+      "stdout": "200 120|pt-BR|&lt;red db&gt;|128|2024-02-29|3600000|application/json|3B|true|/orders/120|receipt%20120.json|receipt\\.json|utf-8|json|json|Accept, Cookie|2|true|true|OK|orders 12\n"
+    },
+    {
+      "args": [
+        "123"
+      ],
+      "stdout": "200 123|pt-BR|&lt;red db&gt;|131|2024-02-29|3600000|application/json|3B|true|/orders/123|receipt%20123.json|receipt\\.json|utf-8|json|json|Accept, Cookie|2|true|true|OK|orders 12\n"
+    },
+    {
+      "args": [
+        "1000"
+      ],
+      "stdout": "200 1000|pt-BR|&lt;red db&gt;|1008|2024-02-29|3600000|application/json|3B|true|/orders/1000|receipt%201000.json|receipt\\.json|utf-8|json|json|Accept, Cookie|2|true|true|OK|orders 12\n"
+    },
+    {
+      "args": [
+        "16375"
+      ],
+      "stdout": "200 16375|pt-BR|&lt;red db&gt;|16383|2024-02-29|3600000|application/json|3B|true|/orders/16375|receipt%2016375.json|receipt\\.json|utf-8|json|json|Accept, Cookie|2|true|true|OK|orders 12\n"
+    },
+    {
+      "args": [
+        "16376"
+      ],
+      "stdout": "200 16376|pt-BR|&lt;red db&gt;|16384|2024-02-29|3600000|application/json|4B|true|/orders/16376|receipt%2016376.json|receipt\\.json|utf-8|json|json|Accept, Cookie|3|true|true|OK|orders 12\n"
+    },
+    {
+      "args": [
+        "65535"
+      ],
+      "stdout": "200 65535|pt-BR|&lt;red db&gt;|65543|2024-02-29|3600000|application/json|4B|true|/orders/65535|receipt%2065535.json|receipt\\.json|utf-8|json|json|Accept, Cookie|3|true|true|OK|orders 12\n"
+    }
+  ],
+  "outputs": {
+    "node": {
+      "bytes": 102104392,
+      "sha256": "7556bc2c8f27ed609475bb8fc83a6cd0731059dac6cad361c2db6d88ed4526e6",
+      "cases": 11,
+      "samples": [
+        {
+          "wallMs": 172.58,
+          "userMs": 78.125,
+          "kernelMs": 0,
+          "cpuMs": 78.125,
+          "peakWorkingBytes": 61358080,
+          "peakCommitBytes": 72642560
+        },
+        {
+          "wallMs": 224.15,
+          "userMs": 62.5,
+          "kernelMs": 31.25,
+          "cpuMs": 93.75,
+          "peakWorkingBytes": 61902848,
+          "peakCommitBytes": 73629696
+        },
+        {
+          "wallMs": 235.1,
+          "userMs": 62.5,
+          "kernelMs": 0,
+          "cpuMs": 62.5,
+          "peakWorkingBytes": 61341696,
+          "peakCommitBytes": 72925184
+        },
+        {
+          "wallMs": 206.56,
+          "userMs": 140.625,
+          "kernelMs": 78.125,
+          "cpuMs": 218.75,
+          "peakWorkingBytes": 62365696,
+          "peakCommitBytes": 73904128
+        },
+        {
+          "wallMs": 196.74,
+          "userMs": 62.5,
+          "kernelMs": 15.625,
+          "cpuMs": 78.125,
+          "peakWorkingBytes": 62058496,
+          "peakCommitBytes": 73670656
+        },
+        {
+          "wallMs": 212.69,
+          "userMs": 140.625,
+          "kernelMs": 15.625,
+          "cpuMs": 156.25,
+          "peakWorkingBytes": 61710336,
+          "peakCommitBytes": 73134080
+        },
+        {
+          "wallMs": 183.74,
+          "userMs": 93.75,
+          "kernelMs": 15.625,
+          "cpuMs": 109.375,
+          "peakWorkingBytes": 61976576,
+          "peakCommitBytes": 73723904
+        },
+        {
+          "wallMs": 177.79,
+          "userMs": 93.75,
+          "kernelMs": 0,
+          "cpuMs": 93.75,
+          "peakWorkingBytes": 61710336,
+          "peakCommitBytes": 73412608
+        },
+        {
+          "wallMs": 183.31,
+          "userMs": 78.125,
+          "kernelMs": 46.875,
+          "cpuMs": 125,
+          "peakWorkingBytes": 62238720,
+          "peakCommitBytes": 74006528
+        },
+        {
+          "wallMs": 206.24,
+          "userMs": 31.25,
+          "kernelMs": 31.25,
+          "cpuMs": 62.5,
+          "peakWorkingBytes": 62025728,
+          "peakCommitBytes": 73953280
+        },
+        {
+          "wallMs": 207.69,
+          "userMs": 78.125,
+          "kernelMs": 15.625,
+          "cpuMs": 93.75,
+          "peakWorkingBytes": 61575168,
+          "peakCommitBytes": 72474624
+        },
+        {
+          "wallMs": 174.2,
+          "userMs": 15.625,
+          "kernelMs": 15.625,
+          "cpuMs": 31.25,
+          "peakWorkingBytes": 61513728,
+          "peakCommitBytes": 72855552
+        },
+        {
+          "wallMs": 220.34,
+          "userMs": 109.375,
+          "kernelMs": 31.25,
+          "cpuMs": 140.625,
+          "peakWorkingBytes": 61779968,
+          "peakCommitBytes": 73252864
+        },
+        {
+          "wallMs": 210.89,
+          "userMs": 109.375,
+          "kernelMs": 15.625,
+          "cpuMs": 125,
+          "peakWorkingBytes": 61480960,
+          "peakCommitBytes": 72990720
+        },
+        {
+          "wallMs": 202.6,
+          "userMs": 31.25,
+          "kernelMs": 31.25,
+          "cpuMs": 62.5,
+          "peakWorkingBytes": 61988864,
+          "peakCommitBytes": 73576448
+        }
+      ],
+      "startup": [
+        {
+          "wallMs": 1152.11,
+          "userMs": 93.75,
+          "kernelMs": 15.625,
+          "cpuMs": 109.375,
+          "peakWorkingBytes": 60583936,
+          "peakCommitBytes": 39514112
+        },
+        {
+          "wallMs": 186.87,
+          "userMs": 46.875,
+          "kernelMs": 0,
+          "cpuMs": 46.875,
+          "peakWorkingBytes": 60383232,
+          "peakCommitBytes": 39329792
+        },
+        {
+          "wallMs": 193.47,
+          "userMs": 78.125,
+          "kernelMs": 46.875,
+          "cpuMs": 125,
+          "peakWorkingBytes": 60157952,
+          "peakCommitBytes": 38907904
+        },
+        {
+          "wallMs": 176.49,
+          "userMs": 109.375,
+          "kernelMs": 0,
+          "cpuMs": 109.375,
+          "peakWorkingBytes": 59916288,
+          "peakCommitBytes": 38912000
+        },
+        {
+          "wallMs": 148.49,
+          "userMs": 78.125,
+          "kernelMs": 15.625,
+          "cpuMs": 93.75,
+          "peakWorkingBytes": 60387328,
+          "peakCommitBytes": 38797312
+        },
+        {
+          "wallMs": 168.54,
+          "userMs": 109.375,
+          "kernelMs": 0,
+          "cpuMs": 109.375,
+          "peakWorkingBytes": 60694528,
+          "peakCommitBytes": 39813120
+        },
+        {
+          "wallMs": 144.43,
+          "userMs": 31.25,
+          "kernelMs": 31.25,
+          "cpuMs": 62.5,
+          "peakWorkingBytes": 60538880,
+          "peakCommitBytes": 39403520
+        },
+        {
+          "wallMs": 153.72,
+          "userMs": 46.875,
+          "kernelMs": 31.25,
+          "cpuMs": 78.125,
+          "peakWorkingBytes": 60502016,
+          "peakCommitBytes": 39137280
+        },
+        {
+          "wallMs": 196.83,
+          "userMs": 31.25,
+          "kernelMs": 31.25,
+          "cpuMs": 62.5,
+          "peakWorkingBytes": 60526592,
+          "peakCommitBytes": 39444480
+        }
+      ],
+      "metrics": {
+        "wallMs": {
+          "median": 206.24,
+          "min": 172.58,
+          "max": 235.1
+        },
+        "userMs": {
+          "median": 78.125,
+          "min": 15.625,
+          "max": 140.625
+        },
+        "kernelMs": {
+          "median": 15.625,
+          "min": 0,
+          "max": 78.125
+        },
+        "cpuMs": {
+          "median": 93.75,
+          "min": 31.25,
+          "max": 218.75
+        },
+        "peakWorkingBytes": {
+          "median": 61779968,
+          "min": 61341696,
+          "max": 62365696
+        },
+        "peakCommitBytes": {
+          "median": 73412608,
+          "min": 72474624,
+          "max": 74006528
+        }
+      },
+      "startupMetrics": {
+        "wallMs": {
+          "median": 176.49,
+          "min": 144.43,
+          "max": 1152.11
+        },
+        "userMs": {
+          "median": 78.125,
+          "min": 31.25,
+          "max": 109.375
+        },
+        "kernelMs": {
+          "median": 15.625,
+          "min": 0,
+          "max": 46.875
+        },
+        "cpuMs": {
+          "median": 93.75,
+          "min": 46.875,
+          "max": 125
+        },
+        "peakWorkingBytes": {
+          "median": 60502016,
+          "min": 59916288,
+          "max": 60694528
+        },
+        "peakCommitBytes": {
+          "median": 39329792,
+          "min": 38797312,
+          "max": 39813120
+        }
+      },
+      "corePercent": 50.79
+    },
+    "bun": {
+      "bytes": 117593600,
+      "sha256": "ec3b81703efd9e37cb7dc54ba95c481d5b1090640370589f7ac50ed3c4ddec43",
+      "cases": 11,
+      "samples": [
+        {
+          "wallMs": 153.68,
+          "userMs": 62.5,
+          "kernelMs": 0,
+          "cpuMs": 62.5,
+          "peakWorkingBytes": 52224000,
+          "peakCommitBytes": 143667200
+        },
+        {
+          "wallMs": 196.87,
+          "userMs": 78.125,
+          "kernelMs": 0,
+          "cpuMs": 78.125,
+          "peakWorkingBytes": 52174848,
+          "peakCommitBytes": 143159296
+        },
+        {
+          "wallMs": 168.34,
+          "userMs": 109.375,
+          "kernelMs": 0,
+          "cpuMs": 109.375,
+          "peakWorkingBytes": 52244480,
+          "peakCommitBytes": 143544320
+        },
+        {
+          "wallMs": 205.67,
+          "userMs": 62.5,
+          "kernelMs": 15.625,
+          "cpuMs": 78.125,
+          "peakWorkingBytes": 52228096,
+          "peakCommitBytes": 144072704
+        },
+        {
+          "wallMs": 162.9,
+          "userMs": 31.25,
+          "kernelMs": 15.625,
+          "cpuMs": 46.875,
+          "peakWorkingBytes": 52350976,
+          "peakCommitBytes": 143753216
+        },
+        {
+          "wallMs": 171.62,
+          "userMs": 62.5,
+          "kernelMs": 0,
+          "cpuMs": 62.5,
+          "peakWorkingBytes": 52109312,
+          "peakCommitBytes": 142163968
+        },
+        {
+          "wallMs": 169.62,
+          "userMs": 78.125,
+          "kernelMs": 15.625,
+          "cpuMs": 93.75,
+          "peakWorkingBytes": 52232192,
+          "peakCommitBytes": 143552512
+        },
+        {
+          "wallMs": 188.89,
+          "userMs": 125,
+          "kernelMs": 15.625,
+          "cpuMs": 140.625,
+          "peakWorkingBytes": 52445184,
+          "peakCommitBytes": 146395136
+        },
+        {
+          "wallMs": 179.66,
+          "userMs": 62.5,
+          "kernelMs": 15.625,
+          "cpuMs": 78.125,
+          "peakWorkingBytes": 52215808,
+          "peakCommitBytes": 143810560
+        },
+        {
+          "wallMs": 254.49,
+          "userMs": 109.375,
+          "kernelMs": 0,
+          "cpuMs": 109.375,
+          "peakWorkingBytes": 51986432,
+          "peakCommitBytes": 144068608
+        },
+        {
+          "wallMs": 171.32,
+          "userMs": 0,
+          "kernelMs": 31.25,
+          "cpuMs": 31.25,
+          "peakWorkingBytes": 52363264,
+          "peakCommitBytes": 143872000
+        },
+        {
+          "wallMs": 208.25,
+          "userMs": 109.375,
+          "kernelMs": 0,
+          "cpuMs": 109.375,
+          "peakWorkingBytes": 52334592,
+          "peakCommitBytes": 144797696
+        },
+        {
+          "wallMs": 176.14,
+          "userMs": 156.25,
+          "kernelMs": 31.25,
+          "cpuMs": 187.5,
+          "peakWorkingBytes": 52281344,
+          "peakCommitBytes": 143826944
+        },
+        {
+          "wallMs": 185.91,
+          "userMs": 46.875,
+          "kernelMs": 15.625,
+          "cpuMs": 62.5,
+          "peakWorkingBytes": 52281344,
+          "peakCommitBytes": 144797696
+        },
+        {
+          "wallMs": 207.68,
+          "userMs": 93.75,
+          "kernelMs": 15.625,
+          "cpuMs": 109.375,
+          "peakWorkingBytes": 52154368,
+          "peakCommitBytes": 144187392
+        }
+      ],
+      "startup": [
+        {
+          "wallMs": 339.19,
+          "userMs": 156.25,
+          "kernelMs": 0,
+          "cpuMs": 156.25,
+          "peakWorkingBytes": 46727168,
+          "peakCommitBytes": 134758400
+        },
+        {
+          "wallMs": 152.27,
+          "userMs": 78.125,
+          "kernelMs": 0,
+          "cpuMs": 78.125,
+          "peakWorkingBytes": 47030272,
+          "peakCommitBytes": 133881856
+        },
+        {
+          "wallMs": 225.93,
+          "userMs": 93.75,
+          "kernelMs": 0,
+          "cpuMs": 93.75,
+          "peakWorkingBytes": 46870528,
+          "peakCommitBytes": 132300800
+        },
+        {
+          "wallMs": 154.1,
+          "userMs": 31.25,
+          "kernelMs": 15.625,
+          "cpuMs": 46.875,
+          "peakWorkingBytes": 46796800,
+          "peakCommitBytes": 132304896
+        },
+        {
+          "wallMs": 152.24,
+          "userMs": 78.125,
+          "kernelMs": 0,
+          "cpuMs": 78.125,
+          "peakWorkingBytes": 46837760,
+          "peakCommitBytes": 132857856
+        },
+        {
+          "wallMs": 200.88,
+          "userMs": 125,
+          "kernelMs": 15.625,
+          "cpuMs": 140.625,
+          "peakWorkingBytes": 46915584,
+          "peakCommitBytes": 134488064
+        },
+        {
+          "wallMs": 152.2,
+          "userMs": 15.625,
+          "kernelMs": 15.625,
+          "cpuMs": 31.25,
+          "peakWorkingBytes": 46870528,
+          "peakCommitBytes": 133349376
+        },
+        {
+          "wallMs": 182.49,
+          "userMs": 46.875,
+          "kernelMs": 15.625,
+          "cpuMs": 62.5,
+          "peakWorkingBytes": 46862336,
+          "peakCommitBytes": 134758400
+        },
+        {
+          "wallMs": 192.46,
+          "userMs": 31.25,
+          "kernelMs": 0,
+          "cpuMs": 31.25,
+          "peakWorkingBytes": 46751744,
+          "peakCommitBytes": 132833280
+        }
+      ],
+      "metrics": {
+        "wallMs": {
+          "median": 179.66,
+          "min": 153.68,
+          "max": 254.49
+        },
+        "userMs": {
+          "median": 78.125,
+          "min": 0,
+          "max": 156.25
+        },
+        "kernelMs": {
+          "median": 15.625,
+          "min": 0,
+          "max": 31.25
+        },
+        "cpuMs": {
+          "median": 78.125,
+          "min": 31.25,
+          "max": 187.5
+        },
+        "peakWorkingBytes": {
+          "median": 52232192,
+          "min": 51986432,
+          "max": 52445184
+        },
+        "peakCommitBytes": {
+          "median": 143826944,
+          "min": 142163968,
+          "max": 146395136
+        }
+      },
+      "startupMetrics": {
+        "wallMs": {
+          "median": 182.49,
+          "min": 152.2,
+          "max": 339.19
+        },
+        "userMs": {
+          "median": 78.125,
+          "min": 15.625,
+          "max": 156.25
+        },
+        "kernelMs": {
+          "median": 0,
+          "min": 0,
+          "max": 15.625
+        },
+        "cpuMs": {
+          "median": 78.125,
+          "min": 31.25,
+          "max": 156.25
+        },
+        "peakWorkingBytes": {
+          "median": 46862336,
+          "min": 46727168,
+          "max": 47030272
+        },
+        "peakCommitBytes": {
+          "median": 133349376,
+          "min": 132300800,
+          "max": 134758400
+        }
+      },
+      "corePercent": 48.53
+    },
+    "rust": {
+      "bytes": 80571392,
+      "sha256": "5e765a9eae376c3fee5676b018f89e9f50cd982e67e12009cccd38c0376556b2",
+      "cases": 11,
+      "samples": [
+        {
+          "wallMs": 187.15,
+          "userMs": 140.625,
+          "kernelMs": 31.25,
+          "cpuMs": 171.875,
+          "peakWorkingBytes": 42041344,
+          "peakCommitBytes": 13639680
+        },
+        {
+          "wallMs": 277.83,
+          "userMs": 140.625,
+          "kernelMs": 15.625,
+          "cpuMs": 156.25,
+          "peakWorkingBytes": 41295872,
+          "peakCommitBytes": 13615104
+        },
+        {
+          "wallMs": 247.25,
+          "userMs": 78.125,
+          "kernelMs": 0,
+          "cpuMs": 78.125,
+          "peakWorkingBytes": 41525248,
+          "peakCommitBytes": 13791232
+        },
+        {
+          "wallMs": 231.54,
+          "userMs": 93.75,
+          "kernelMs": 0,
+          "cpuMs": 93.75,
+          "peakWorkingBytes": 41119744,
+          "peakCommitBytes": 13291520
+        },
+        {
+          "wallMs": 232.42,
+          "userMs": 140.625,
+          "kernelMs": 15.625,
+          "cpuMs": 156.25,
+          "peakWorkingBytes": 41189376,
+          "peakCommitBytes": 13545472
+        },
+        {
+          "wallMs": 256.24,
+          "userMs": 125,
+          "kernelMs": 0,
+          "cpuMs": 125,
+          "peakWorkingBytes": 41832448,
+          "peakCommitBytes": 13324288
+        },
+        {
+          "wallMs": 216.59,
+          "userMs": 125,
+          "kernelMs": 0,
+          "cpuMs": 125,
+          "peakWorkingBytes": 41390080,
+          "peakCommitBytes": 13705216
+        },
+        {
+          "wallMs": 331.29,
+          "userMs": 140.625,
+          "kernelMs": 31.25,
+          "cpuMs": 171.875,
+          "peakWorkingBytes": 41840640,
+          "peakCommitBytes": 13516800
+        },
+        {
+          "wallMs": 244.48,
+          "userMs": 140.625,
+          "kernelMs": 31.25,
+          "cpuMs": 171.875,
+          "peakWorkingBytes": 41377792,
+          "peakCommitBytes": 13627392
+        },
+        {
+          "wallMs": 253.16,
+          "userMs": 46.875,
+          "kernelMs": 15.625,
+          "cpuMs": 62.5,
+          "peakWorkingBytes": 41254912,
+          "peakCommitBytes": 13631488
+        },
+        {
+          "wallMs": 220.35,
+          "userMs": 109.375,
+          "kernelMs": 15.625,
+          "cpuMs": 125,
+          "peakWorkingBytes": 41295872,
+          "peakCommitBytes": 13479936
+        },
+        {
+          "wallMs": 223.27,
+          "userMs": 93.75,
+          "kernelMs": 0,
+          "cpuMs": 93.75,
+          "peakWorkingBytes": 41541632,
+          "peakCommitBytes": 13283328
+        },
+        {
+          "wallMs": 195.58,
+          "userMs": 62.5,
+          "kernelMs": 0,
+          "cpuMs": 62.5,
+          "peakWorkingBytes": 41959424,
+          "peakCommitBytes": 13524992
+        },
+        {
+          "wallMs": 226.28,
+          "userMs": 125,
+          "kernelMs": 0,
+          "cpuMs": 125,
+          "peakWorkingBytes": 41787392,
+          "peakCommitBytes": 13324288
+        },
+        {
+          "wallMs": 263.25,
+          "userMs": 109.375,
+          "kernelMs": 15.625,
+          "cpuMs": 125,
+          "peakWorkingBytes": 41230336,
+          "peakCommitBytes": 13660160
+        }
+      ],
+      "startup": [
+        {
+          "wallMs": 688.39,
+          "userMs": 62.5,
+          "kernelMs": 15.625,
+          "cpuMs": 78.125,
+          "peakWorkingBytes": 36265984,
+          "peakCommitBytes": 12779520
+        },
+        {
+          "wallMs": 175.87,
+          "userMs": 78.125,
+          "kernelMs": 15.625,
+          "cpuMs": 93.75,
+          "peakWorkingBytes": 36519936,
+          "peakCommitBytes": 13127680
+        },
+        {
+          "wallMs": 288.23,
+          "userMs": 218.75,
+          "kernelMs": 0,
+          "cpuMs": 218.75,
+          "peakWorkingBytes": 36495360,
+          "peakCommitBytes": 13201408
+        },
+        {
+          "wallMs": 202.16,
+          "userMs": 125,
+          "kernelMs": 0,
+          "cpuMs": 125,
+          "peakWorkingBytes": 36560896,
+          "peakCommitBytes": 13189120
+        },
+        {
+          "wallMs": 183.57,
+          "userMs": 93.75,
+          "kernelMs": 15.625,
+          "cpuMs": 109.375,
+          "peakWorkingBytes": 36622336,
+          "peakCommitBytes": 13361152
+        },
+        {
+          "wallMs": 273.5,
+          "userMs": 93.75,
+          "kernelMs": 15.625,
+          "cpuMs": 109.375,
+          "peakWorkingBytes": 36347904,
+          "peakCommitBytes": 12845056
+        },
+        {
+          "wallMs": 185.7,
+          "userMs": 109.375,
+          "kernelMs": 0,
+          "cpuMs": 109.375,
+          "peakWorkingBytes": 36573184,
+          "peakCommitBytes": 13254656
+        },
+        {
+          "wallMs": 227.87,
+          "userMs": 31.25,
+          "kernelMs": 15.625,
+          "cpuMs": 46.875,
+          "peakWorkingBytes": 36605952,
+          "peakCommitBytes": 13467648
+        },
+        {
+          "wallMs": 222.55,
+          "userMs": 140.625,
+          "kernelMs": 0,
+          "cpuMs": 140.625,
+          "peakWorkingBytes": 36888576,
+          "peakCommitBytes": 13594624
+        }
+      ],
+      "metrics": {
+        "wallMs": {
+          "median": 232.42,
+          "min": 187.15,
+          "max": 331.29
+        },
+        "userMs": {
+          "median": 125,
+          "min": 46.875,
+          "max": 140.625
+        },
+        "kernelMs": {
+          "median": 15.625,
+          "min": 0,
+          "max": 31.25
+        },
+        "cpuMs": {
+          "median": 125,
+          "min": 62.5,
+          "max": 171.875
+        },
+        "peakWorkingBytes": {
+          "median": 41390080,
+          "min": 41119744,
+          "max": 42041344
+        },
+        "peakCommitBytes": {
+          "median": 13545472,
+          "min": 13283328,
+          "max": 13791232
+        }
+      },
+      "startupMetrics": {
+        "wallMs": {
+          "median": 222.55,
+          "min": 175.87,
+          "max": 688.39
+        },
+        "userMs": {
+          "median": 93.75,
+          "min": 31.25,
+          "max": 218.75
+        },
+        "kernelMs": {
+          "median": 15.625,
+          "min": 0,
+          "max": 15.625
+        },
+        "cpuMs": {
+          "median": 109.375,
+          "min": 46.875,
+          "max": 218.75
+        },
+        "peakWorkingBytes": {
+          "median": 36560896,
+          "min": 36265984,
+          "max": 36888576
+        },
+        "peakCommitBytes": {
+          "median": 13201408,
+          "min": 12779520,
+          "max": 13594624
+        }
+      },
+      "corePercent": 51.12
+    }
+  },
+  "compilerSha256": "013d7a1fcd03b05c5bcedc201428b24fa5d887c93b5d4f1327730209b1466935",
+  "versions": {
+    "reference": "v24.15.0",
+    "node": "v26.14.0",
+    "bun": "1.4.5",
+    "esbuild": "0.27.4"
+  },
+  "builds": {
+    "bundle": {
+      "seconds": 17.48,
+      "peakMiB": 125.9,
+      "bytes": 2170918,
+      "files": 352
+    },
+    "node": {
+      "seconds": 2.96,
+      "peakMiB": 563.5
+    },
+    "bun": {
+      "seconds": 4.56,
+      "peakMiB": 522.9
+    },
+    "rust": {
+      "seconds": 2753.13,
+      "peakMiB": 1848.4,
+      "cache": {
+        "analysis": "miss",
+        "rust": "miss"
+      },
+      "crates": {
+        "built": 15,
+        "reused": 0
+      },
+      "sha256": "5e765a9eae376c3fee5676b018f89e9f50cd982e67e12009cccd38c0376556b2"
+    },
+    "rustRepeat": {
+      "seconds": 15.15,
+      "peakMiB": 93,
+      "cache": {
+        "analysis": "hit",
+        "rust": "hit"
+      },
+      "crates": {
+        "built": 0,
+        "reused": 15
+      },
+      "sha256": "5e765a9eae376c3fee5676b018f89e9f50cd982e67e12009cccd38c0376556b2"
+    }
+  },
+  "schedule": "interleaved",
+  "hostBusyPercent": 45.6
+}
