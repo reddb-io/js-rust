@@ -65,6 +65,14 @@ pub(super) fn expression(
         Expr::RegexLit { pattern, flags, .. } => {
             format!("runtime::regex_new({pattern:?}, {flags:?})")
         }
+        Expr::LibCall { r#fn, args, .. } if r#fn == "regex.new" && args[0].ty() == Type::Regex => {
+            let flags = args.get(1).map(|arg| expr(arg, function, module))
+                .unwrap_or_else(|| "runtime::regex_flags(&pattern)".into());
+            format!(
+                "{{ let pattern = {}; let flags = {flags}; runtime::regex_new(&runtime::regex_source(&pattern), &flags) }}",
+                expr(&args[0], function, module)
+            )
+        }
         Expr::LibCall { r#fn, args, .. } if r#fn == "regex.new" => format!(
             "{{ let pattern = {}; let flags = {}; runtime::regex_new(&runtime::JsString::from(pattern), &flags) }}",
             expr(&args[0], function, module),

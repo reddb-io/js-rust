@@ -15,3 +15,9 @@ function transform(pattern) {
 }
 console.log(transform("a"), transform(/b/));
 console.log("abc".search(/b/), "abc".search("z"));
+
+const original = /abc/gi;
+original.lastIndex = 2;
+const copy = new RegExp(original);
+console.log(copy.flags, copy.lastIndex, original.lastIndex, copy.test("ABC"));
+console.log(new RegExp(/a/i, "").test("A"), RegExp(original) === original);

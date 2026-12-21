@@ -109,7 +109,14 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
     } else {
         output.push_str("fn native_new_weak_map() -> NativeValue { runtime::throw_type_error(\"WeakMap storage not available\".into()) }\n");
     }
+    if let Some(index) = module.classes.iter().position(|class| class.name == "native_builtin_WeakSet") {
+        let field = field_name("[[WeakSetData]]");
+        writeln!(output, "fn native_weak_set_table(value: &NativeValue) -> Option<NativeValue> {{ match value {{ NativeValue::Instance(object) if instance_is_{index}(object.clone()) => Some(instance_get_{index}_{field}(object.clone())), _ => None }} }}").unwrap();
+    } else {
+        output.push_str("fn native_weak_set_table(_: &NativeValue) -> Option<NativeValue> { None }\n");
+    }
     if module.classes.is_empty() {
+        output.push_str("fn native_weak_set_invoke(_: &NativeValue, _: &str, _: &[NativeValue]) -> Option<NativeValue> { None }\n");
         output.push_str("fn native_value_instanceof_ordinary(value: NativeValue, constructor: NativeValue) -> bool { if let Some(result) = native_builtin_instanceof(&value, &constructor) { return result; } if !native_value_is_function(&constructor) { native_instanceof_not_callable(&constructor) } native_ordinary_instanceof(&value, &constructor) }\nfn native_instanceof_not_callable(constructor: &NativeValue) -> ! { if native_value_test(constructor, \"objectInstance\") { runtime::throw_type_error(\"Right-hand side of 'instanceof' is not callable\".into()) } else { runtime::throw_type_error(\"Right-hand side of 'instanceof' is not an object\".into()) } }\n");
         output.push_str("fn native_dom_event_method(_: &NativeValue, _: &str) -> bool { false }\nfn native_dom_event_invoke(_: &NativeValue, _: &str) -> Option<NativeValue> { None }\n");
         output.push_str("fn native_value_error_string(_: &NativeValue) -> Option<runtime::JsString> { None }\nfn native_value_is_instance(_: &NativeValue) -> bool { false }

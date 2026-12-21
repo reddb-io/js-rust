@@ -3751,6 +3751,8 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-js-property-operators/patterns.cjs",
         "rust-native-js-property-operators/classes.cjs",
         "rust-native-process/source-maps.cjs",
+        "rust-native-process/ids.cjs",
+        "rust-native-js-property-operators/weak.cjs",
         "rust-native-relational/effects.ts",
         "rust-native-relational/unions.ts",
         "rust-native-updates/contracts.ts",

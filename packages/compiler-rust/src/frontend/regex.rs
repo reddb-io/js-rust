@@ -300,8 +300,22 @@ impl Lowerer<'_> {
         if args.len() > 2 {
             return Err(self.refuse(node, "RegExp constructor arity is not ported"));
         }
+        // RegExp(re) reuses re, whereas new RegExp(re) copies its source
+        // and flags and starts with lastIndex zero. Evaluate the source once.
+        let copy = args.first().is_some_and(|arg| {
+            arg.kind() == SyntaxKind::RegularExpressionLiteral || self.ty(*arg) == Ok(Type::Regex)
+        });
         let mut values = Vec::new();
         for i in 0..2 {
+            if copy && i == 0 {
+                values.push(self.expected_expression(args[0], Type::Regex)?);
+                continue;
+            }
+            if copy && i == 1 && (args.len() == 1 || (args[1].kind() == SyntaxKind::Identifier
+                && args[1].text() == "undefined" && self.ty(args[1]) == Ok(Type::Undefined)))
+            {
+                break;
+            }
             values.push(if let Some(arg) = args.get(i) {
                 if arg.kind() == SyntaxKind::Identifier && arg.text() == "undefined" {
                     let unit = self.expression(*arg)?;
@@ -337,11 +351,15 @@ impl Lowerer<'_> {
                 },
                 loc: self.loc(node),
             }],
-            result: Box::new(Expr::LibCall {
-                r#fn: "regex.new".into(),
-                args: values,
-                r#type: Type::Regex,
-                loc: self.loc(node),
+            result: Box::new(if copy && values.len() == 1 && node.kind() == SyntaxKind::CallExpression {
+                values.remove(0)
+            } else {
+                Expr::LibCall {
+                    r#fn: "regex.new".into(),
+                    args: values,
+                    r#type: Type::Regex,
+                    loc: self.loc(node),
+                }
             }),
             r#type: Type::Regex,
             loc: self.loc(node),

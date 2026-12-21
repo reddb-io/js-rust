@@ -1061,6 +1061,28 @@ pub fn process_getgid() -> f64 {
     process_status_id("Gid:", "-g")
 }
 
+pub fn process_geteuid() -> f64 {
+    #[cfg(all(not(windows), not(target_os = "wasi")))]
+    {
+        f64::from(rustix::process::geteuid().as_raw())
+    }
+    #[cfg(any(windows, target_os = "wasi"))]
+    {
+        unreachable!("effective IDs are not available on this target")
+    }
+}
+
+pub fn process_getegid() -> f64 {
+    #[cfg(all(not(windows), not(target_os = "wasi")))]
+    {
+        f64::from(rustix::process::getegid().as_raw())
+    }
+    #[cfg(any(windows, target_os = "wasi"))]
+    {
+        unreachable!("effective IDs are not available on this target")
+    }
+}
+
 pub fn process_exec_path() -> JsString {
     JsString::from(
         std::env::current_exe()

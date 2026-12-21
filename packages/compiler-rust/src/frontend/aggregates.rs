@@ -1948,7 +1948,12 @@ impl Lowerer<'_> {
                     loc: self.loc(node),
                 });
             }
-            if let Some(reason) = self.dynamic_erasure_reason(&value.ty()) {
+            // JavaScript can store a WeakSet in an untyped property. Preserve
+            // the identity of its native instance and the private weak table.
+            // Keep TypeScript's explicit erasure boundary unchanged.
+            if let Some(reason) = self.dynamic_erasure_reason(&value.ty())
+                && !(parameter_abi::is_javascript(node) && classes::weak_sets::instance(&value.ty()))
+            {
                 if std::env::var_os("JS_RUST_TRACE_ERASURE").is_some() {
                     eprintln!(
                         "js-rust: refused erasure at {}:{}..{} requested by {}: {reason}",
@@ -4746,7 +4751,7 @@ impl Lowerer<'_> {
                 if node
                     .elements()
                     .into_iter()
-                    .any(|element| element.kind() == SyntaxKind::SpreadElement)
+                    .any(|element| matches!(element.kind(), SyntaxKind::SpreadElement | SyntaxKind::OmittedExpression))
                 {
                     let value = self.array_spread_literal(node, array)?;
                     return self.coerce(value, target, node);

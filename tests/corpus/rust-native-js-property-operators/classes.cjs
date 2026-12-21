@@ -24,3 +24,10 @@ console.log(choose(1), choose(3));
 function inspectFlag(flag) { return [typeof flag, !!flag].join(","); }
 function testFlag(bits) { return inspectFlag(bits & 2); }
 console.log(testFlag(3), testFlag(0), inspectFlag());
+
+(function () {
+  /** @param {boolean} [flag] */
+  function readFlag(value, flag) { return typeof flag; }
+  function run(mask) { var flag = mask & 1; return readFlag(0, flag); }
+  console.log(run(1), run(0), readFlag(0));
+})();

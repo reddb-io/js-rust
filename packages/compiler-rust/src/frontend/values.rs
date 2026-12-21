@@ -86,7 +86,7 @@ impl Lowerer<'_> {
             if node
                 .elements()
                 .into_iter()
-                .any(|element| element.kind() == SyntaxKind::SpreadElement)
+                .any(|element| matches!(element.kind(), SyntaxKind::SpreadElement | SyntaxKind::OmittedExpression))
             {
                 let array = self.array_spread_literal(
                     node,

@@ -1228,6 +1228,10 @@ impl Lowerer<'_> {
             return None;
         }
         let function_symbol = self.symbol(owner.name());
+        let options_symbol = self.symbol(candidate.expression());
+        let options_index = owner.parameters().into_iter().position(|param| {
+            param.name().kind() == SyntaxKind::Identifier && self.symbol(param.name()) == options_symbol
+        })?;
         let class_symbol = self.symbol(class.name());
         if function_symbol == 0 || class_symbol == 0 {
             return None;
@@ -1255,6 +1259,49 @@ impl Lowerer<'_> {
             .into_iter()
             .filter(|construction| self.symbol(construction.expression()) == class_symbol)
             .collect::<Vec<_>>();
+        // A construction helper can receive the class by argument. Prove
+        // that its parameter is used exclusively as a new-expression target.
+        let mut constructions = constructions;
+        let mut helper_calls = Vec::new();
+        collect(owner.body(), SyntaxKind::CallExpression, &mut helper_calls);
+        for call in helper_calls {
+            for (position, argument) in call.arguments().into_iter().enumerate() {
+                if argument.kind() != SyntaxKind::Identifier || self.symbol(argument) != class_symbol {
+                    continue;
+                }
+                let target = call.expression();
+                if position == 0 && target.kind() == SyntaxKind::PropertyAccessExpression
+                    && self.standard_object(target.expression()) && target.name().text() == "defineProperty"
+                    && call.arguments().into_iter().nth(1).is_some_and(|key| {
+                        key.kind() == SyntaxKind::StringLiteral && key.text() == "name"
+                    })
+                {
+                    continue;
+                }
+                let callee = self.symbol(target);
+                if callee == 0 { return None; }
+                let helper = self.checker.sym(SymbolId(callee)).value_declaration;
+                if helper.kind() != SyntaxKind::FunctionDeclaration || helper.body().is_nil() {
+                    return None;
+                }
+                let parameter = helper.parameters().into_iter().nth(position)?;
+                let param = self.symbol(parameter.name());
+                if param == 0 { return None; }
+                let mut identifiers = Vec::new();
+                collect(helper.body(), SyntaxKind::Identifier, &mut identifiers);
+                let mut used = false;
+                for identifier in identifiers {
+                    if self.symbol(identifier) != param { continue; }
+                    if identifier.parent().kind() != SyntaxKind::NewExpression
+                        || identifier.parent().expression() != identifier
+                    {
+                        return None;
+                    }
+                    used = true;
+                }
+                if used { constructions.push(call); }
+            }
+        }
         if constructions.is_empty()
             || constructions.into_iter().any(|construction| {
                 let mut child = construction;
@@ -1284,12 +1331,23 @@ impl Lowerer<'_> {
         let mut parent = None;
         let mut found_call = false;
         for call in calls {
-            if self.symbol(call.expression()) != function_symbol {
+            let mut target = primitives::primitive_source(call.expression());
+            while target.kind() == SyntaxKind::BinaryExpression
+                && target.operator_token().kind() == SyntaxKind::CommaToken
+            {
+                target = primitives::primitive_source(target.right());
+            }
+            if self.symbol(target) != function_symbol
+                && !(target.kind() == SyntaxKind::PropertyAccessExpression
+                    && target.name().text() == owner.name().text()
+                    && self.commonjs_namespace_require_file(target.expression())
+                        == Some(get_source_file_of_node(owner)))
+            {
                 continue;
             }
             found_call = true;
             let arguments = call.arguments().into_iter().collect::<Vec<_>>();
-            let Some(params) = arguments.get(2).copied() else {
+            let Some(params) = arguments.get(options_index).copied() else {
                 continue;
             };
             if matches!(params.kind(), SyntaxKind::Identifier if params.text() == "undefined") {

@@ -1076,6 +1076,22 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn storage_type(&mut self, node: Node) -> Result<Type, String> {
+        let ty = self.storage_type_inner(node)?;
+        if node.parent().kind() == SyntaxKind::FunctionDeclaration
+            && parameter_abi::is_javascript(node)
+            && let Type::Func { mut params, ret, rest } = ty
+        {
+            for (param, slot) in node.parent().parameters().into_iter().zip(&mut params) {
+                if self.javascript_optional_boolean(param, slot) {
+                    *slot = Type::Dyn;
+                }
+            }
+            return Ok(Type::Func { params, ret, rest });
+        }
+        Ok(ty)
+    }
+
+    fn storage_type_inner(&mut self, node: Node) -> Result<Type, String> {
         if node.parent().kind() == SyntaxKind::VariableDeclaration
             && parameter_abi::is_javascript(node)
             && !node.parent().initializer().is_nil()

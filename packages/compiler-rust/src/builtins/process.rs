@@ -51,6 +51,22 @@ pub(super) fn apis() -> Vec<Api> {
     ];
     entries.push(Api::native(
         "process",
+        "geteuid",
+        Lowering::Direct,
+        vec![call!("process.geteuid", [], Type::F64, "process_geteuid")],
+        "Zero-argument native effective Unix user id call; the function property is undefined for Windows targets so ordinary presence guards retain Node semantics",
+        &["tests/corpus/rust-native-process/ids.cjs"],
+    ));
+    entries.push(Api::native(
+        "process",
+        "getegid",
+        Lowering::Direct,
+        vec![call!("process.getegid", [], Type::F64, "process_getegid")],
+        "Zero-argument native effective Unix group id call; the function property is undefined for Windows targets so ordinary presence guards retain Node semantics",
+        &["tests/corpus/rust-native-process/ids.cjs"],
+    ));
+    entries.push(Api::native(
+        "process",
         "getuid",
         Lowering::Direct,
         vec![call!("process.getuid", [], Type::F64, "process_getuid")],

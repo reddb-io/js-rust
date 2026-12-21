@@ -631,10 +631,21 @@ impl Lowerer<'_> {
         }];
         for element in elements {
             if element.kind() == SyntaxKind::OmittedExpression {
-                return Err(self.refuse(
-                    element,
-                    "array construction with holes requires a sparse iterator contract",
-                ));
+                // An elision grows the array without defining an own property.
+                // Read the current length because a prior spread can add any
+                // number of elements.
+                let loc = self.loc(element);
+                let array = read(loc.clone());
+                let length = self.array_length(element, array.clone())?;
+                let next = Expr::Bin {
+                    op: "+".into(), left: Box::new(length),
+                    right: Box::new(Expr::NumLit {
+                        value: 1.0, spelling: None, r#type: Type::F64, loc: loc.clone(),
+                    }),
+                    r#type: Type::F64, loc,
+                };
+                stmts.push(self.source_array_set_length(element, array, next));
+                continue;
             }
             let expr = if element.kind() == SyntaxKind::SpreadElement {
                 // Observe the live slot, including any undefined tag left by a

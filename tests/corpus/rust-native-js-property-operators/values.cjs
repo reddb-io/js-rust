@@ -27,3 +27,17 @@ console.log(Number.prototype === Object.getPrototypeOf(1));
 console.log(String.prototype === Object.getPrototypeOf("s"));
 console.log(Array.prototype === Object.getPrototypeOf([]));
 console.log(Symbol.prototype === Symbol.prototype);
+
+const sparse = [, "active", ,];
+console.log(sparse.length, Object.keys(sparse).join(","), sparse[1]);
+
+function unpack() {
+    const values = new Set();
+    values.add(3);
+    values.add(2);
+    values.add(3);
+    values.add(5);
+    const [first, ...rest] = values;
+    console.log(first, rest.join(","));
+}
+unpack();

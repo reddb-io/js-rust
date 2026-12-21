@@ -1293,7 +1293,7 @@ impl<'a> Lowerer<'a> {
                     .native_functions
                     .get(&symbol)
                     .is_some_and(|(module, member)| {
-                        *module == "process" && matches!(member.as_str(), "getuid" | "getgid")
+                        *module == "process" && matches!(member.as_str(), "getuid" | "getgid" | "geteuid" | "getegid")
                     })
             {
                 return false;
@@ -1309,7 +1309,7 @@ impl<'a> Lowerer<'a> {
         }
         if cfg!(windows)
             && node.kind() == SyntaxKind::PropertyAccessExpression
-            && matches!(node.name().text(), "getuid" | "getgid")
+            && matches!(node.name().text(), "getuid" | "getgid" | "geteuid" | "getegid")
             && self.native_namespace(node.expression()) == Some("process")
         {
             return false;
@@ -1471,7 +1471,7 @@ impl<'a> Lowerer<'a> {
             }
             return Ok(None);
         };
-        if cfg!(windows) && module == "process" && matches!(member, "getuid" | "getgid") {
+        if cfg!(windows) && module == "process" && matches!(member, "getuid" | "getgid" | "geteuid" | "getegid") {
             return Ok(Some(Expr::UnitLit {
                 unit: "undefined",
                 r#type: Type::Undefined,

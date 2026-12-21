@@ -2442,9 +2442,13 @@ fn validate_function(
                 for arg in args {
                     expr(arg, locals, initialized, functions, module)?;
                 }
-                if args.len() == 2
-                    && args.iter().all(|a| a.ty() == Type::String)
-                    && *r#type == Type::Regex
+                let valid = match args.as_slice() {
+                    [pattern] => pattern.ty() == Type::Regex,
+                    [pattern, flags] => matches!(pattern.ty(), Type::String | Type::Regex)
+                        && flags.ty() == Type::String,
+                    _ => false,
+                };
+                if valid && *r#type == Type::Regex
                 {
                     Ok(())
                 } else {
