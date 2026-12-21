@@ -160,11 +160,14 @@ impl Lowerer<'_> {
                 .filter(|_| constructor_arguments_object(*ctor).is_none())
             {
                 let rest = !node.dot_dot_dot_token().is_nil();
-                if !matches!(
+                let rest_pattern = rest
+                    && parameter_abi::is_javascript(node)
+                    && node.name().kind() == SyntaxKind::ArrayBindingPattern;
+                if (!rest_pattern && !matches!(
                     node.name().kind(),
                     SyntaxKind::Identifier | SyntaxKind::ObjectBindingPattern
-                ) || (rest
-                    && (node.name().kind() != SyntaxKind::Identifier
+                )) || (rest
+                    && ((!rest_pattern && node.name().kind() != SyntaxKind::Identifier)
                         || i + 1 != constructor_params.len()))
                     || (parameter_property(node) && node.name().kind() != SyntaxKind::Identifier)
                     || node
@@ -175,8 +178,21 @@ impl Lowerer<'_> {
                 {
                     return Err(self.refuse(
                         node,
-                        "constructor rest must be one terminal identifier; decorated and binding-pattern properties are not ported",
+                        "constructor rest must be a terminal identifier or JavaScript array pattern; decorated and binding-pattern properties are not ported",
                     ));
+                }
+                if rest_pattern {
+                    // Bind the collected argument array using the same elisions,
+                    // defaults and nested rest handling as ordinary parameters.
+                    self.validate_array_parameter(node)?;
+                    params.push(Param {
+                        local_id: format!("p{}", i + 1),
+                        name: "rest".into(),
+                        r#type: Type::Array {
+                            elem: Box::new(Type::Dyn),
+                        },
+                    });
+                    continue;
                 }
                 if node.name().kind() == SyntaxKind::ObjectBindingPattern {
                     self.validate_object_parameter(node)?;

@@ -3782,6 +3782,8 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-js-property-operators/suppressed.cjs",
         "rust-native-js-property-operators/byte-class.cjs",
         "rust-native-js-property-operators/array-test.cjs",
+        "rust-native-js-property-operators/caught.cjs",
+        "rust-native-js-property-operators/rows.cjs",
         "rust-native-js-property-operators/race.cjs",
         "rust-native-js-property-operators/await-call.cjs",
         "rust-native-js-property-operators/view.cjs",

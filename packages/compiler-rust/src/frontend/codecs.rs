@@ -158,10 +158,16 @@ impl Lowerer<'_> {
         let buffer = args[0];
         let projected = buffer.kind() == SyntaxKind::PropertyAccessExpression
             && buffer.name().text() == "buffer";
-        let owner = if projected { buffer.expression() } else { buffer };
+        let owner = if projected {
+            buffer.expression()
+        } else {
+            buffer
+        };
         let source = self.checker.get_type_at_location(owner);
         let direct = !projected
-            && self.standard_name(self.checker.ty(source).symbol().0, &["ArrayBuffer"]).is_some();
+            && self
+                .standard_name(self.checker.ty(source).symbol().0, &["ArrayBuffer"])
+                .is_some();
         if !projected && !direct {
             return Err(self.refuse(buffer, "DataView requires a represented typed array buffer"));
         }

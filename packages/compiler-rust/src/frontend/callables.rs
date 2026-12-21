@@ -1146,6 +1146,17 @@ impl Lowerer<'_> {
         }
         if arguments.len() == 2 {
             let target = self.expression(arguments[0])?;
+            // A catch binding wraps the thrown payload. Object.assign mutates
+            // the payload itself and returns the same object to the caller.
+            let target = if target.ty() == Type::Caught && parameter_abi::is_javascript(node) {
+                Expr::CaughtToDyn {
+                    value: Box::new(target),
+                    r#type: Type::Dyn,
+                    loc: self.loc(arguments[0]),
+                }
+            } else {
+                target
+            };
             if matches!(target.ty(), Type::Func { .. })
                 && arguments[1].kind() != SyntaxKind::ObjectLiteralExpression
             {

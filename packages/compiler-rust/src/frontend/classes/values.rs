@@ -1841,10 +1841,28 @@ impl Lowerer<'_> {
         } else {
             self.classes.object(index)
         };
-        let constructor_rest = constructor
+        // A derived class without an explicit constructor forwards its actual
+        // arguments. Match the inherited signature chosen by request_constructor.
+        let mut owner = self.classes.definitions[index].base;
+        let mut signature = constructor;
+        while signature.is_none()
+            && let Some(base) = owner
+        {
+            let definition = &self.classes.definitions[base];
+            if definition.node.is_nil() {
+                break;
+            }
+            signature = definition
+                .node
+                .members()
+                .into_iter()
+                .find(|member| member.kind() == SyntaxKind::Constructor);
+            owner = definition.base;
+        }
+        let constructor_rest = signature
             .and_then(|constructor| constructor.parameters().into_iter().last())
             .is_some_and(|parameter| !parameter.dot_dot_dot_token().is_nil())
-            || constructor.is_some_and(|constructor| {
+            || signature.is_some_and(|constructor| {
                 constructors::constructor_arguments_object(constructor).is_some()
             });
         let supplied = node.arguments().into_iter().collect::<Vec<_>>();

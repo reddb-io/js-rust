@@ -59,6 +59,15 @@ impl Lowerer<'_> {
             && let Ok(ty @ Type::Array { .. }) = self.ty(node)
         {
             self.expected_expression(node.right(), ty)
+        } else if parameter_abi::is_javascript(node)
+            && matches!(op, "??" | "||")
+            && left.ty() == Type::Dyn
+            && node.right().kind() == SyntaxKind::ArrayLiteralExpression
+            && !node.right().elements().is_empty()
+        {
+            // An erased fallback can hold unrelated instances. The contextual
+            // element type must not project every row onto the first class.
+            self.dynamic_literal(node.right())
         } else {
             self.expression(node.right())
         };

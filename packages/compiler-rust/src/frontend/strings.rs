@@ -482,6 +482,14 @@ impl Lowerer<'_> {
             .unwrap_or(value);
         let ty = value.ty();
         match ty {
+            Type::Caught => {
+                let payload = Expr::CaughtToDyn {
+                    value: Box::new(value),
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                };
+                self.string_value(payload, node, context)
+            }
             Type::String => Ok(value),
             Type::Bigint => Ok(self.bigint_operation("bigint.toString", vec![value], node)),
             Type::F64 | Type::Bool => Ok(Expr::ToString {

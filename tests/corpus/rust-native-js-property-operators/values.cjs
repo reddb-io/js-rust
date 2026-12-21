@@ -84,3 +84,10 @@ function makeWords(value) {
 }
 const words = makeWords(42);
 console.log(words[0], words[1]);
+
+var Mode;
+(function (mode) {
+  mode["first"] = "one";
+  mode["second"] = "two";
+})(Mode || (Mode = {}));
+console.log(Object.keys(Mode).join(","), Object.values(Mode).join(","));

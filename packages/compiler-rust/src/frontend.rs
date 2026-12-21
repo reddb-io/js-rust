@@ -5100,6 +5100,25 @@ impl<'a> Lowerer<'a> {
                         let init = self.coerce(init, Type::Dyn, source_initializer)?;
                         self.native_dynamic_values.insert(symbol);
                         (Type::Dyn, init)
+                    } else if parameter_abi::is_javascript(declaration)
+                        && declaration.type_().is_nil()
+                        && source_initializer.kind() == SyntaxKind::CallExpression
+                        && source_initializer.expression().kind()
+                            == SyntaxKind::PropertyAccessExpression
+                        && source_initializer.expression().name().text() == "assign"
+                        && self.standard_object(source_initializer.expression().expression())
+                        && let Some(target) = source_initializer.arguments().into_iter().next()
+                        && target.kind() == SyntaxKind::Identifier
+                        && self
+                            .binding(target)
+                            .is_ok_and(|binding| binding.r#type == Type::Caught)
+                    {
+                        // The checker only sees the source fields here. Keep the
+                        // identity and brand of the actual thrown assignment target.
+                        let init = self.callable_assign_expected(source_initializer, Some(Type::Dyn))?
+                            .ok_or_else(|| self.refuse(source_initializer, "unrepresented catch assignment"))?;
+                        self.native_dynamic_values.insert(symbol);
+                        (Type::Dyn, self.coerce(init, Type::Dyn, source_initializer)?)
                     } else if self.native_dynamic_result_call(source_initializer) {
                         // The manifest owns this erased result contract. Keep
                         // the runtime NativeValue instead of projecting it into

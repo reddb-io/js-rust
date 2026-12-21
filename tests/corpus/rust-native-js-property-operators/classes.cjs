@@ -57,3 +57,20 @@ function api() {}
 api.bind = function ownBind(x) { return x + 1; };
 const own = api["bind"];
 console.log(own(41));
+
+class Parent {
+  constructor(value) { this.value = value; }
+}
+class Options extends Parent {
+  constructor(...[config]) { super(config?.value ?? "default"); }
+}
+console.log(new Options().value, new Options({ value: "set" }, 42).value);
+class Parts {
+  constructor(...[first, , third]) { this.parts = [first, third]; }
+}
+console.log(new Parts("a", "b", "c").parts.join(","));
+class Child extends Options {}
+class Grandchild extends Child {}
+console.log(new Grandchild({ value: "inherited" }).value, new Grandchild().value);
+class More extends List {}
+console.log(new More("a", "b", "c").items.join("-"));

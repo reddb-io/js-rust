@@ -4714,6 +4714,12 @@ impl Lowerer<'_> {
                                 // literal's own planned sequence type is one
                                 // arm of the union it flows into.
                                 sequence.clone()
+                            } else if parameter_abi::is_javascript(node)
+                                && spread_source.is_none()
+                                && let Some(sequence) =
+                                    self.match_literal_array_arm(node, &sequences)
+                            {
+                                sequence
                             } else {
                                 return Err(self.refuse(
                                     node,
@@ -5347,6 +5353,24 @@ impl Lowerer<'_> {
             r#type: Type::Union { union_id },
             loc: self.loc(node),
         }))
+    }
+
+    // A heterogeneous row may acquire fresh record/union ids through contextual
+    // typing. Select an array only when every element fits and the arm is unique.
+    fn match_literal_array_arm(&mut self, node: Node, sequences: &[Type]) -> Option<Type> {
+        let elements = node
+            .elements()
+            .into_iter()
+            .map(|item| self.ty(item).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let mut matches = sequences.iter().filter(|arm| {
+            let Type::Array { elem } = arm else { return false };
+            elements.iter().all(|source| {
+                flow_shape_distance(source, elem, &self.records, &self.unions, 0) == 0
+            })
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then(|| first.clone())
     }
 
     // An inferred array element type can merge unrelated object literals. A

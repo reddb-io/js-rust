@@ -1640,8 +1640,7 @@ impl Lowerer<'_> {
         };
         let value = self.primitive_capture(value, node)?;
         if !(if matches!(name, "keys" | "values" | "entries") {
-            self.reflected_keys(&value.ty())
-                || (parameter_abi::is_javascript(node) && matches!(value.ty(), Type::Object { .. }))
+            self.reflected_keys_in_context(&value.ty(), parameter_abi::is_javascript(node))
         } else {
             self.reflected_record(&value.ty()) || value.ty() == Type::Regex
         }) {
@@ -1830,7 +1829,12 @@ impl Lowerer<'_> {
     }
 
     fn reflected_keys(&self, ty: &Type) -> bool {
+        self.reflected_keys_in_context(ty, false)
+    }
+
+    fn reflected_keys_in_context(&self, ty: &Type, javascript: bool) -> bool {
         match ty {
+            Type::Object { .. } => javascript,
             Type::Dyn
             | Type::Classval { .. }
             | Type::F64
@@ -1844,12 +1848,14 @@ impl Lowerer<'_> {
             | Type::Promise { .. }
             | Type::Func { .. } => true,
             Type::Record { shape_id } => {
-                !self.enum_shape(*shape_id) && !self.callables.contains_key(shape_id)
+                // Emitted JavaScript enums populate an ordinary record in write order.
+                (javascript || !self.enum_shape(*shape_id))
+                    && !self.callables.contains_key(shape_id)
             }
             Type::Union { union_id } => self.unions[*union_id]
                 .arms
                 .iter()
-                .all(|arm| self.reflected_keys(arm)),
+                .all(|arm| self.reflected_keys_in_context(arm, javascript)),
             _ => false,
         }
     }
