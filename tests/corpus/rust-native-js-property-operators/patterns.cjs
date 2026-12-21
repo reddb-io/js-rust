@@ -38,3 +38,7 @@ console.log(target.hidden, Object.keys(target).join(","));
 function install(obj, key, desc) { Object.defineProperty(obj, key, desc); }
 install(target, "computed", { get() { return this.x + 1; }, configurable: true });
 console.log(target.computed);
+/** @param {string|RegExp|undefined} sep */
+function splitParts(sep, limit) { return "a,b,c".split(sep, limit); }
+console.log(splitParts(",", 2).join("-"), splitParts(/(,)/, 3).join("-"));
+console.log(splitParts(undefined, undefined).join("-"), splitParts(",", 0).length);

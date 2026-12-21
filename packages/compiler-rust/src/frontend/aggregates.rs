@@ -6564,6 +6564,9 @@ impl Lowerer<'_> {
         if matches!(obj.ty(), Type::Map { .. }) && node.name().text() == "size" {
             return self.map_intrinsic(node, obj, "size", vec![]);
         }
+        if let Some(value) = self.byte_subclass_property(&obj, node)? {
+            return Ok(value);
+        }
         if node.name().text() == "size" && self.map_subclass_member(&obj.ty(), "size") {
             let storage = self.map_subclass_storage(obj, node.expression())?;
             return self.map_intrinsic(node, storage, "size", vec![]);

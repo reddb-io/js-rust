@@ -162,11 +162,11 @@ impl Lowerer<'_> {
 
     pub(super) fn function_data_key(&mut self, node: Node, key: &str) -> Result<(), String> {
         self.constructor_property_guard(node)?;
-        // `Codegen.toString = toString` (@protobufjs/codegen): a JavaScript
-        // function's own data property shadows Function.prototype.toString.
+        // Assignment can shadow writable Function.prototype members. Preserve
+        // the function's own property instead of treating the write as a call.
         let parent = node.parent();
         if parameter_abi::is_javascript(node)
-            && matches!(key, "toString" | "valueOf")
+            && matches!(key, "toString" | "valueOf" | "bind" | "call" | "apply")
             && parent.kind() == SyntaxKind::BinaryExpression
             && parent.operator_token().kind() == SyntaxKind::EqualsToken
             && parent.left() == node
@@ -202,7 +202,9 @@ impl Lowerer<'_> {
     // Only read sites may access the non-writable function metadata. A key
     // in Object.assign or a delete target must still use function_data_key.
     pub(super) fn function_read_key(&mut self, member: Node, key: &str) -> Result<(), String> {
-        if matches!(key, "name" | "length") {
+        if matches!(key, "name" | "length")
+            || (parameter_abi::is_javascript(member) && matches!(key, "bind" | "call" | "apply"))
+        {
             return self.constructor_property_guard(member);
         }
         self.function_data_key(member, key)

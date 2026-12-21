@@ -1652,6 +1652,63 @@ impl Lowerer<'_> {
             return Err(self.refuse(call, "await in a call requires an async return"));
         }
         let callee = self.expression(call.expression())?;
+        if parameter_abi::is_javascript(call) && callee.ty() == Type::Dyn && *result != Type::Void {
+            // Resolve the identifier once before suspension. The binding may
+            // change while the argument is pending. Adopt the actual result.
+            let await_node = primitives::primitive_source(args[0]);
+            let awaited = self.terminal_await(await_node, &Type::Dyn)?;
+            let target = self.construction_local(Type::Dyn, false);
+            let resumed = self.construction_local(Type::Dyn, false);
+            let invoked = Expr::DynCall {
+                callee: Box::new(self.construction_read(&target, call.expression())),
+                callee_name: call.expression().text().into(),
+                args: vec![self.construction_read(&resumed, await_node)],
+                r#type: Type::Dyn,
+                loc: self.loc(call),
+            };
+            let resolved = Expr::Intrinsic {
+                name: "promise.resolve".into(),
+                args: vec![invoked],
+                r#type: Type::Promise {
+                    inner: Box::new(Type::Dyn),
+                },
+                loc: self.loc(call),
+            };
+            let settled = Expr::Await {
+                value: Box::new(resolved),
+                r#type: Type::Dyn,
+                loc: self.loc(call),
+            };
+            let continuation = vec![
+                Stmt::VarDecl {
+                    local_id: target.id.clone(),
+                    init: callee,
+                    loc: self.loc(call.expression()),
+                },
+                Stmt::VarDecl {
+                    local_id: resumed.id.clone(),
+                    init: awaited,
+                    loc: self.loc(await_node),
+                },
+                Stmt::Return {
+                    value: Some(self.coerce(settled, result.clone(), call)?),
+                    loc: self.loc(statement),
+                },
+            ];
+            return Ok(Some(
+                if matches!(
+                    body.kind(),
+                    SyntaxKind::CaseClause | SyntaxKind::DefaultClause
+                ) {
+                    vec![Stmt::Block {
+                        body: continuation,
+                        loc: self.loc(statement),
+                    }]
+                } else {
+                    continuation
+                },
+            ));
+        }
         let Type::Func {
             params,
             ret,
@@ -2426,20 +2483,45 @@ impl Lowerer<'_> {
                         inner: Box::new(Type::Dyn),
                     }
                 };
-                let values = sequence
-                    .elements()
-                    .into_iter()
-                    .map(|element| {
-                        let value = self.expression(element)?;
-                        if !matches!(value.ty(), Type::Promise { .. }) {
+                let mut values = Vec::new();
+                let mut mixed = false;
+                for element in sequence.elements() {
+                    let value = self.expression(element)?;
+                    if !matches!(value.ty(), Type::Promise { .. }) {
+                        if !parameter_abi::is_javascript(node) {
                             return Err(self.refuse(
                                 element,
                                 "Promise.race entries need native Promise storage",
                             ));
                         }
-                        Ok(value)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                        mixed = true;
+                    }
+                    values.push(value);
+                }
+                if mixed {
+                    // Each entry goes through Promise.resolve, whether it is a
+                    // plain value, an erased promise or a typed promise.
+                    let elems = values
+                        .into_iter()
+                        .zip(sequence.elements())
+                        .map(|(value, site)| self.coerce(value, Type::Dyn, site))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let raced = Expr::Intrinsic {
+                        name: "promise.raceValues".into(),
+                        args: vec![Expr::ArrayLit {
+                            elems,
+                            r#type: Type::Array {
+                                elem: Box::new(Type::Dyn),
+                            },
+                            loc: self.loc(*sequence),
+                        }],
+                        r#type: Type::Promise {
+                            inner: Box::new(Type::Dyn),
+                        },
+                        loc: self.loc(node),
+                    };
+                    return self.coerce(raced, result, node).map(Some);
+                }
                 return Ok(Some(Expr::Intrinsic {
                     name: "promise.raceArray".into(),
                     args: values,

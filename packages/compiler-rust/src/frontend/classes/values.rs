@@ -1205,6 +1205,41 @@ impl Lowerer<'_> {
             return false;
         };
         let statements = file.statements();
+        // A named export can be one of many sequential assignments. Only
+        // accept a unique direct write of the exact class declared here.
+        // The caller still checks the actual imported value at runtime.
+        if binding.kind() == SyntaxKind::BindingElement {
+            let wanted = binding.property_name_or_name().text();
+            let mut writes = statements.iter().filter_map(|statement| {
+                if statement.kind() != SyntaxKind::ExpressionStatement {
+                    return None;
+                }
+                let assignment = statement.expression();
+                if assignment.kind() != SyntaxKind::BinaryExpression
+                    || assignment.operator_token().kind() != SyntaxKind::EqualsToken
+                {
+                    return None;
+                }
+                let member = assignment.left();
+                (member.kind() == SyntaxKind::PropertyAccessExpression
+                    && member.name().text() == wanted
+                    && member.expression().kind() == SyntaxKind::Identifier
+                    && member.expression().text() == "exports")
+                    .then_some(assignment)
+            });
+            if let Some(write) = writes.next()
+                && writes.next().is_none()
+                && commonjs::ambient(self.checker, write.left().expression())
+                && write.right().kind() == SyntaxKind::Identifier
+                && self.class_symbol(write.right()) == Some(class_index)
+                && let source = self.classes.definitions[class_index].node
+                && !source.is_nil()
+                && source.parent() == file
+                && source.end() <= write.pos()
+            {
+                return true;
+            }
+        }
         let Some(last) = statements.last() else {
             return false;
         };
@@ -1297,7 +1332,7 @@ impl Lowerer<'_> {
                 }));
             }
             let index = self
-                .map_base_heritage(expression)
+                .collection_base_heritage(expression)
                 .or_else(|| self.class_symbol(expression))
                 .or_else(|| self.commonjs_wrapped_default_class(expression))
                 .or_else(|| self.effectful_heritage_class(expression))
@@ -1787,6 +1822,15 @@ impl Lowerer<'_> {
             .members()
             .into_iter()
             .find(|member| member.kind() == SyntaxKind::Constructor);
+        if constructor.is_none()
+            && !node.arguments().is_empty()
+            && self.classes.subclass(&class_name, map_bases::UINT8)
+        {
+            return Err(self.refuse(
+                node,
+                "Uint8Array subclass construction with arguments is not ported",
+            ));
+        }
         // A base JavaScript constructor may return any object, including
         // a callable. Keep that result erased until its use site.
         let result_type = if self.classes.definitions[index].base.is_none()
@@ -2901,6 +2945,9 @@ impl Lowerer<'_> {
             self.expression(node.expression())?
         };
         // `fields.size` on a Map subclass reads the backing Map.
+        if let Some(value) = self.byte_subclass_property(&obj, node)? {
+            return Ok(Some(value));
+        }
         if node.name().text() == "size" && self.map_subclass_member(&obj.ty(), "size") {
             let storage = self.map_subclass_storage(obj, node.expression())?;
             return self.map_intrinsic(node, storage, "size", vec![]).map(Some);
@@ -4019,7 +4066,9 @@ impl Lowerer<'_> {
             }
         {
             return Ok(match value.ty() {
-                Type::Bytes { elem } if elem == element => Expr::Sequence {
+                ty if matches!(&ty, Type::Bytes { elem } if elem == element)
+                    || matches!(&ty, Type::Object { class_name } if element == "u8"
+                        && self.classes.subclass(class_name, map_bases::UINT8)) => Expr::Sequence {
                     stmts: vec![Stmt::Expression {
                         expr: value,
                         loc: self.loc(node.left()),

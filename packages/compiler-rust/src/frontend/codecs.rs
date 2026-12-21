@@ -156,27 +156,59 @@ impl Lowerer<'_> {
             ));
         }
         let buffer = args[0];
-        if buffer.kind() != SyntaxKind::PropertyAccessExpression || buffer.name().text() != "buffer"
-        {
+        let projected = buffer.kind() == SyntaxKind::PropertyAccessExpression
+            && buffer.name().text() == "buffer";
+        let owner = if projected { buffer.expression() } else { buffer };
+        let source = self.checker.get_type_at_location(owner);
+        let direct = !projected
+            && self.standard_name(self.checker.ty(source).symbol().0, &["ArrayBuffer"]).is_some();
+        if !projected && !direct {
             return Err(self.refuse(buffer, "DataView requires a represented typed array buffer"));
         }
-        let owner = buffer.expression();
-        let source = self.checker.get_type_at_location(owner);
         if self.standard_buffer_type(source) {
             return Err(self.refuse(owner, "Buffer pool and backing ArrayBuffer are not ported"));
         }
-        let Some(owner_type @ Type::Bytes { .. }) = self.standard_byte_type(source) else {
+        let view = if projected
+            && let Some(owner_type @ Type::Bytes { .. }) = self.standard_byte_type(source)
+        {
+            let receiver = self.expected_expression(owner, owner_type)?;
+            let offsets = args[1..]
+                .iter()
+                .map(|arg| self.expected_expression(*arg, Type::F64))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.bytes_operation(node, receiver, "dataViewNew", offsets, Type::bytes())
+        } else if direct || parameter_abi::is_javascript(node) {
+            // Evaluate the buffer expression exactly once and retain its
+            // backing store so the owner and all views share writes.
+            let backing = self.expected_expression(buffer, Type::Dyn)?;
+            let mut number = |index| match args.get(index) {
+                Some(arg) => self.expected_expression(*arg, Type::F64),
+                None => Ok(Expr::NumLit {
+                    value: 0.0,
+                    spelling: None,
+                    r#type: Type::F64,
+                    loc: self.loc(node),
+                }),
+            };
+            let offset = number(1)?;
+            let length = number(2)?;
+            let has_length = Expr::BoolLit {
+                value: args.len() == 3,
+                r#type: Type::Bool,
+                loc: self.loc(node),
+            };
+            Expr::LibCall {
+                r#fn: "arrayBuffer.u8View".into(),
+                args: vec![backing, offset, has_length, length],
+                r#type: Type::bytes(),
+                loc: self.loc(node),
+            }
+        } else {
             return Err(self.refuse(
                 owner,
                 "DataView buffer owner must be a supported typed array",
             ));
         };
-        let receiver = self.expected_expression(owner, owner_type)?;
-        let offsets = args[1..]
-            .iter()
-            .map(|arg| self.expected_expression(*arg, Type::F64))
-            .collect::<Result<Vec<_>, _>>()?;
-        let view = self.bytes_operation(node, receiver, "dataViewNew", offsets, Type::bytes());
         let id = self.checker.get_type_at_location(node);
         let target = self
             .data_view_type(id)
@@ -533,6 +565,31 @@ impl Lowerer<'_> {
             ));
         }
         let source = args.first().map(|arg| self.expression(*arg)).transpose()?;
+        if parameter_abi::is_javascript(node)
+            && let Some(value) = &source
+            && matches!(value.ty(), Type::Array { elem } if *elem == Type::Dyn)
+        {
+            // An initially empty array populated through indexed writes has
+            // erased elements. Reuse the array-like copy and numeric conversion.
+            let source = self.coerce(source.unwrap(), Type::Dyn, args[0])?;
+            let absent = Expr::BoolLit {
+                value: false,
+                r#type: Type::Bool,
+                loc: self.loc(node),
+            };
+            let zero = Expr::NumLit {
+                value: 0.0,
+                spelling: None,
+                r#type: Type::F64,
+                loc: self.loc(node),
+            };
+            return Ok(Some(Expr::LibCall {
+                r#fn: "bytes.typedFromDyn".into(),
+                args: vec![source, absent.clone(), zero.clone(), absent, zero],
+                r#type: ty,
+                loc: self.loc(node),
+            }));
+        }
         if name == "Uint8Array"
             && source
                 .as_ref()

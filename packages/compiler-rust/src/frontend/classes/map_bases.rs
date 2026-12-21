@@ -7,6 +7,9 @@ use super::*;
 pub(in crate::frontend) const CLASS: &str = "native_builtin_Map";
 pub(in crate::frontend) const STORAGE: &str = "[[MapData]]";
 
+pub(in crate::frontend) const UINT8: &str = "native_builtin_Uint8Array";
+pub(in crate::frontend) const BYTES: &str = "[[TypedArrayData]]";
+
 /// Map.prototype members reached through a subclass instance.
 const MEMBERS: &[&str] = &[
     "get", "set", "has", "delete", "clear", "forEach", "keys", "values", "entries", "size",
@@ -20,33 +23,34 @@ pub(in crate::frontend) fn storage_type() -> Type {
 }
 
 impl Lowerer<'_> {
-    /// The class base for `extends Map`, when `Map` is the standard global.
-    /// Plain `new Map()` keeps its own representation; only heritage maps to
-    /// the native base class.
-    pub(super) fn map_base_heritage(&mut self, expression: Node) -> Option<usize> {
-        if expression.kind() != SyntaxKind::Identifier || expression.text() != "Map" {
+    /// Only heritage uses hidden storage. Ordinary collection construction
+    /// retains its native representation.
+    pub(super) fn collection_base_heritage(&mut self, expression: Node) -> Option<usize> {
+        if expression.kind() != SyntaxKind::Identifier {
             return None;
         }
+        let name = expression.text();
+        let (class, field) = match name {
+            "Map" => (CLASS, STORAGE),
+            "Uint8Array" if parameter_abi::is_javascript(expression) => (UINT8, BYTES),
+            _ => return None,
+        };
         let symbol = self.symbol(expression);
-        if !self.primitive_symbol(symbol, "Map", None) {
+        if !self.primitive_symbol(symbol, name, None) {
             return None;
         }
-        Some(self.map_base_class(expression))
-    }
-
-    fn map_base_class(&mut self, site: Node) -> usize {
         if let Some(index) = self
             .classes
             .definitions
             .iter()
-            .position(|definition| definition.name == CLASS)
+            .position(|definition| definition.name == class)
         {
-            return index;
+            return Some(index);
         }
         let index = self.classes.definitions.len();
         self.classes.definitions.push(Definition {
             node: Node::NIL,
-            name: CLASS.into(),
+            name: class.into(),
             file: "<builtin>".into(),
             base: None,
             resolved: true,
@@ -55,15 +59,15 @@ impl Lowerer<'_> {
             token: None,
             captures: Vec::new(),
         });
-        let loc = self.loc(site);
+        let loc = self.loc(expression);
         self.classes.layouts.push(Some(ir::Class {
-            name: CLASS.into(),
-            js_name: "Map".into(),
+            name: class.into(),
+            js_name: name.into(),
             runtime: false,
             base: None,
-            // Class slots are dynamic; the slot holds the JavaScript Map.
+            // Class slots are dynamic; the slot owns the backing collection.
             fields: vec![ir::Field {
-                name: STORAGE.into(),
+                name: field.into(),
                 r#type: Type::Dyn,
             }],
             captures: vec![],
@@ -73,12 +77,11 @@ impl Lowerer<'_> {
             symbol_brand: None,
             loc,
         }));
-        index
+        Some(index)
     }
 
-    /// Whether a user class in the chain below the native Map base declares
-    /// `name` itself (an override shadows the Map member).
-    fn map_subclass_declares(&self, class_name: &str, name: &str) -> bool {
+    /// A user-declared property shadows the inherited collection member.
+    fn collection_subclass_declares(&self, class_name: &str, name: &str) -> bool {
         let mut index = self
             .classes
             .definitions
@@ -106,6 +109,42 @@ impl Lowerer<'_> {
         false
     }
 
+    pub(in crate::frontend) fn byte_subclass_property(
+        &mut self,
+        receiver: &Expr,
+        node: Node,
+    ) -> Result<Option<Expr>, String> {
+        let name = node.name().text();
+        if !matches!(name, "length" | "byteLength" | "byteOffset")
+            || !matches!(receiver.ty(), Type::Object { class_name }
+                if self.classes.subclass(&class_name, UINT8)
+                    && !self.collection_subclass_declares(&class_name, name))
+        {
+            return Ok(None);
+        }
+        let obj = self.coerce(
+            receiver.clone(),
+            Type::Object {
+                class_name: UINT8.into(),
+            },
+            node.expression(),
+        )?;
+        let data = Expr::FieldGet {
+            obj: Box::new(obj),
+            class_name: UINT8.into(),
+            field: BYTES.into(),
+            r#type: Type::Dyn,
+            loc: self.loc(node),
+        };
+        let key = Expr::StrLit {
+            value: name.into(),
+            r#type: Type::String,
+            loc: self.loc(node),
+        };
+        let value = self.dynamic_get(node, data, key);
+        self.coerce(value, Type::F64, node).map(Some)
+    }
+
     /// The instance's backing Map when `ty` is a Map subclass that does not
     /// shadow `member`.
     pub(in crate::frontend) fn map_subclass_member(&self, ty: &Type, member: &str) -> bool {
@@ -113,7 +152,7 @@ impl Lowerer<'_> {
             if class_name != CLASS
                 && self.classes.subclass(class_name, CLASS)
                 && MEMBERS.contains(&member)
-                && !self.map_subclass_declares(class_name, member))
+                && !self.collection_subclass_declares(class_name, member))
     }
 
     pub(in crate::frontend) fn map_subclass_instance(&self, ty: &Type) -> bool {

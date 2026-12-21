@@ -53,3 +53,7 @@ function normalized(key) { return String(key); }
 /** @param {number[]} indexes */
 function readIndex(indexes) { return normalized(indexes[0]); }
 console.log(readIndex([2]), normalized("abc"), normalized([3]));
+function api() {}
+api.bind = function ownBind(x) { return x + 1; };
+const own = api["bind"];
+console.log(own(41));

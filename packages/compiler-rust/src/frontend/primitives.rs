@@ -201,6 +201,24 @@ impl Lowerer<'_> {
         let separator = self.checked_scalar_operand(separator, arguments[0], Type::String)?;
         let is_regex = separator.ty() == Type::Regex;
         if !is_regex && separator.ty() != Type::String {
+            if parameter_abi::is_javascript(node) {
+                // The erased intrinsic dispatches @@split and keeps undefined
+                // captures and separators, including an omitted limit.
+                let receiver = self.coerce(receiver, Type::Dyn, node.expression().expression())?;
+                let mut args = vec![self.coerce(separator, Type::Dyn, arguments[0])?];
+                if let Some(limit) = arguments.get(1) {
+                    args.push(self.expected_expression(*limit, Type::Dyn)?);
+                }
+                return Ok(Expr::DynInvoke {
+                    recv: Box::new(receiver),
+                    method: "split".into(),
+                    callee_name: "split".into(),
+                    optional: false,
+                    args,
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                });
+            }
             return Err(self.refuse(
                 arguments[0],
                 "string split requires a represented string or RegExp separator",

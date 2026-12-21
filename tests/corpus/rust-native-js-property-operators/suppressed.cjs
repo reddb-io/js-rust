@@ -1,4 +1,3 @@
-/// <reference lib="esnext.disposable" />
 // @rust-only
 // @no-engine
 const e = new SuppressedError("new", "previous", "cleanup");

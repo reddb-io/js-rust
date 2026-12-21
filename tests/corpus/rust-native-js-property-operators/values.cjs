@@ -69,3 +69,18 @@ function delta(a, b) {
 }
 delta(5, 2);
 delta(5n, 2n);
+function defineAt(target, useIndex, desc) {
+  Object.defineProperty(target, useIndex ? 7 : "text", desc);
+}
+const entries = Object.create(null);
+defineAt(entries, true, { value: "seven" });
+defineAt(entries, false, { value: "test" });
+console.log(entries[7], entries.text);
+function makeWords(value) {
+  const words = [];
+  words[0] = value;
+  words[1] = -1;
+  return new Uint32Array(words);
+}
+const words = makeWords(42);
+console.log(words[0], words[1]);

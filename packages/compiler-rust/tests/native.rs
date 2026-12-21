@@ -1003,6 +1003,29 @@ fn ordinary_emitter_and_tracing_refusals_throw_when_they_run() {
 }
 
 #[test]
+fn byte_subclass_does_not_drop_constructor_arguments() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("seeded.cjs");
+    std::fs::write(
+        &input,
+        "class Packet extends Uint8Array {} console.log(new Packet(4).length);",
+    )
+    .unwrap();
+    let rejected = Command::new(compiler())
+        .arg("build")
+        .arg(&input)
+        .args(["--no-engine", "--emit", "ir", "--out"])
+        .arg(temp.path().join("seeded.ir.json"))
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("Uint8Array subclass construction with arguments is not ported")
+    );
+}
+
+#[test]
 fn map_subclass_seeded_from_entries_is_refused() {
     let temp = tempfile::tempdir().unwrap();
     let input = root().join("tests/corpus/rust-native-js-map-subclass/seeded.cjs");
@@ -3757,6 +3780,11 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-js-property-operators/host.cjs",
         "rust-native-js-property-operators/transform.cjs",
         "rust-native-js-property-operators/suppressed.cjs",
+        "rust-native-js-property-operators/byte-class.cjs",
+        "rust-native-js-property-operators/array-test.cjs",
+        "rust-native-js-property-operators/race.cjs",
+        "rust-native-js-property-operators/await-call.cjs",
+        "rust-native-js-property-operators/view.cjs",
         "rust-native-relational/effects.ts",
         "rust-native-relational/unions.ts",
         "rust-native-updates/contracts.ts",

@@ -661,14 +661,18 @@ impl Lowerer<'_> {
                     "dynamic property descriptors require an erased ordinary object",
                 ));
             }
-            let key = self.expression(args[1])?;
-            if !matches!(key.ty(), Type::String | Type::Symbol | Type::Dyn) {
-                return Err(self.refuse(
-                    args[1],
-                    "dynamic property descriptor keys require a string or symbol",
-                ));
-            }
-            let key = self.coerce(key, Type::Dyn, args[1])?;
+            let key = if parameter_abi::is_javascript(node) {
+                self.lower_reflected_property_key(args[1])?
+            } else {
+                let key = self.expression(args[1])?;
+                if !matches!(key.ty(), Type::String | Type::Symbol | Type::Dyn) {
+                    return Err(self.refuse(
+                        args[1],
+                        "dynamic property descriptor keys require a string or symbol",
+                    ));
+                }
+                self.coerce(key, Type::Dyn, args[1])?
+            };
             let descriptor = self.expression(args[2])?;
             let descriptor = self.coerce(descriptor, Type::Dyn, args[2])?;
             return Ok(Some(Expr::LibCall {

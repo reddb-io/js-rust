@@ -1028,6 +1028,20 @@ impl Lowerer<'_> {
     }
 
     pub(in crate::frontend) fn class_symbol(&mut self, node: Node) -> Option<usize> {
+        // Some JS projects omit the disposable lib. The host constructor
+        // is still present, but a lexical binding always takes precedence.
+        if node.kind() == SyntaxKind::Identifier
+            && node.text() == "SuppressedError"
+            && parameter_abi::is_javascript(node)
+            && self.symbol(node) == 0
+        {
+            self.ensure_exception_classes(node).ok()?;
+            return self
+                .classes
+                .definitions
+                .iter()
+                .position(|d| d.name == "%SuppressedError");
+        }
         // Plain JS may have no DOM declarations. Resolve only unshadowed
         // builtins, without registering the shared missing-symbol ID.
         if node.kind() == SyntaxKind::Identifier
@@ -1686,7 +1700,7 @@ impl Lowerer<'_> {
             // A loop variable over listed classes lays out on their common
             // ancestor; the iteration's class becomes the runtime parent.
             let heritage = self
-                .map_base_heritage(expression)
+                .collection_base_heritage(expression)
                 .or_else(|| self.loop_class_heritage(expression))
                 .or_else(|| (expression.kind() == SyntaxKind::Identifier)
                     .then(|| self.native_binding_class(expression)).flatten())

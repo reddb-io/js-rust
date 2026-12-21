@@ -3056,6 +3056,11 @@ fn native_define_ordinary_data(target: NativeValue, key: NativeValue, descriptor
     target
 }
 fn native_define_ordinary_property(target: NativeValue, key: NativeValue, descriptor: NativeValue) -> NativeValue {
+    let key = match key {
+        NativeValue::Number(_) | NativeValue::BigInt(_) | NativeValue::Boolean(_)
+        | NativeValue::Null | NativeValue::Undefined => NativeValue::String(native_value_string(key)),
+        other => other,
+    };
     let object = match &descriptor {
         NativeValue::Object(object) | NativeValue::Record(_, object) => object.clone(),
         _ => runtime::throw_type_error("Property description must be an object".into()),
