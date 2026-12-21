@@ -1665,6 +1665,7 @@ pub fn builtin_error_class(name: &str) -> bool {
             | "%URIError"
             | "%DOMException"
             | "%AggregateError"
+            | "%SuppressedError"
     )
 }
 
@@ -2343,7 +2344,7 @@ fn validate_function(
                         | "dyn.objectValue"
                         | "dyn.sloppyReceiver"
                         | "dyn.objectAssignArgs"
-                    | "dyn.unportedValue"
+                        | "dyn.unportedValue"
                         | "dyn.unportedConstruct"
                         | "module.requireMain"
                         | "http2.constants"
@@ -3082,6 +3083,12 @@ fn validate_function(
                             && args[1].ty() == Type::String
                             && args[2].ty() == Type::String
                             && *r#type == Type::Void
+                    }
+                    "error.suppressed" => {
+                        args.len() <= 3
+                            && args.iter().all(|arg| arg.ty() == Type::Dyn)
+                            && matches!(r#type, Type::Object { class_name } if class_name == "%SuppressedError")
+                            && builtin(r#type.clone())
                     }
                     "error.aggregate" => {
                         (args.len() == 2 || (args.len() == 3 && args[2].ty() == Type::Dyn))
@@ -3979,8 +3986,24 @@ fn validate_function(
                         Err("invalid AbortController constructor".into())
                     };
                 }
+                if r#fn == "web.textDecoderLabel" {
+                    if let [label] = args.as_slice()
+                        && label.ty() == Type::Dyn
+                        && *r#type == Type::F64
+                    {
+                        expr(label, locals, initialized, functions, module)?;
+                        return Ok(());
+                    }
+                    return Err("invalid TextDecoder label".into());
+                }
                 if r#fn == "web.transformStreamNew" {
-                    return if args.is_empty() && *r#type == Type::Dyn {
+                    for arg in args {
+                        expr(arg, locals, initialized, functions, module)?;
+                    }
+                    return if args.len() <= 1
+                        && args.iter().all(|arg| arg.ty() == Type::Dyn)
+                        && *r#type == Type::Dyn
+                    {
                         Ok(())
                     } else {
                         Err("invalid TransformStream constructor".into())
@@ -4719,7 +4742,10 @@ fn validate_function(
                         Err("invalid native symbol presence".into())
                     };
                 }
-                if r#fn == "dyn.defineOrdinaryData" {
+                if matches!(
+                    r#fn.as_str(),
+                    "dyn.defineOrdinaryData" | "dyn.defineOrdinaryProperty"
+                ) {
                     for arg in args {
                         expr(arg, locals, initialized, functions, module)?;
                     }
@@ -4993,15 +5019,24 @@ fn validate_function(
                     };
                 }
                 if r#fn == "string.search" {
-                    for arg in args { expr(arg, locals, initialized, functions, module)?; }
-                    if args.iter().map(Expr::ty).collect::<Vec<_>>() != [Type::String, Type::Dyn] || *r#type != Type::F64 {
+                    for arg in args {
+                        expr(arg, locals, initialized, functions, module)?;
+                    }
+                    if args.iter().map(Expr::ty).collect::<Vec<_>>() != [Type::String, Type::Dyn]
+                        || *r#type != Type::F64
+                    {
                         return Err("invalid string search".into());
                     }
                     return Ok(());
                 }
                 if r#fn == "string.replaceCallback" {
-                    for arg in args { expr(arg, locals, initialized, functions, module)?; }
-                    if args.iter().map(Expr::ty).collect::<Vec<_>>() != [Type::String, Type::Dyn, Type::Dyn] || *r#type != Type::String {
+                    for arg in args {
+                        expr(arg, locals, initialized, functions, module)?;
+                    }
+                    if args.iter().map(Expr::ty).collect::<Vec<_>>()
+                        != [Type::String, Type::Dyn, Type::Dyn]
+                        || *r#type != Type::String
+                    {
                         return Err("invalid dynamic string replacement".into());
                     }
                     return Ok(());
@@ -5491,6 +5526,7 @@ fn validate_function(
                     | "global.fetch"
                     | "global.abortSignal"
                     | "global.readableStreamConstructor"
+                    | "global.transformStreamConstructor"
                     | "global.blobConstructor"
                     | "global.urlSearchParamsConstructor"
                     | "global.fileConstructor"

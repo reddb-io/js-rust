@@ -311,8 +311,12 @@ impl Lowerer<'_> {
                 values.push(self.expected_expression(args[0], Type::Regex)?);
                 continue;
             }
-            if copy && i == 1 && (args.len() == 1 || (args[1].kind() == SyntaxKind::Identifier
-                && args[1].text() == "undefined" && self.ty(args[1]) == Ok(Type::Undefined)))
+            if copy
+                && i == 1
+                && (args.len() == 1
+                    || (args[1].kind() == SyntaxKind::Identifier
+                        && args[1].text() == "undefined"
+                        && self.ty(args[1]) == Ok(Type::Undefined)))
             {
                 break;
             }
@@ -329,7 +333,11 @@ impl Lowerer<'_> {
                     }
                 } else if i == 1 && arg.kind() == SyntaxKind::ConditionalExpression {
                     let value = self.expression(*arg)?;
-                    self.primitive_string_argument(Some(value), crate::string_builtins::Argument::Text(""), *arg)?
+                    self.primitive_string_argument(
+                        Some(value),
+                        crate::string_builtins::Argument::Text(""),
+                        *arg,
+                    )?
                 } else {
                     self.expected_expression(*arg, Type::String)?
                 }
@@ -563,7 +571,9 @@ impl Lowerer<'_> {
             _ if parameter_abi::is_javascript(node) => {
                 let receiver = self.coerce(receiver, Type::Dyn, receiver_node)?;
                 let key = Expr::StrLit {
-                    value: method.into(), r#type: Type::String, loc: self.loc(node.name()),
+                    value: method.into(),
+                    r#type: Type::String,
+                    loc: self.loc(node.name()),
                 };
                 return Ok(Some(self.dynamic_get(node, receiver, key)));
             }
@@ -648,7 +658,9 @@ impl Lowerer<'_> {
                 };
                 let value = self.expression(node.right())?;
                 let value = self.coerce(value, Type::Dyn, node.right())?;
-                return self.checked_dynamic_property_set(node, receiver, key, value).map(Some);
+                return self
+                    .checked_dynamic_property_set(node, receiver, key, value)
+                    .map(Some);
             }
             return Err(self.refuse(node, "only numeric RegExp.lastIndex writes are ported"));
         }

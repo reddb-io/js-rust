@@ -230,7 +230,8 @@ impl Lowerer<'_> {
                     self.number_primitive(value, node)?
                 }
                 "String" => {
-                    if !self.native_type_contains(&value.ty(), |t| {
+                    if (parameter_abi::is_javascript(node) && value.ty() == Type::Dyn)
+                        || !self.native_type_contains(&value.ty(), |t| {
                         !matches!(
                             t,
                             Type::F64

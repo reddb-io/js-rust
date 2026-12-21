@@ -939,6 +939,7 @@ impl Lowerer<'_> {
                 | "URIError"
                 | "DOMException"
                 | "AggregateError"
+                | "SuppressedError"
         ) || !info.declarations.iter().any(|n| {
             if n.is_nil() {
                 return false;
@@ -949,6 +950,9 @@ impl Lowerer<'_> {
                     || file.ends_with("/lib.webworker.d.ts")
                     || file.ends_with("/@types/node/web-globals/domexception.d.ts")
                     || (file.contains("/bun-types/") && file.ends_with("/globals.d.ts"))
+            } else if name == "SuppressedError" {
+                file.ends_with("/lib.esnext.disposable.d.ts")
+                    || file.ends_with("/lib.es2026.disposable.d.ts")
             } else if name == "AggregateError" {
                 file.ends_with("/lib.es2021.promise.d.ts")
                     || file.ends_with("/lib.es2022.error.d.ts")
@@ -970,6 +974,7 @@ impl Lowerer<'_> {
             "URIError",
             "DOMException",
             "AggregateError",
+            "SuppressedError",
         ] {
             let ir_name = format!("%{builtin}");
             if self.classes.definitions.iter().any(|d| d.name == ir_name) {
@@ -1230,7 +1235,8 @@ impl Lowerer<'_> {
         let function_symbol = self.symbol(owner.name());
         let options_symbol = self.symbol(candidate.expression());
         let options_index = owner.parameters().into_iter().position(|param| {
-            param.name().kind() == SyntaxKind::Identifier && self.symbol(param.name()) == options_symbol
+            param.name().kind() == SyntaxKind::Identifier
+                && self.symbol(param.name()) == options_symbol
         })?;
         let class_symbol = self.symbol(class.name());
         if function_symbol == 0 || class_symbol == 0 {
@@ -1266,12 +1272,16 @@ impl Lowerer<'_> {
         collect(owner.body(), SyntaxKind::CallExpression, &mut helper_calls);
         for call in helper_calls {
             for (position, argument) in call.arguments().into_iter().enumerate() {
-                if argument.kind() != SyntaxKind::Identifier || self.symbol(argument) != class_symbol {
+                if argument.kind() != SyntaxKind::Identifier
+                    || self.symbol(argument) != class_symbol
+                {
                     continue;
                 }
                 let target = call.expression();
-                if position == 0 && target.kind() == SyntaxKind::PropertyAccessExpression
-                    && self.standard_object(target.expression()) && target.name().text() == "defineProperty"
+                if position == 0
+                    && target.kind() == SyntaxKind::PropertyAccessExpression
+                    && self.standard_object(target.expression())
+                    && target.name().text() == "defineProperty"
                     && call.arguments().into_iter().nth(1).is_some_and(|key| {
                         key.kind() == SyntaxKind::StringLiteral && key.text() == "name"
                     })
@@ -1279,19 +1289,25 @@ impl Lowerer<'_> {
                     continue;
                 }
                 let callee = self.symbol(target);
-                if callee == 0 { return None; }
+                if callee == 0 {
+                    return None;
+                }
                 let helper = self.checker.sym(SymbolId(callee)).value_declaration;
                 if helper.kind() != SyntaxKind::FunctionDeclaration || helper.body().is_nil() {
                     return None;
                 }
                 let parameter = helper.parameters().into_iter().nth(position)?;
                 let param = self.symbol(parameter.name());
-                if param == 0 { return None; }
+                if param == 0 {
+                    return None;
+                }
                 let mut identifiers = Vec::new();
                 collect(helper.body(), SyntaxKind::Identifier, &mut identifiers);
                 let mut used = false;
                 for identifier in identifiers {
-                    if self.symbol(identifier) != param { continue; }
+                    if self.symbol(identifier) != param {
+                        continue;
+                    }
                     if identifier.parent().kind() != SyntaxKind::NewExpression
                         || identifier.parent().expression() != identifier
                     {
@@ -1299,7 +1315,9 @@ impl Lowerer<'_> {
                     }
                     used = true;
                 }
-                if used { constructions.push(call); }
+                if used {
+                    constructions.push(call);
+                }
             }
         }
         if constructions.is_empty()
@@ -1377,10 +1395,13 @@ impl Lowerer<'_> {
 
     pub(in crate::frontend) fn class_may_replace_instance(&self, name: &str) -> bool {
         self.classes.definitions.iter().any(|definition| {
-            definition.name == name && definition.base.is_none()
-                && !definition.node.is_nil() && parameter_abi::is_javascript(definition.node)
+            definition.name == name
+                && definition.base.is_none()
+                && !definition.node.is_nil()
+                && parameter_abi::is_javascript(definition.node)
                 && definition.node.members().into_iter().any(|member| {
-                    member.kind() == SyntaxKind::Constructor && !member.body().is_nil()
+                    member.kind() == SyntaxKind::Constructor
+                        && !member.body().is_nil()
                         && constructors::has_value_return(member.body())
                 })
         })
@@ -1542,6 +1563,91 @@ impl Lowerer<'_> {
         result
     }
 
+    /// An empty JS subclass used only for its prototype needs no native
+    /// instance layout for a host constructor. Preserve the real prototype
+    /// chain and refuse this path if the subclass itself can escape.
+    fn host_prototype_base(&mut self, class: Node) -> Option<Node> {
+        if class.parent().kind() != SyntaxKind::SourceFile
+            || !parameter_abi::is_javascript(class)
+            || !class.members().is_empty()
+            || class.name().is_nil()
+            || class.modifier_flags().intersects(ModifierFlags::EXPORT)
+        {
+            return None;
+        }
+        let clause = class
+            .heritage_clauses()
+            .nodes()
+            .into_iter()
+            .find(|clause| clause.token() == SyntaxKind::ExtendsKeyword)?;
+        let base = clause.types().nodes().into_iter().next()?.expression();
+        if base.kind() != SyntaxKind::Identifier {
+            return None;
+        }
+        let symbol = self.symbol(base);
+        if symbol == 0 {
+            return None;
+        }
+        let decl = self.checker.sym(SymbolId(symbol)).value_declaration;
+        if decl.is_nil() || decl.kind() != SyntaxKind::VariableDeclaration {
+            return None;
+        }
+        let init = decl.initializer();
+        if init.is_nil() || init.kind() != SyntaxKind::ConditionalExpression {
+            return None;
+        }
+        let host = init.when_true();
+        let guard = init.condition();
+        if host.kind() != SyntaxKind::Identifier
+            || guard.kind() != SyntaxKind::BinaryExpression
+            || guard.operator_token().kind() != SyntaxKind::EqualsEqualsEqualsToken
+            || guard.left().kind() != SyntaxKind::TypeOfExpression
+            || guard.right().kind() != SyntaxKind::StringLiteral
+            || guard.right().text() != "function"
+            || self.symbol(guard.left().expression()) != self.symbol(host)
+        {
+            return None;
+        }
+        let id = self.symbol(host);
+        if !self.ambient_reference(id)
+            || !matches!(
+                host.text(),
+                "ReadableStream"
+                    | "Blob"
+                    | "URLSearchParams"
+                    | "File"
+                    | "URL"
+                    | "MessagePort"
+                    | "Response"
+                    | "Headers"
+                    | "FormData"
+                    | "Request"
+            )
+        {
+            return None;
+        }
+        fn escapes(this: &mut Lowerer<'_>, node: Node, name: Node, id: u32) -> bool {
+            if node.kind() == SyntaxKind::Identifier
+                && node != name
+                && node.text() == name.text()
+                && this.symbol(node) == id
+            {
+                let parent = node.parent();
+                return parent.kind() != SyntaxKind::PropertyAccessExpression
+                    || parent.expression() != node
+                    || parent.name().text() != "prototype";
+            }
+            let mut escaped = false;
+            node.for_each_child(&mut |child| {
+                escaped = escapes(this, child, name, id);
+                escaped
+            });
+            escaped
+        }
+        let id = self.symbol(class.name());
+        (id != 0 && !escapes(self, class.parent(), class.name(), id)).then_some(base)
+    }
+
     fn resolve_class_inner(&mut self, index: usize) -> Result<(), String> {
         let definition = self.classes.definitions[index].clone();
         if definition.resolved {
@@ -1588,6 +1694,9 @@ impl Lowerer<'_> {
                 .or_else(|| self.commonjs_wrapped_default_class(expression))
                 .or_else(|| self.effectful_heritage_class(expression))
                 .or_else(|| self.guarded_optional_class_heritage(node, expression));
+            if heritage.is_none() && self.host_prototype_base(node).is_some() {
+                continue;
+            }
             let heritage = heritage.ok_or_else(|| {
                 if lexical_heritage {
                     self.refuse(expression, "class heritage has no native identity")
@@ -2019,7 +2128,28 @@ impl Lowerer<'_> {
             .ok_or_else(|| self.refuse(node, "class has no native identity"))?;
         self.resolve_class(index)?;
         let mut body = Vec::new();
-        if let Some(value) = self.class_heritage_value(node)? {
+        if let Some(base) = self.host_prototype_base(node) {
+            let class = self.class_ref(index, node, None)?;
+            let class = self.coerce(class, Type::Dyn, node)?;
+            let parent = self.expected_expression(base, Type::Dyn)?;
+            let key = Expr::StrLit {
+                value: "prototype".into(),
+                r#type: Type::String,
+                loc: self.loc(node),
+            };
+            body.push(Stmt::Expression {
+                expr: Expr::Intrinsic {
+                    name: "object.setPrototype".into(),
+                    args: vec![
+                        self.dynamic_get(node, class, key.clone()),
+                        self.dynamic_get(base, parent, key),
+                    ],
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                },
+                loc: self.loc(node),
+            });
+        } else if let Some(value) = self.class_heritage_value(node)? {
             let class = self.class_ref(index, node, None)?;
             body.push(Stmt::Expression {
                 expr: Expr::LibCall {

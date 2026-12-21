@@ -395,6 +395,23 @@ impl Lowerer<'_> {
         .map(Some)
     }
 
+    pub(in crate::frontend) fn guarded_class_initializer(&mut self, decl: Node) -> bool {
+        if decl.is_nil()
+            || decl.kind() != SyntaxKind::VariableDeclaration
+            || !parameter_abi::is_javascript(decl)
+        {
+            return false;
+        }
+        let init = decl.initializer();
+        !init.is_nil()
+            && init.kind() == SyntaxKind::ConditionalExpression
+            && init.when_true().kind() == SyntaxKind::Identifier
+            && init.condition().kind() == SyntaxKind::BinaryExpression
+            && init.condition().left().kind() == SyntaxKind::TypeOfExpression
+            && self.symbol(init.condition().left().expression()) == self.symbol(init.when_true())
+            && self.class_symbol(init.when_true()).is_some()
+    }
+
     pub(in crate::frontend) fn dynamic_class_new(
         &mut self,
         node: Node,
@@ -406,12 +423,27 @@ impl Lowerer<'_> {
         while root.kind() == SyntaxKind::PropertyAccessExpression {
             root = root.expression();
         }
-        if root.kind() == SyntaxKind::Identifier
+        // The checker can see a union of incompatible signatures for an
+        // ambient constructor and its fallback. Construct the live value.
+        let guarded = node.expression().kind() == SyntaxKind::Identifier && {
+            let id = self.symbol(node.expression());
+            id != 0 && self.guarded_class_initializer(self.checker.sym(SymbolId(id)).value_declaration)
+        };
+        if guarded || root.kind() == SyntaxKind::Identifier
             && root.text() != "File"
             && (self.unavailable_ambient_typeof(root) || self.webassembly_global(root))
         {
             let callee = self.expression(node.expression())?;
-            let callee = self.coerce(callee, Type::Dyn, node.expression())?;
+            // Keep the live constructor instead of projecting it into the
+            // checker's structural union of callable records.
+            let callee = match callee {
+                Expr::DynCheck {
+                    value,
+                    r#type: Type::Union { .. },
+                    ..
+                } if guarded => *value,
+                other => self.coerce(other, Type::Dyn, node.expression())?,
+            };
             let arity = node.arguments().len();
             let mut args = vec![callee];
             args.extend(self.method_arguments(node, &vec![Type::Dyn; arity])?);
@@ -1002,7 +1034,8 @@ impl Lowerer<'_> {
             // named class expression. Read its stable outer binding, keeping
             // the original class and captures rather than reallocating it.
             let class = self.classes.definitions[index].node;
-            if !class.is_nil() && class.kind() == SyntaxKind::ClassExpression
+            if !class.is_nil()
+                && class.kind() == SyntaxKind::ClassExpression
                 && self.lexical_class_index(node) == Some(index)
                 && class.parent().kind() == SyntaxKind::VariableDeclaration
                 && class.parent().name().kind() == SyntaxKind::Identifier
@@ -1010,9 +1043,13 @@ impl Lowerer<'_> {
             {
                 let local = self.binding(class.parent().name())?;
                 let value = Expr::VarRef {
-                    local_id: local.id, r#type: local.r#type, loc: self.loc(node),
+                    local_id: local.id,
+                    r#type: local.r#type,
+                    loc: self.loc(node),
                 };
-                let ty = Type::Classval { class_name: self.classes.definitions[index].name.clone() };
+                let ty = Type::Classval {
+                    class_name: self.classes.definitions[index].name.clone(),
+                };
                 return self.coerce(value, ty, node).map(Some);
             }
             if self.classes.layouts[index]
@@ -1375,20 +1412,27 @@ impl Lowerer<'_> {
                     "text codec constructor arguments/options are not ported",
                 ));
             }
-            let encoding = if decoder {
-                if let Some(label) = args.first() {
-                    let label = primitives::primitive_source(*label);
-                    if label.kind() != SyntaxKind::StringLiteral {
-                        return Err(self.refuse(
-                            label,
-                            "native TextDecoder requires a represented literal encoding label",
-                        ));
-                    }
-                    codecs::text_decoder_encoding(&label.text()).ok_or_else(|| {
+            let mut dynamic_encoding = None;
+            let encoding = if decoder && let Some(label) = args.first() {
+                let label = primitives::primitive_source(*label);
+                if label.kind() == SyntaxKind::StringLiteral {
+                    codecs::text_decoder_encoding(label.text()).ok_or_else(|| {
                         self.refuse(label, "TextDecoder encoding label is not recognized")
                     })?
-                } else {
+                } else if parameter_abi::is_javascript(node) {
+                    let value = self.expected_expression(label, Type::Dyn)?;
+                    dynamic_encoding = Some(Expr::LibCall {
+                        r#fn: "web.textDecoderLabel".into(),
+                        args: vec![value],
+                        r#type: Type::F64,
+                        loc: self.loc(label),
+                    });
                     -1.0
+                } else {
+                    return Err(self.refuse(
+                        label,
+                        "native TextDecoder requires a represented literal encoding label",
+                    ));
                 }
             } else {
                 -1.0
@@ -1439,7 +1483,7 @@ impl Lowerer<'_> {
                     }
                 }
             }
-            if decoder && encoding >= 0.0 && fatal {
+            if decoder && (encoding >= 0.0 || dynamic_encoding.is_some()) && fatal {
                 return Err(self.refuse(node, "fatal legacy TextDecoder decoding is not ported"));
             }
             self.request_constructor(index)?;
@@ -1452,12 +1496,12 @@ impl Lowerer<'_> {
                             r#type: Type::Bool,
                             loc: self.loc(node),
                         },
-                        Expr::NumLit {
+                        dynamic_encoding.unwrap_or_else(|| Expr::NumLit {
                             value: encoding,
                             spelling: None,
                             r#type: Type::F64,
                             loc: self.loc(node),
-                        },
+                        }),
                     ]
                 } else {
                     vec![]
@@ -1521,6 +1565,24 @@ impl Lowerer<'_> {
             return Ok(Some(Expr::LibCall {
                 r#fn: "error.domException".into(),
                 args: vec![message, name],
+                r#type: self.classes.object(index),
+                loc: self.loc(node),
+            }));
+        }
+        if self.classes.definitions[index].name == "%SuppressedError" {
+            let mut args = Vec::new();
+            for arg in node.arguments() {
+                if arg.kind() == SyntaxKind::SpreadElement || args.len() >= 3 {
+                    return Err(self.refuse(
+                        node,
+                        "SuppressedError accepts two errors and an optional message",
+                    ));
+                }
+                args.push(self.expected_expression(arg, Type::Dyn)?);
+            }
+            return Ok(Some(Expr::LibCall {
+                r#fn: "error.suppressed".into(),
+                args,
                 r#type: self.classes.object(index),
                 loc: self.loc(node),
             }));
@@ -4239,12 +4301,15 @@ impl Lowerer<'_> {
             let definition = &self.classes.definitions[owner];
             let class = definition.node;
             current = definition.base;
-            if !class.is_nil() && class.members().into_iter().any(|method| {
-                method.kind() == SyntaxKind::MethodDeclaration
-                    && method.modifier_flags().intersects(ModifierFlags::STATIC)
-                    && method.name().kind() == SyntaxKind::ComputedPropertyName
-                    && self.class_symbol_key(method.name().expression()) == Some(ir::SymbolMethodKey::HasInstance)
-            }) {
+            if !class.is_nil()
+                && class.members().into_iter().any(|method| {
+                    method.kind() == SyntaxKind::MethodDeclaration
+                        && method.modifier_flags().intersects(ModifierFlags::STATIC)
+                        && method.name().kind() == SyntaxKind::ComputedPropertyName
+                        && self.class_symbol_key(method.name().expression())
+                            == Some(ir::SymbolMethodKey::HasInstance)
+                })
+            {
                 override_hook = true;
                 break;
             }

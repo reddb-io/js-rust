@@ -167,7 +167,9 @@ impl Lowerer<'_> {
             if node.name().text() == "prototype" {
                 let owner = self.expression(node.expression())?;
                 let key = Expr::StrLit {
-                    value: "prototype".into(), r#type: Type::String, loc: self.loc(node),
+                    value: "prototype".into(),
+                    r#type: Type::String,
+                    loc: self.loc(node),
                 };
                 return Ok(Some(self.dynamic_get(node, owner, key)));
             }

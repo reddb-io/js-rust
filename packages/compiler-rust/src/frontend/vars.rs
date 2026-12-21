@@ -221,7 +221,16 @@ impl Lowerer<'_> {
         }
         if name.kind() == SyntaxKind::Identifier && parameter_abi::is_javascript(declaration) {
             let symbol = self.symbol(name);
-            if symbol != 0 && self.checker.sym(source_frontend::prelude::SymbolId(symbol)).declarations.iter().filter(|d| d.kind() == SyntaxKind::VariableDeclaration).count() > 1 {
+            if symbol != 0
+                && self
+                    .checker
+                    .sym(source_frontend::prelude::SymbolId(symbol))
+                    .declarations
+                    .iter()
+                    .filter(|d| d.kind() == SyntaxKind::VariableDeclaration)
+                    .count()
+                    > 1
+            {
                 return Ok(Type::Dyn);
             }
         }
@@ -372,18 +381,24 @@ impl Lowerer<'_> {
             {
                 out.push(node.left());
             }
-            node.for_each_child(&mut |child| { writes(child, out); false });
+            node.for_each_child(&mut |child| {
+                writes(child, out);
+                false
+            });
         }
         let mut body = Vec::new();
         for file in files {
-            if !parameter_abi::is_javascript(*file) { continue; }
+            if !parameter_abi::is_javascript(*file) {
+                continue;
+            }
             let mut targets = Vec::new();
             writes(*file, &mut targets);
             for target in targets {
                 let symbol = self.symbol(target);
                 let Some(decl) = self.functions.source_node(symbol) else { continue };
                 if decl.kind() != SyntaxKind::FunctionDeclaration
-                    || decl.parent() != *file || self.module_bindings.contains_key(&symbol)
+                    || decl.parent() != *file
+                    || self.module_bindings.contains_key(&symbol)
                 {
                     continue;
                 }
@@ -393,7 +408,10 @@ impl Lowerer<'_> {
                 let value = self.coerce(value, Type::Dyn, name)?;
                 let local = self.module_binding(name, Type::Dyn, true);
                 body.push(Stmt::Assign {
-                    local_id: local.id, initializes_global: true, value, loc: self.loc(name),
+                    local_id: local.id,
+                    initializes_global: true,
+                    value,
+                    loc: self.loc(name),
                 });
             }
         }
@@ -987,6 +1005,14 @@ impl Lowerer<'_> {
         if let Expr::BoolLit { value, .. } = &cond {
             if *value {
                 let then = self.statement(node.then_statement())?;
+                // A folded feature probe has only one reachable branch.
+                // Preserve its terminal completion in the emitted IR.
+                if ir::always_returns(&then) {
+                    return Ok(Stmt::Block {
+                        body: then,
+                        loc: self.loc(node),
+                    });
+                }
                 return Ok(Stmt::If {
                     cond: Expr::BoolLit {
                         value: true,
@@ -1003,6 +1029,14 @@ impl Lowerer<'_> {
             } else {
                 Some(self.statement(node.else_statement())?)
             };
+            if let Some(body) = &else_
+                && ir::always_returns(body)
+            {
+                return Ok(Stmt::Block {
+                    body: body.clone(),
+                    loc: self.loc(node),
+                });
+            }
             return Ok(Stmt::If {
                 cond: Expr::BoolLit {
                     value: false,

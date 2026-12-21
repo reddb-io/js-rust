@@ -57,7 +57,14 @@ impl Lowerer<'_> {
             return self.standard_object_presence(node);
         }
         let key = self.condition_value(primitives::primitive_source(node.left()))?;
+        let js_key = parameter_abi::is_javascript(node);
         if self.native_type_contains(&key.ty(), |ty| {
+            // An ordinary array is converted by the existing dynamic string
+            // helper after evaluating the right operand. Check its elements
+            // recursively so unsupported object hooks are still refused.
+            if js_key && matches!(ty, Type::Array { .. }) {
+                return false;
+            }
             !matches!(
                 ty,
                 Type::String

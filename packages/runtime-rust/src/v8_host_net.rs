@@ -127,7 +127,10 @@ fn v8_address_row(address: Option<std::net::SocketAddr>) -> v8e::Value {
 }
 
 fn v8_socket_peer(socket: &JsNetSocket) -> Option<std::net::SocketAddr> {
-    socket.with(|socket| socket.stream.as_ref().and_then(|stream| stream.peer_addr().ok()))
+    socket.with(|socket| match socket.stream.as_ref() {
+        Some(NetStream::Tcp(stream)) => stream.peer_addr().ok(),
+        _ => None,
+    })
 }
 
 fn v8_chunk_value(chunk: &JsBytes<u8>) -> v8e::Value {
@@ -245,7 +248,10 @@ fn host_net_option(args: &[v8e::Value]) -> Result<v8e::HostResult, v8e::Error> {
 
 #[cfg(all(not(windows), not(target_os = "wasi")))]
 fn v8_net_set_keep_alive(socket: &JsNetSocket, enabled: bool) -> bool {
-    socket.with(|socket| socket.stream.as_ref().is_some_and(|stream| rustix::net::sockopt::set_socket_keepalive(stream, enabled).is_ok()))
+    socket.with(|socket| match socket.stream.as_ref() {
+        Some(NetStream::Tcp(stream)) => rustix::net::sockopt::set_socket_keepalive(stream, enabled).is_ok(),
+        _ => false,
+    })
 }
 
 #[cfg(any(windows, target_os = "wasi"))]
@@ -260,7 +266,10 @@ fn host_net_peer(args: &[v8e::Value]) -> Result<v8e::HostResult, v8e::Error> {
 
 fn host_net_local(args: &[v8e::Value]) -> Result<v8e::HostResult, v8e::Error> {
     let Some(socket) = v8_net_socket(arg_id(args, 0)) else { return Ok(v8e::HostResult::Undefined) };
-    let local = socket.with(|socket| socket.stream.as_ref().and_then(|stream| stream.local_addr().ok()));
+    let local = socket.with(|socket| match socket.stream.as_ref() {
+        Some(NetStream::Tcp(stream)) => stream.local_addr().ok(),
+        _ => None,
+    });
     host_value(v8_address_row(local))
 }
 
@@ -332,7 +341,7 @@ fn host_net_server_listen(args: &[v8e::Value]) -> Result<v8e::HostResult, v8e::E
 
 fn host_net_server_address(args: &[v8e::Value]) -> Result<v8e::HostResult, v8e::Error> {
     let Some(server) = v8_net_server(arg_id(args, 0)) else { return Ok(v8e::HostResult::Undefined) };
-    let address = server.with(|server| server.listener.as_ref().and_then(|listener| listener.local_addr().ok()));
+    let address = net_server_local_address(&server);
     host_value(v8_address_row(address))
 }
 

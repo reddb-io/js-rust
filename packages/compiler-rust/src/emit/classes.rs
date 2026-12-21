@@ -79,6 +79,21 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
         }
     }
     output.push_str("_ => None } }\n");
+    if module.classes.iter().any(|class| class.name == "%Error") {
+        output.push_str(r#"
+fn native_suppressed_error_init(object: &runtime::Gc<NativeInstance>, args: &[NativeValue]) {
+    let message = args.get(2).filter(|value| !matches!(value, NativeValue::Undefined))
+        .map(|value| NativeValue::String(native_value_string(value.clone())));
+    object.with_mut(|data| {
+        let error = data.error.as_mut().expect("validated Error receiver");
+        if let Some(message) = message { error.message = message; }
+        for (index, name) in ["error", "suppressed"].into_iter().enumerate() {
+            error.own.push((runtime::string(name), args.get(index).cloned().unwrap_or(NativeValue::Undefined)));
+        }
+    });
+}
+"#);
+    }
     output.push_str("fn native_builtin_error_call(callee: &NativeValue, args: &[NativeValue]) -> Option<NativeValue> {\n");
     if module.classes.iter().any(|class| class.name == "%Error") {
         output.push_str("let class = native_value_class(callee)?; let object = match class.0 {\n");
@@ -87,6 +102,11 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
         }
         output.push_str(r#"_ => return None,
         };
+        if native_class_js_name(class) == "SuppressedError" {
+            native_suppressed_error_init(&object, args);
+            runtime::error_capture_stack_gc(&object, None);
+            return Some(NativeValue::Instance(object));
+        }
         if let Some(message) = args.first().filter(|v| !matches!(v, NativeValue::Undefined)) {
             let text = native_value_string(message.clone());
             object.with_mut(|data| data.error.as_mut().unwrap().message = NativeValue::String(text));
@@ -109,11 +129,17 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
     } else {
         output.push_str("fn native_new_weak_map() -> NativeValue { runtime::throw_type_error(\"WeakMap storage not available\".into()) }\n");
     }
-    if let Some(index) = module.classes.iter().position(|class| class.name == "native_builtin_WeakSet") {
+    if let Some(index) = module
+        .classes
+        .iter()
+        .position(|class| class.name == "native_builtin_WeakSet")
+    {
         let field = field_name("[[WeakSetData]]");
         writeln!(output, "fn native_weak_set_table(value: &NativeValue) -> Option<NativeValue> {{ match value {{ NativeValue::Instance(object) if instance_is_{index}(object.clone()) => Some(instance_get_{index}_{field}(object.clone())), _ => None }} }}").unwrap();
     } else {
-        output.push_str("fn native_weak_set_table(_: &NativeValue) -> Option<NativeValue> { None }\n");
+        output.push_str(
+            "fn native_weak_set_table(_: &NativeValue) -> Option<NativeValue> { None }\n",
+        );
     }
     if module.classes.is_empty() {
         output.push_str("fn native_weak_set_invoke(_: &NativeValue, _: &str, _: &[NativeValue]) -> Option<NativeValue> { None }\n");
@@ -599,7 +625,9 @@ pub(super) fn expression(
         Expr::NewValue { args, .. } | Expr::New { args, .. } => {
             let class_name = match value {
                 Expr::NewValue { callee, .. } => {
-                    let Type::Classval { class_name } = callee.ty() else { unreachable!() };
+                    let Type::Classval { class_name } = callee.ty() else {
+                        unreachable!()
+                    };
                     class_name
                 }
                 Expr::New { class_name, .. } => class_name.clone(),
@@ -658,7 +686,9 @@ pub(super) fn expression(
             let call = format!("{ctor}(object.clone(){args}{captures})");
             let result = if constructor.return_type == Type::Dyn {
                 let boxed = values::box_value(&constructor.params[0].r#type, "object", module);
-                format!("let result = {call}; if native_constructor_result_is_object(&result) {{ result }} else {{ {boxed} }}")
+                format!(
+                    "let result = {call}; if native_constructor_result_is_object(&result) {{ result }} else {{ {boxed} }}"
+                )
             } else {
                 format!("{call}; object")
             };
@@ -954,7 +984,31 @@ pub(super) fn expression(
             )
         }
         Expr::LibCall {
-            r#fn, args, r#type, ..
+            r#fn,
+            args,
+            r#type,
+            loc,
+            ..
+        } if r#fn == "error.suppressed" => {
+            let Type::Object { class_name } = r#type else {
+                unreachable!("IR validated")
+            };
+            let index = class_index(class_name);
+            let args = args
+                .iter()
+                .map(|arg| expr(arg, function, module))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let capture = capture_site(loc, function, module);
+            format!(
+                "{{ let args = [{args}]; let object = instance_allocate_{index}(NativeClass({index})); native_suppressed_error_init(&object, &args); {capture} object }}"
+            )
+        }
+        Expr::LibCall {
+            r#fn,
+            args,
+            r#type,
+            loc,
         } if r#fn == "error.aggregate" => {
             let Type::Object { class_name } = r#type else {
                 unreachable!("IR validated")

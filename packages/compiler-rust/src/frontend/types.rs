@@ -1079,19 +1079,50 @@ impl Lowerer<'_> {
         let ty = self.storage_type_inner(node)?;
         if node.parent().kind() == SyntaxKind::FunctionDeclaration
             && parameter_abi::is_javascript(node)
-            && let Type::Func { mut params, ret, rest } = ty
+            && let Type::Func {
+                mut params,
+                ret,
+                rest,
+            } = ty
         {
             for (param, slot) in node.parent().parameters().into_iter().zip(&mut params) {
-                if self.javascript_optional_boolean(param, slot) {
+                let symbol = self.parameter_symbol(param);
+                if self.javascript_flag_parameter(param, slot)
+                    || (symbol != 0
+                        && matches!(slot, Type::Union { .. })
+                        && self.js_parameter_types.get(&symbol) == Some(&Type::Dyn))
+                {
                     *slot = Type::Dyn;
                 }
             }
+            // Multiple JSDoc return tags do not provide a single return
+            // contract. A local JS function can return the actual values.
+            let decl = node.parent();
+            let file = source_frontend::prelude::get_source_file_of_node(decl);
+            let start = decl.pos().max(0) as usize;
+            let end =
+                source_frontend::prelude::get_token_pos_of_node(decl, file, false).max(0) as usize;
+            let text = source_frontend::prelude::source_file_text(file);
+            let ambiguous = text.get(start..end).is_some_and(|comment| {
+                comment.rsplit_once("/**").is_some_and(|(_, doc)| {
+                    doc.split_whitespace()
+                        .filter(|token| matches!(*token, "@returns" | "@return"))
+                        .count()
+                        > 1
+                })
+            });
+            let ret = if ambiguous { Box::new(Type::Dyn) } else { ret };
             return Ok(Type::Func { params, ret, rest });
         }
         Ok(ty)
     }
 
     fn storage_type_inner(&mut self, node: Node) -> Result<Type, String> {
+        if node.parent().kind() == SyntaxKind::VariableDeclaration
+            && self.guarded_class_initializer(node.parent())
+        {
+            return Ok(Type::Dyn);
+        }
         if node.parent().kind() == SyntaxKind::VariableDeclaration
             && parameter_abi::is_javascript(node)
             && !node.parent().initializer().is_nil()

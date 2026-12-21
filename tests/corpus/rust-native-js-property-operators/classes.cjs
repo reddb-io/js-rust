@@ -31,3 +31,25 @@ console.log(testFlag(3), testFlag(0), inspectFlag());
   function run(mask) { var flag = mask & 1; return readFlag(0, flag); }
   console.log(run(1), run(0), readFlag(0));
 })();
+
+/** @param {number} [mask] */
+function inspectMask(mask) { return typeof mask; }
+console.log(inspectMask(false), inspectMask(1), inspectMask());
+
+/** @param {boolean} mask */
+function forward(mask) { return inspectMask(mask); }
+console.log(forward(2 | 1), forward(false));
+
+(function () {
+    /** @param {string} s
+     * @returns {Array} old annotation
+     * @returns {string} actual value
+     */
+    function describe(s) { if (s) return s; return "empty"; }
+    console.log(describe("ok"), describe(""));
+})();
+/** @param {string | Array} key */
+function normalized(key) { return String(key); }
+/** @param {number[]} indexes */
+function readIndex(indexes) { return normalized(indexes[0]); }
+console.log(readIndex([2]), normalized("abc"), normalized([3]));

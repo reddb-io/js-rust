@@ -575,20 +575,25 @@ impl Lowerer<'_> {
         }
         let has_getter = args[2].kind() == SyntaxKind::ObjectLiteralExpression
             && args[2].properties().into_iter().any(|property| {
-                property.name().text() == "get"
-                    && matches!(
-                        property.kind(),
-                        SyntaxKind::MethodDeclaration | SyntaxKind::PropertyAssignment
-                            | SyntaxKind::ShorthandPropertyAssignment
-                    )
+                matches!(
+                    property.kind(),
+                    SyntaxKind::MethodDeclaration
+                        | SyntaxKind::PropertyAssignment
+                        | SyntaxKind::ShorthandPropertyAssignment
+                ) && matches!(
+                    property.name().kind(),
+                    SyntaxKind::Identifier | SyntaxKind::StringLiteral
+                ) && property.name().text() == "get"
             });
         let has_setter = args[2].kind() == SyntaxKind::ObjectLiteralExpression
             && args[2].properties().into_iter().any(|property| {
-                property.name().text() == "set"
-                    && matches!(
-                        property.kind(),
-                        SyntaxKind::MethodDeclaration | SyntaxKind::PropertyAssignment
-                    )
+                matches!(
+                    property.kind(),
+                    SyntaxKind::MethodDeclaration | SyntaxKind::PropertyAssignment
+                ) && matches!(
+                    property.name().kind(),
+                    SyntaxKind::Identifier | SyntaxKind::StringLiteral
+                ) && property.name().text() == "set"
             });
         if has_getter && has_setter {
             return self.object_define_accessor(node, args).map(Some);
@@ -615,12 +620,32 @@ impl Lowerer<'_> {
         let computed_attributes = parameter_abi::is_javascript(node)
             && args[2].kind() == SyntaxKind::ObjectLiteralExpression
             && args[2].properties().into_iter().any(|property| {
-                property.kind() == SyntaxKind::PropertyAssignment
-                    && matches!(property.name().kind(), SyntaxKind::Identifier | SyntaxKind::StringLiteral)
-                    && matches!(property.name().text(), "writable" | "enumerable" | "configurable")
-                    && !matches!(property.initializer().kind(), SyntaxKind::TrueKeyword | SyntaxKind::FalseKeyword)
+                matches!(
+                    property.kind(),
+                    SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment
+                ) && matches!(
+                    property.name().kind(),
+                    SyntaxKind::Identifier | SyntaxKind::StringLiteral
+                ) && matches!(
+                    property.name().text(),
+                    "writable" | "enumerable" | "configurable"
+                ) && (property.kind() == SyntaxKind::ShorthandPropertyAssignment
+                    || !matches!(
+                        property.initializer().kind(),
+                        SyntaxKind::TrueKeyword | SyntaxKind::FalseKeyword
+                    ))
             });
-        if args[2].kind() != SyntaxKind::ObjectLiteralExpression || attribute_only || computed_attributes {
+        let spread_descriptor = parameter_abi::is_javascript(node)
+            && args[2].kind() == SyntaxKind::ObjectLiteralExpression
+            && args[2]
+                .properties()
+                .into_iter()
+                .any(|p| p.kind() == SyntaxKind::SpreadAssignment);
+        if args[2].kind() != SyntaxKind::ObjectLiteralExpression
+            || attribute_only
+            || computed_attributes
+            || spread_descriptor
+        {
             let target = self.descriptor_target(args[0])?;
             let target = if target.ty() != Type::Dyn
                 && parameter_abi::is_javascript(node)
@@ -647,7 +672,7 @@ impl Lowerer<'_> {
             let descriptor = self.expression(args[2])?;
             let descriptor = self.coerce(descriptor, Type::Dyn, args[2])?;
             return Ok(Some(Expr::LibCall {
-                r#fn: "dyn.defineOrdinaryData".into(),
+                r#fn: "dyn.defineOrdinaryProperty".into(),
                 args: vec![target, key, descriptor],
                 r#type: Type::Dyn,
                 loc: self.loc(node),
@@ -1010,7 +1035,8 @@ impl Lowerer<'_> {
                     getter = Some(property);
                 }
                 SyntaxKind::ShorthandPropertyAssignment
-                    if property.name().text() == "get" && getter.is_none()
+                    if property.name().text() == "get"
+                        && getter.is_none()
                         && parameter_abi::is_javascript(property) =>
                 {
                     getter = Some(property);

@@ -256,7 +256,9 @@ impl Lowerer<'_> {
         // For a local JS binding with no defaults or nested patterns there
         // is no user code between iterator steps. Snapshot the Set once in
         // insertion order and use the normal array binding and rest path.
-        if has_rest && !module && parameter_abi::is_javascript(pattern)
+        if has_rest
+            && !module
+            && parameter_abi::is_javascript(pattern)
             && let Type::Set { elem } = init.ty()
             && elements.iter().all(|element| {
                 bindings::omitted(element)

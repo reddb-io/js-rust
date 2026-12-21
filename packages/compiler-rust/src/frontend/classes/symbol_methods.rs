@@ -111,8 +111,10 @@ impl Lowerer<'_> {
         key: SymbolMethodKey,
         node: Node,
     ) -> Result<Expr, String> {
-        if key == SymbolMethodKey::HasInstance && parameter_abi::is_javascript(node)
-            && !node.body().is_nil() && node.type_parameters().is_empty()
+        if key == SymbolMethodKey::HasInstance
+            && parameter_abi::is_javascript(node)
+            && !node.body().is_nil()
+            && node.type_parameters().is_empty()
         {
             return self.expected_expression(node, Type::Dyn);
         }

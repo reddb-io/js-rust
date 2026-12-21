@@ -408,7 +408,8 @@ impl Lowerer<'_> {
                         // Constructor prototypes carry ordinary object identity, even
                         // when their declared instance type has a different layout.
                         if self.object_prototype_value(element)?.is_some()
-                            || self.error_constructor_prototype(element)?.is_some() {
+                            || self.error_constructor_prototype(element)?.is_some()
+                        {
                             continue;
                         }
                         let ty = self.ty(element)?;

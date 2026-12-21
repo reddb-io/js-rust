@@ -188,12 +188,16 @@ impl Lowerer<'_> {
                     .class_contract(definition.node)
                     .filter(|hint| hint.constructor_declared)
                     .and_then(|hint| hint.params.get(i).cloned().flatten());
-                let ty = if rest && parameter_abi::is_javascript(node)
-                    && node.type_().is_nil() && !matches!(planned, Some(Type::Array { .. }))
+                let ty = if rest
+                    && parameter_abi::is_javascript(node)
+                    && node.type_().is_nil()
+                    && !matches!(planned, Some(Type::Array { .. }))
                 {
                     // A rest parameter is always an array, even if no call
                     // supplied values from which to infer an element type.
-                    Type::Array { elem: Box::new(Type::Dyn) }
+                    Type::Array {
+                        elem: Box::new(Type::Dyn),
+                    }
                 } else if contract.is_none()
                     && node.name().kind() == SyntaxKind::ObjectBindingPattern
                     && parameter_abi::is_javascript(node)
@@ -1374,7 +1378,9 @@ impl Lowerer<'_> {
                         super_seen = true;
                     } else {
                         if statement.kind() == SyntaxKind::ReturnStatement {
-                            if (!replacement && !statement.expression().is_nil()) || (base.is_some() && !super_seen) {
+                            if (!replacement && !statement.expression().is_nil())
+                                || (base.is_some() && !super_seen)
+                            {
                                 return Err(self.refuse(
                                     statement,
                                     "constructor early returns are not ported",

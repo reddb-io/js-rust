@@ -145,6 +145,7 @@ impl Lowerer<'_> {
         matches!(
             name,
             "TextEncoder" | "TextDecoder" | "Float16Array" | "AbortController"
+                | "ReadableStream" | "TransformStream" | "SuppressedError"
                 | "structuredClone" | "atob" | "btoa"
                 | "setImmediate" | "queueMicrotask" | "setTimeout"
                 | "setInterval" | "clearTimeout" | "clearInterval" | "clearImmediate"

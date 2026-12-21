@@ -1250,7 +1250,7 @@ impl Lowerer<'_> {
             let name = self.literal_property_key(member.argument_expression());
             if name.is_none()
                 && !self.records[shape_id].tuple
-                && !self.callables.contains_key(&shape_id)
+                && (!self.callables.contains_key(&shape_id) || parameter_abi::is_javascript(node))
             {
                 // A computed key may name either an existing field or a fresh
                 // expando. Ordinary records share one owning property store,

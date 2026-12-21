@@ -41,3 +41,31 @@ function unpack() {
     console.log(first, rest.join(","));
 }
 unpack();
+
+function boxed(value) { return new String(value).valueOf(); }
+console.log(boxed("text"), boxed(42), boxed(null));
+
+function tagged(key, value) {
+    const read = () => value;
+    read[key] = true;
+    return read;
+}
+const answer = tagged("flag", 42);
+console.log(answer(), answer.flag);
+
+function decode(label) {
+    return new TextDecoder(label).decode(new Uint8Array([65, 66]));
+}
+console.log(decode("utf-8"), decode("  ASCII "), decode(undefined));
+function remove(target, key) { return delete target[key]; }
+const symbolKey = Symbol("k");
+const item = Object.create(null);
+item.x = 1;
+item[symbolKey] = 2;
+console.log(remove(item, symbolKey), remove(item, "x"), Object.keys(item).length);
+function delta(a, b) {
+  var n = a - b;
+  console.log(String(n--), String(++n), typeof n);
+}
+delta(5, 2);
+delta(5n, 2n);

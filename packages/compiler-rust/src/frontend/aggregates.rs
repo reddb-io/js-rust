@@ -1414,8 +1414,14 @@ impl Lowerer<'_> {
             && let Expr::Intrinsic { name, .. } = &value
             && name == "promise.reject"
         {
-            let mut promises = self.unions[*union_id].arms.iter().filter(|arm| matches!(arm, Type::Promise { .. }));
-            if let Some(promise) = promises.next() && promises.next().is_none() && &value.ty() != promise {
+            let mut promises = self.unions[*union_id]
+                .arms
+                .iter()
+                .filter(|arm| matches!(arm, Type::Promise { .. }));
+            if let Some(promise) = promises.next()
+                && promises.next().is_none()
+                && &value.ty() != promise
+            {
                 let mut rejected = value;
                 if let Expr::Intrinsic { r#type, .. } = &mut rejected {
                     *r#type = promise.clone();
@@ -1952,7 +1958,8 @@ impl Lowerer<'_> {
             // the identity of its native instance and the private weak table.
             // Keep TypeScript's explicit erasure boundary unchanged.
             if let Some(reason) = self.dynamic_erasure_reason(&value.ty())
-                && !(parameter_abi::is_javascript(node) && classes::weak_sets::instance(&value.ty()))
+                && !(parameter_abi::is_javascript(node)
+                    && classes::weak_sets::instance(&value.ty()))
             {
                 if std::env::var_os("JS_RUST_TRACE_ERASURE").is_some() {
                     eprintln!(

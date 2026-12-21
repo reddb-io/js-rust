@@ -57,8 +57,11 @@ fn regex_named_capture_groups(pattern: &str) -> Vec<(JsString, usize)> {
 pub type JsRegex = Rc<RegexData>;
 
 pub fn regex_properties<T: 'static>(regex: &JsRegex, init: impl FnOnce() -> T) -> &T {
-    regex.properties.get_or_init(|| Box::new(init()))
-        .downcast_ref().expect("one native property type per regex")
+    regex
+        .properties
+        .get_or_init(|| Box::new(init()))
+        .downcast_ref()
+        .expect("one native property type per regex")
 }
 
 fn validate_regex_flags(flags: &str) -> String {

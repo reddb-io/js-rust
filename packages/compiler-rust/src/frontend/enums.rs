@@ -390,7 +390,9 @@ impl Lowerer<'_> {
         else {
             return Ok(None);
         };
-        let binding = self.module_bindings[&definition.symbol].clone();
+        let Some(binding) = self.module_bindings.get(&definition.symbol).cloned() else {
+            return Err(self.refuse(node, "enum needs a hoisted module binding"));
+        };
         let ty = Type::Record {
             shape_id: definition.shape,
         };
@@ -401,7 +403,7 @@ impl Lowerer<'_> {
             .arms
             .iter()
             .position(|a| *a == ty)
-            .unwrap();
+            .ok_or_else(|| self.refuse(node, "enum record is absent from its hoisted slot"))?;
         let read = || Expr::VarRef {
             local_id: binding.id.clone(),
             r#type: Type::Union { union_id },

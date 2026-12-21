@@ -112,8 +112,9 @@ impl Lowerer<'_> {
             && definition.node.kind() == SyntaxKind::ClassExpression
             && definition.node.parent().kind() == SyntaxKind::VariableDeclaration
             && self.symbol(receiver) == self.symbol(definition.node.parent().name());
-        if !expression_binding && (definition.token.is_none()
-            || self.symbol(receiver) != self.symbol(definition.node.name()))
+        if !expression_binding
+            && (definition.token.is_none()
+                || self.symbol(receiver) != self.symbol(definition.node.name()))
         {
             return Ok(None);
         }

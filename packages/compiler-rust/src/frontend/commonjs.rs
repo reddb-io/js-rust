@@ -228,6 +228,74 @@ pub(crate) fn disguised_require_candidates(files: &[Node]) -> Vec<String> {
     names
 }
 
+// A path expression with a literal JSON basename has a finite set of
+// colocated candidates. Only an exact runtime path may select one of them.
+fn joined_json_name(node: Node) -> Option<String> {
+    if node.kind() != SyntaxKind::CallExpression
+        || node.expression().kind() != SyntaxKind::PropertyAccessExpression
+        || !matches!(node.expression().name().text(), "join" | "resolve")
+    {
+        return None;
+    }
+    let name = node.arguments().into_iter().last()?;
+    if name.kind() != SyntaxKind::StringLiteral {
+        return None;
+    }
+    let text = name.text();
+    (text.ends_with(".json") && !text.contains(['/', '\\', ':'])).then(|| text.to_string())
+}
+
+pub(crate) fn joined_json_inputs(file: Node) -> Vec<String> {
+    use crate::incremental::inputs;
+    fn visit(node: Node, names: &mut Vec<String>) {
+        if node.kind() == SyntaxKind::CallExpression
+            && node.arguments().len() == 1
+            && node.expression().kind() == SyntaxKind::Identifier
+            && node.expression().text() == "require"
+            && let Some(name) = joined_json_name(node.arguments().get(0))
+        {
+            names.push(name);
+        }
+        node.for_each_child(&mut |child| {
+            visit(child, names);
+            false
+        });
+    }
+    let mut names = Vec::new();
+    if !source_frontend::prelude::source_file_text(file).contains(".json") {
+        return names;
+    }
+    visit(file, &mut names);
+    if names.is_empty() {
+        return names;
+    }
+    let filename = source_file_info(file).file_name.to_string();
+    let Some(local) = Path::new(&filename).parent() else {
+        return Vec::new();
+    };
+    let mut directories = vec![local];
+    if let Some(package) = local
+        .ancestors()
+        .take_while(|dir| !dir.ends_with("node_modules"))
+        .find(|dir| inputs::is_file(dir.join("package.json")))
+        && package != local
+    {
+        directories.push(package);
+    }
+    let mut paths = Vec::new();
+    for directory in directories {
+        for name in &names {
+            let path = directory.join(name);
+            if inputs::is_file(&path) {
+                paths.push(path.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 fn function_local(mut node: Node) -> bool {
     while !node.is_nil() {
         if matches!(
@@ -324,7 +392,10 @@ pub(super) fn require_calls(
                         && parameter_abi::is_javascript(node)
                         && node.expression().text() == "require"
                         && ambient(checker, node.expression())
-                        && args.get(0).kind() == SyntaxKind::Identifier))
+                        && (matches!(
+                            args.get(0).kind(),
+                            SyntaxKind::Identifier | SyntaxKind::PropertyAccessExpression
+                        ) || joined_json_name(args.get(0)).is_some())))
             {
                 out.push((node, args.get(0)));
             } else {
@@ -515,6 +586,16 @@ impl Lowerer<'_> {
             .copied()
             .filter(|f| source_file_info(*f).file_name.ends_with(".json"))
             .collect::<Vec<_>>();
+        for specifier in plan.missing_requires.values() {
+            if joined_json_name(*specifier).is_some() {
+                let paths = joined_json_inputs(get_source_file_of_node(*specifier));
+                json_files.extend(
+                    program::source_files().into_iter().filter(|file| {
+                        paths.contains(&source_file_info(*file).file_name.to_string())
+                    }),
+                );
+            }
+        }
         // ESM and require edges materialize one owning JSON module instance.
         for binding in &plan.bindings {
             if let modules::ImportBinding::Json { node, .. } = binding {
@@ -1639,7 +1720,22 @@ impl Lowerer<'_> {
             .get(&declarations::Key::of(node))
             .copied()
         {
-            if specifier.kind() == SyntaxKind::Identifier && !modules::caught_by_enclosing_try(node)
+            if let Some(name) = joined_json_name(specifier) {
+                let paths = joined_json_inputs(get_source_file_of_node(node))
+                    .into_iter()
+                    .filter(|path| Path::new(path).ends_with(&name))
+                    .collect::<Vec<_>>();
+                if paths.is_empty() {
+                    return Err(
+                        self.refuse(specifier, "computed JSON request has no colocated asset")
+                    );
+                }
+                return self.dispatch_named_require(node, specifier, paths);
+            }
+            if matches!(
+                specifier.kind(),
+                SyntaxKind::Identifier | SyntaxKind::PropertyAccessExpression
+            ) && !modules::caught_by_enclosing_try(node)
             {
                 // A computed loader in a function may only link names from
                 // the same file's static import set. Other names throw at use.
@@ -1995,7 +2091,13 @@ impl Lowerer<'_> {
         );
         let name = helper.read(&helper.param(0));
         for candidate in candidates {
-            let value = if let Some(module) = builtins::module(&candidate) {
+            let value = if Path::new(&candidate).is_absolute()
+                && let Some(index) = self.commonjs.files.get(&candidate).copied()
+                && self.commonjs.instances[index].json.is_some()
+            {
+                let exports = self.commonjs_call(index, node);
+                self.coerce(exports, Type::Dyn, node)?
+            } else if let Some(module) = builtins::module(&candidate) {
                 self.native_module_namespace_value(node, module)?
             } else if let Some(path) =
                 crate::project::resolve_runtime_module(&importer, &candidate, "")

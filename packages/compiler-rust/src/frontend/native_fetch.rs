@@ -148,18 +148,61 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let symbol = self.symbol(callee);
-        if self.standard_name(symbol, &["TransformStream"]).is_none() {
+        if self.standard_name(symbol, &["TransformStream"]).is_none()
+            && !self.ambient_reference(symbol)
+        {
             return Ok(None);
         }
+        let mut args = Vec::new();
         if !node.arguments().is_empty() {
-            return Err(self.refuse(
-                node,
-                "TransformStream construction currently requires zero arguments",
-            ));
+            let source = node.arguments().get(0);
+            if node.arguments().len() != 1 || source.kind() != SyntaxKind::ObjectLiteralExpression {
+                return Err(self.refuse(
+                    node,
+                    "TransformStream requires a single transformer literal",
+                ));
+            }
+            for property in source.properties() {
+                if !matches!(
+                    property.kind(),
+                    SyntaxKind::MethodDeclaration | SyntaxKind::PropertyAssignment
+                ) || property.name().kind() != SyntaxKind::Identifier
+                    || !matches!(property.name().text(), "start" | "transform" | "flush")
+                {
+                    return Err(
+                        self.refuse(property, "unsupported TransformStream transformer member")
+                    );
+                }
+                let callback = if property.kind() == SyntaxKind::MethodDeclaration {
+                    property
+                } else {
+                    property.initializer()
+                };
+                if !matches!(
+                    callback.kind(),
+                    SyntaxKind::MethodDeclaration
+                        | SyntaxKind::ArrowFunction
+                        | SyntaxKind::FunctionExpression
+                ) {
+                    return Err(self.refuse(
+                        property,
+                        "TransformStream callbacks require a function body",
+                    ));
+                }
+                for parameter in receivers::parameters(callback) {
+                    if parameter.name().kind() == SyntaxKind::Identifier {
+                        let id = self.symbol(parameter.name());
+                        if id != 0 {
+                            self.data_bindings.insert(id);
+                        }
+                    }
+                }
+            }
+            args.push(self.expected_expression(source, Type::Dyn)?);
         }
         Ok(Some(Expr::LibCall {
             r#fn: "web.transformStreamNew".into(),
-            args: vec![],
+            args,
             r#type: Type::Dyn,
             loc: self.loc(node),
         }))

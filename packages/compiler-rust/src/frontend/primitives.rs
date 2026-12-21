@@ -477,16 +477,28 @@ impl Lowerer<'_> {
                 None
             }
             .or_else(|| self.ty(node.expression()).ok());
-            if represented == Some(Type::Dyn) && parameter_abi::is_javascript(node)
+            if represented == Some(Type::Dyn)
+                && parameter_abi::is_javascript(node)
                 && source.kind() == SyntaxKind::Identifier
             {
                 let symbol = self.symbol(source);
-                if symbol != 0 && self.checker.sym(source_frontend::prelude::SymbolId(symbol))
-                    .declarations.iter().filter(|d| d.kind() == SyntaxKind::VariableDeclaration).count() > 1
+                if symbol != 0
+                    && self
+                        .checker
+                        .sym(source_frontend::prelude::SymbolId(symbol))
+                        .declarations
+                        .iter()
+                        .filter(|d| d.kind() == SyntaxKind::VariableDeclaration)
+                        .count()
+                        > 1
                 {
                     let receiver = self.expression(source)?;
                     let receiver = self.coerce(receiver, Type::Dyn, source)?;
-                    let key = Expr::StrLit { value: "length".into(), r#type: Type::String, loc: self.loc(node) };
+                    let key = Expr::StrLit {
+                        value: "length".into(),
+                        r#type: Type::String,
+                        loc: self.loc(node),
+                    };
                     return Ok(Some(self.dynamic_get(node, receiver, key)));
                 }
             }
@@ -1000,10 +1012,14 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
-        if name == "search" && proven_string && node.arguments().len() == 1
+        if name == "search"
+            && proven_string
+            && node.arguments().len() == 1
             && node.arguments().get(0).kind() != SyntaxKind::SpreadElement
         {
-            let receiver = represented_receiver.take().map(Ok)
+            let receiver = represented_receiver
+                .take()
+                .map(Ok)
                 .unwrap_or_else(|| self.primitive_operand(member.expression()))?;
             let receiver = self.live_member_receiver(member.expression(), receiver);
             let text = self.string_method_receiver(member, receiver)?;
@@ -1011,15 +1027,23 @@ impl Lowerer<'_> {
             let pattern = self.expression(argument)?;
             let pattern = self.coerce(pattern, Type::Dyn, argument)?;
             return Ok(Some(Expr::LibCall {
-                r#fn: "string.search".into(), args: vec![text, pattern],
-                r#type: Type::F64, loc: self.loc(node),
+                r#fn: "string.search".into(),
+                args: vec![text, pattern],
+                r#type: Type::F64,
+                loc: self.loc(node),
             }));
         }
-        if name == "concat" && proven_string
-            && !node.arguments().into_iter().any(|arg| arg.kind() == SyntaxKind::SpreadElement)
+        if name == "concat"
+            && proven_string
+            && !node
+                .arguments()
+                .into_iter()
+                .any(|arg| arg.kind() == SyntaxKind::SpreadElement)
         {
             // Evaluate all arguments before any of their string conversions.
-            let receiver = represented_receiver.take().map(Ok)
+            let receiver = represented_receiver
+                .take()
+                .map(Ok)
                 .unwrap_or_else(|| self.primitive_operand(member.expression()))?;
             let receiver = self.live_member_receiver(member.expression(), receiver);
             let mut result = self.string_method_receiver(member, receiver)?;
@@ -1031,10 +1055,19 @@ impl Lowerer<'_> {
                 parts.push((arg, self.update_temp(part, &mut stmts, arg)));
             }
             for (arg, part) in parts {
-                let part = self.primitive_string_argument(Some(part), crate::string_builtins::Argument::Text("undefined"), arg)?;
+                let part = self.primitive_string_argument(
+                    Some(part),
+                    crate::string_builtins::Argument::Text("undefined"),
+                    arg,
+                )?;
                 result = self.string_concat(result, part, node);
             }
-            return Ok(Some(Expr::Sequence { stmts, result: Box::new(result), r#type: Type::String, loc: self.loc(node) }));
+            return Ok(Some(Expr::Sequence {
+                stmts,
+                result: Box::new(result),
+                r#type: Type::String,
+                loc: self.loc(node),
+            }));
         }
         if name == "split" && proven_string {
             let receiver = represented_receiver
@@ -1045,6 +1078,11 @@ impl Lowerer<'_> {
             let receiver = self.string_method_receiver(member, receiver)?;
             return self.string_split_value(node, receiver).map(Some);
         }
+        let name = match name {
+            "trimLeft" => "trimStart",
+            "trimRight" => "trimEnd",
+            name => name,
+        };
         let string =
             crate::string_builtins::by_method(name).filter(|_| name != "length" && proven_string);
         let string_identity = matches!(name, "toString" | "valueOf")
@@ -1144,8 +1182,11 @@ impl Lowerer<'_> {
         };
         // A represented RegExp selects the existing regex overload, never
         // ToString(search). Ordinary strings retain the literal-search path.
-        if string.is_some() && name == "replace" && values.len() == 3
-            && values[1].ty() != Type::Regex && matches!(values[2].ty(), Type::Func { .. })
+        if string.is_some()
+            && name == "replace"
+            && values.len() == 3
+            && values[1].ty() != Type::Regex
+            && matches!(values[2].ty(), Type::Func { .. })
             && parameter_abi::is_javascript(node)
         {
             let mut it = values.into_iter();
@@ -1154,7 +1195,9 @@ impl Lowerer<'_> {
             let callback = self.coerce(it.next().unwrap(), Type::Dyn, node)?;
             return Ok(Some(Expr::LibCall {
                 r#fn: "string.replaceCallback".into(),
-                args: vec![subject, pattern, callback], r#type: Type::String, loc: self.loc(node),
+                args: vec![subject, pattern, callback],
+                r#type: Type::String,
+                loc: self.loc(node),
             }));
         }
         let regex_replace = string.is_some()

@@ -21,3 +21,20 @@ original.lastIndex = 2;
 const copy = new RegExp(original);
 console.log(copy.flags, copy.lastIndex, original.lastIndex, copy.test("ABC"));
 console.log(new RegExp(/a/i, "").test("A"), RegExp(original) === original);
+
+console.log("  left ".trimLeft(), " right  ".trimRight());
+function checkKey(obj, key) { return key in Object(obj); }
+console.log(checkKey({ "a,b": 1 }, ["a", "b"]), checkKey({}, ["absent"]));
+const attrs = { configurable: true, enumerable: true };
+const target = {};
+Object.defineProperty(target, "x", { ...attrs, value: 7 });
+console.log(target.x, Object.keys(target).join(","));
+function define(target, key, value, enumerable = true) {
+  Object.defineProperty(target, key, { configurable: true, writable: true, enumerable, value });
+}
+define(target, "hidden", 42, false);
+console.log(target.hidden, Object.keys(target).join(","));
+
+function install(obj, key, desc) { Object.defineProperty(obj, key, desc); }
+install(target, "computed", { get() { return this.x + 1; }, configurable: true });
+console.log(target.computed);

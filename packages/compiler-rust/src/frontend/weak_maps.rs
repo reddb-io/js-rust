@@ -55,7 +55,13 @@ impl Lowerer<'_> {
         let receiver = if instance(&receiver.ty()) {
             receiver
         } else {
-            self.coerce(receiver, Type::Object { class_name: CLASS.into() }, member.expression())?
+            self.coerce(
+                receiver,
+                Type::Object {
+                    class_name: CLASS.into(),
+                },
+                member.expression(),
+            )?
         };
         let name = member.name().text();
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();

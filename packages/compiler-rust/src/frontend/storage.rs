@@ -539,7 +539,8 @@ impl Lowerer<'_> {
                             storage = Ok(Type::Dyn);
                         }
                         if let Ok(mut ty) = storage {
-                            if name == declaration.name() && !declaration.initializer().is_nil()
+                            if name == declaration.name()
+                                && !declaration.initializer().is_nil()
                                 && declaration.initializer().kind() == SyntaxKind::NewExpression
                                 && parameter_abi::is_javascript(declaration)
                                 && matches!(&ty, Type::Object { class_name } if self.class_may_replace_instance(class_name))

@@ -213,7 +213,12 @@ pub(super) fn apis() -> Vec<Api> {
         "process",
         "sourceMapsEnabled",
         Lowering::Property,
-        vec![call!("process.sourceMapsEnabled", [], Bool, "process_source_maps_enabled")],
+        vec![call!(
+            "process.sourceMapsEnabled",
+            [],
+            Bool,
+            "process_source_maps_enabled"
+        )],
         "Reads the current source-map preference",
         &["tests/corpus/rust-native-process/source-maps.cjs"],
     );

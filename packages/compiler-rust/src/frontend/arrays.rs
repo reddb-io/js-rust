@@ -638,11 +638,16 @@ impl Lowerer<'_> {
                 let array = read(loc.clone());
                 let length = self.array_length(element, array.clone())?;
                 let next = Expr::Bin {
-                    op: "+".into(), left: Box::new(length),
+                    op: "+".into(),
+                    left: Box::new(length),
                     right: Box::new(Expr::NumLit {
-                        value: 1.0, spelling: None, r#type: Type::F64, loc: loc.clone(),
+                        value: 1.0,
+                        spelling: None,
+                        r#type: Type::F64,
+                        loc: loc.clone(),
                     }),
-                    r#type: Type::F64, loc,
+                    r#type: Type::F64,
+                    loc,
                 };
                 stmts.push(self.source_array_set_length(element, array, next));
                 continue;
@@ -1366,12 +1371,18 @@ impl Lowerer<'_> {
             let source = self.expression(*source)?;
             let result = Expr::LibCall {
                 r#fn: "array.pushApplyDynamic".into(),
-                args: vec![self.coerce(target, Type::Dyn, node)?, self.coerce(source, Type::Dyn, node)?],
+                args: vec![
+                    self.coerce(target, Type::Dyn, node)?,
+                    self.coerce(source, Type::Dyn, node)?,
+                ],
                 r#type: Type::F64,
                 loc: self.loc(node),
             };
             return Ok(Some(Expr::Sequence {
-                stmts: vec![Stmt::Expression { expr: owner, loc: self.loc(prototype) }],
+                stmts: vec![Stmt::Expression {
+                    expr: owner,
+                    loc: self.loc(prototype),
+                }],
                 result: Box::new(result),
                 r#type: Type::F64,
                 loc: self.loc(node),
@@ -1971,19 +1982,27 @@ impl Lowerer<'_> {
         // The checker cannot distinguish a scalar from a nested array
         // behind a dynamic argument. Evaluate all arguments first and
         // decide whether to spread each one at runtime.
-        if elem != Type::Dyn && parameter_abi::is_javascript(node)
+        if elem != Type::Dyn
+            && parameter_abi::is_javascript(node)
             && values.iter().skip(1).any(|value| value.ty() == Type::Dyn)
         {
             // A dynamic argument can itself be an array. Flatten before
             // applying the result's element checks, including for string[].
-            let dynamic = Type::Array { elem: Box::new(Type::Dyn) };
+            let dynamic = Type::Array {
+                elem: Box::new(Type::Dyn),
+            };
             let mut values = values.into_iter();
             let receiver = self.coerce(values.next().unwrap(), Type::Dyn, node)?;
             let receiver = self.coerce(receiver, dynamic.clone(), node)?;
-            let args = values.map(|v| self.coerce(v, Type::Dyn, node)).collect::<Result<Vec<_>, _>>()?;
+            let args = values
+                .map(|v| self.coerce(v, Type::Dyn, node))
+                .collect::<Result<Vec<_>, _>>()?;
             let result = Expr::ArrayIntrinsic {
-                method: "concat".into(), receiver: Box::new(receiver), args,
-                r#type: dynamic, loc: self.loc(node),
+                method: "concat".into(),
+                receiver: Box::new(receiver),
+                args,
+                r#type: dynamic,
+                loc: self.loc(node),
             };
             let result = self.coerce(result, Type::Dyn, node)?;
             return self.coerce(result, array_type, node);

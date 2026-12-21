@@ -611,16 +611,21 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let owner = node.expression();
-        if owner.kind() == SyntaxKind::Identifier && parameter_abi::is_javascript(node)
+        if owner.kind() == SyntaxKind::Identifier
+            && parameter_abi::is_javascript(node)
             && matches!(owner.text(), "Number" | "String" | "Array")
-            && { let symbol = self.symbol(owner); self.primitive_symbol(symbol, owner.text(), None) }
+            && {
+                let symbol = self.symbol(owner);
+                self.primitive_symbol(symbol, owner.text(), None)
+            }
         {
             return Ok(Some(Expr::LibCall {
                 r#fn: match owner.text() {
                     "Number" => "dyn.numberPrototype",
                     "String" => "dyn.stringPrototype",
                     _ => "dyn.arrayPrototype",
-                }.into(),
+                }
+                .into(),
                 args: vec![],
                 r#type: Type::Dyn,
                 loc: self.loc(node),

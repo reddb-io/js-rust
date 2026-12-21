@@ -505,12 +505,22 @@ impl ModulePlan {
             // A require at the very start of a CommonJS entry is unconditional.
             // Its synchronous ESM dependencies must participate in evaluation.
             let first = entry.statements().into_iter().next();
-            if owner == root && first.is_some_and(|s| {
-                s.kind() == SyntaxKind::VariableStatement
-                    && s.declaration_list().declarations().nodes().into_iter().next()
-                        .is_some_and(|d| d.initializer() == call)
-            }) && plan.graph.evaluation_order(dependency).into_iter().all(|i|
-                module_graph::top_level_await_sites(plan.graph_files[i]).is_empty()) {
+            if owner == root
+                && first.is_some_and(|s| {
+                    s.kind() == SyntaxKind::VariableStatement
+                        && s.declaration_list()
+                            .declarations()
+                            .nodes()
+                            .into_iter()
+                            .next()
+                            .is_some_and(|d| d.initializer() == call)
+                })
+                && plan
+                    .graph
+                    .evaluation_order(dependency)
+                    .into_iter()
+                    .all(|i| module_graph::top_level_await_sites(plan.graph_files[i]).is_empty())
+            {
                 plan.graph.add_dependency(owner, dependency);
             } else {
                 plan.graph.add_dynamic_dependency(owner, dependency);
