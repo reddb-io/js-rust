@@ -313,6 +313,9 @@ impl Lowerer<'_> {
                         r#type: Type::String,
                         loc: self.loc(node),
                     }
+                } else if i == 1 && arg.kind() == SyntaxKind::ConditionalExpression {
+                    let value = self.expression(*arg)?;
+                    self.primitive_string_argument(Some(value), crate::string_builtins::Argument::Text(""), *arg)?
                 } else {
                     self.expected_expression(*arg, Type::String)?
                 }
@@ -539,6 +542,13 @@ impl Lowerer<'_> {
         let result = match method {
             "source" | "flags" => Type::String,
             "lastIndex" => Type::F64,
+            _ if parameter_abi::is_javascript(node) => {
+                let receiver = self.coerce(receiver, Type::Dyn, receiver_node)?;
+                let key = Expr::StrLit {
+                    value: method.into(), r#type: Type::String, loc: self.loc(node.name()),
+                };
+                return Ok(Some(self.dynamic_get(node, receiver, key)));
+            }
             _ => return Err(self.refuse(node, "RegExp property is not ported")),
         };
         Ok(Some(Expr::RegexIntrinsic {
@@ -610,6 +620,18 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         if member.name().text() != "lastIndex" {
+            if parameter_abi::is_javascript(node) {
+                let receiver = self.expression(member.expression())?;
+                let receiver = self.coerce(receiver, Type::Dyn, member.expression())?;
+                let key = Expr::StrLit {
+                    value: member.name().text().into(),
+                    r#type: Type::String,
+                    loc: self.loc(member.name()),
+                };
+                let value = self.expression(node.right())?;
+                let value = self.coerce(value, Type::Dyn, node.right())?;
+                return self.checked_dynamic_property_set(node, receiver, key, value).map(Some);
+            }
             return Err(self.refuse(node, "only numeric RegExp.lastIndex writes are ported"));
         }
         let receiver_node = member.expression();
@@ -639,7 +661,7 @@ impl Lowerer<'_> {
 
 /// A `var`/`let` binding no expression in its file writes after its
 /// declaration initializer (protobufjs's `var setCommentSplitRe = /.../`).
-fn never_reassigned(declaration: Node) -> bool {
+pub(super) fn never_reassigned(declaration: Node) -> bool {
     let name = declaration.name();
     if name.kind() != SyntaxKind::Identifier {
         return false;

@@ -704,7 +704,7 @@ impl Lowerer<'_> {
                 loc,
             }));
         }
-        for name in ["version", "arch", "platform", "execPath", "pid", "argv"] {
+        for name in ["version", "arch", "platform", "execPath", "pid", "argv", "sourceMapsEnabled"] {
             if self.process_member(node, name) {
                 let property =
                     builtins::property("process", name).expect("registered process property");

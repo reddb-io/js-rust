@@ -4,6 +4,19 @@ pub(super) fn apis() -> Vec<Api> {
     let mut apis = vec![
         Api::native(
             "util",
+            "stripVTControlCharacters",
+            Lowering::Direct,
+            vec![Builtin {
+                ir: "util.stripVTControlCharacters",
+                args: vec![Type::String],
+                result: Type::String,
+                implementation: Implementation::NativeHelper("native_strip_vt_control_characters"),
+            }],
+            "Removes VT control sequences from strings",
+            &["tests/corpus/rust-native-process/source-maps.cjs"],
+        ),
+        Api::native(
+            "util",
             "inherits",
             Lowering::Direct,
             vec![Builtin {

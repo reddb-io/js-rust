@@ -2597,6 +2597,11 @@ impl<'a> Lowerer<'a> {
                 [] => ("process.exitDefault", vec![]),
                 [argument] if argument.kind() != SyntaxKind::SpreadElement => {
                     let value = self.expression(*argument)?;
+                    let value = if value.ty() == Type::Dyn && parameter_abi::is_javascript(node) {
+                        self.coerce(value, Type::F64, *argument)?
+                    } else {
+                        value
+                    };
                     if value.ty() != Type::F64 {
                         return Err(self.refuse(*argument, "process.exit requires a numeric code"));
                     }
@@ -7046,6 +7051,34 @@ impl<'a> Lowerer<'a> {
                     && !(node.parent().kind() == SyntaxKind::CallExpression
                         && node.parent().expression() == node)
                 {
+                    if node.name().text() == "assign" {
+                        let arguments = Type::Array { elem: Box::new(Type::Dyn) };
+                        let mut helper = helpers::Helper::new(
+                            "object_assign_value", vec![arguments.clone()], Type::Dyn, self.loc(node),
+                        );
+                        helper.function.rest = true;
+                        let args = self.coerce(helper.read(&helper.param(0)), Type::Dyn, node)?;
+                        helper.function.body.push(Stmt::Return {
+                            value: Some(Expr::LibCall {
+                                r#fn: "dyn.objectAssignArgs".into(),
+                                args: vec![args],
+                                r#type: Type::Dyn,
+                                loc: helper.loc(),
+                            }),
+                            loc: helper.loc(),
+                        });
+                        let value = Expr::Closure {
+                            fn_name: self.install_helper(helper.function),
+                            captures: vec![],
+                            r#type: Type::Func {
+                                rest: true,
+                                params: vec![arguments],
+                                ret: Box::new(Type::Dyn),
+                            },
+                            loc: self.loc(node),
+                        };
+                        return self.coerce(value, Type::Dyn, node);
+                    }
                     if matches!(node.name().text(), "getPrototypeOf" | "getOwnPropertyDescriptor" | "getOwnPropertyDescriptors") {
                         let method = node.name().text();
                         let params = vec![Type::Dyn; if method == "getOwnPropertyDescriptor" { 2 } else { 1 }];
@@ -7086,6 +7119,17 @@ impl<'a> Lowerer<'a> {
                         node,
                     );
                     return self.coerce(closure, Type::Dyn, node);
+                }
+                if node.name().text() == "prototype"
+                    && node.expression().kind() == SyntaxKind::Identifier
+                    && node.expression().text() == "Function"
+                    && self.standard_constructor_typeof(node.expression())
+                {
+                    let owner = self.expression(node.expression())?;
+                    let owner = self.coerce(owner, Type::Dyn, node.expression())?;
+                    return Ok(Expr::LibCall {
+                        r#fn: "function.prototype".into(), args: vec![owner], r#type: Type::Dyn, loc,
+                    });
                 }
                 if node.name().text() == "prototype"
                     && let Some(function) = self.ordinary_function_reference(node.expression())
@@ -7536,6 +7580,12 @@ impl<'a> Lowerer<'a> {
                         node.pos(),
                         node.end()
                     );
+                }
+                if self.functions.contains(symbol)
+                    && let Some(cell) = self.module_bindings.get(&symbol)
+                    && cell.mutable && cell.r#type == Type::Dyn
+                {
+                    return Ok(Expr::VarRef { local_id: cell.id.clone(), r#type: Type::Dyn, loc });
                 }
                 if let Some(signature) =
                     self.request_function(symbol, node, functions::UseKind::Value)?
@@ -8737,7 +8787,10 @@ impl<'a> Lowerer<'a> {
                     } else {
                         canonical
                     };
-                    if namespace_call && self.module_bindings.contains_key(&symbol) {
+                    if (namespace_call && self.module_bindings.contains_key(&symbol))
+                        || (self.functions.contains(symbol) && self.module_bindings.get(&symbol)
+                            .is_some_and(|cell| cell.mutable && cell.r#type == Type::Dyn))
+                    {
                         return self.call_value(node);
                     }
                     if let Some(mut signature) =

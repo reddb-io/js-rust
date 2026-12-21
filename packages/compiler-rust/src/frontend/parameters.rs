@@ -273,6 +273,17 @@ impl Lowerer<'_> {
 
     pub(super) fn parameter_type(&mut self, node: Node, ty: Type) -> Result<Type, String> {
         let symbol = self.parameter_symbol(node);
+        // Optional boolean flags in untyped JavaScript can receive a numeric
+        // bit mask. Preserve the original value for strict equality and for
+        // return/forwarding instead of coercing truthy numbers to true.
+        if parameter_abi::is_javascript(node) && node.type_().is_nil()
+            && node.initializer().is_nil() && node.dot_dot_dot_token().is_nil()
+            && matches!(ty, Type::Union { union_id } if self.unions[union_id].arms.len() == 2
+                && self.unions[union_id].arms.contains(&Type::Bool)
+                && self.unions[union_id].arms.contains(&Type::Undefined))
+        {
+            return Ok(Type::Dyn);
+        }
         // A JS callback that destructures an object or enumerates its own
         // keys can receive a class instance. Projecting it to a record at
         // entry loses prototype getters and can reject the instance outright.

@@ -2264,7 +2264,9 @@ impl Lowerer<'_> {
             } else {
                 canonical
             };
-            if let Some(mut signature) =
+            if !(self.functions.contains(symbol) && self.module_bindings.get(&symbol)
+                .is_some_and(|cell| cell.mutable && cell.r#type == Type::Dyn))
+                && let Some(mut signature) =
                 self.request_function(symbol, node, functions::UseKind::Call)?
             {
                 let mut changed = false;

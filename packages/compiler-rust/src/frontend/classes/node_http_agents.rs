@@ -179,7 +179,7 @@ impl Lowerer<'_> {
 
     /// A local bound to a native module class member (`const { Agent } =
     /// require('http')`) before its declaration has been lowered.
-    fn native_binding_class(&mut self, node: Node) -> Option<usize> {
+    pub(super) fn native_binding_class(&mut self, node: Node) -> Option<usize> {
         let native = self.native_symbol(node);
         let (module, member) = self.native_functions.get(&native).cloned()?;
         let class = match (module, member.as_str()) {

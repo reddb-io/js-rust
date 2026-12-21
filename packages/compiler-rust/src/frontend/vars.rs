@@ -219,6 +219,12 @@ impl Lowerer<'_> {
                 return Ok(Type::Dyn);
             }
         }
+        if name.kind() == SyntaxKind::Identifier && parameter_abi::is_javascript(declaration) {
+            let symbol = self.symbol(name);
+            if symbol != 0 && self.checker.sym(source_frontend::prelude::SymbolId(symbol)).declarations.iter().filter(|d| d.kind() == SyntaxKind::VariableDeclaration).count() > 1 {
+                return Ok(Type::Dyn);
+            }
+        }
         if name.kind() != SyntaxKind::Identifier {
             return Err(self.refuse(declaration, "var destructuring is not ported"));
         }
@@ -356,6 +362,44 @@ impl Lowerer<'_> {
         )
     }
 
+    /// Hoisted functions reassigned in JavaScript need one live cell for
+    /// both calls and value expressions.
+    pub(super) fn hoist_mutable_functions(&mut self, files: &[Node]) -> Result<Vec<Stmt>, String> {
+        fn writes(node: Node, out: &mut Vec<Node>) {
+            if node.kind() == SyntaxKind::BinaryExpression
+                && node.operator_token().kind() == SyntaxKind::EqualsToken
+                && node.left().kind() == SyntaxKind::Identifier
+            {
+                out.push(node.left());
+            }
+            node.for_each_child(&mut |child| { writes(child, out); false });
+        }
+        let mut body = Vec::new();
+        for file in files {
+            if !parameter_abi::is_javascript(*file) { continue; }
+            let mut targets = Vec::new();
+            writes(*file, &mut targets);
+            for target in targets {
+                let symbol = self.symbol(target);
+                let Some(decl) = self.functions.source_node(symbol) else { continue };
+                if decl.kind() != SyntaxKind::FunctionDeclaration
+                    || decl.parent() != *file || self.module_bindings.contains_key(&symbol)
+                {
+                    continue;
+                }
+                self.file = source_file_info(*file).file_name.to_string();
+                let name = decl.name();
+                let value = self.expression(name)?;
+                let value = self.coerce(value, Type::Dyn, name)?;
+                let local = self.module_binding(name, Type::Dyn, true);
+                body.push(Stmt::Assign {
+                    local_id: local.id, initializes_global: true, value, loc: self.loc(name),
+                });
+            }
+        }
+        Ok(body)
+    }
+
     pub(super) fn hoist_module_vars(&mut self, files: &[Node]) -> Result<Vec<Stmt>, String> {
         let mut body = Vec::new();
         for file in files {
@@ -375,7 +419,11 @@ impl Lowerer<'_> {
                         "var/function binding collisions are not ported",
                     ));
                 }
-                if let Some(previous) = self.module_vars.get(&symbol) {
+                // Storage inference can record a type before a global exists.
+                // Only a real binding means this var was already instantiated.
+                if let Some(previous) = self.module_vars.get(&symbol)
+                    && self.module_bindings.contains_key(&symbol)
+                {
                     if *previous != ty {
                         return Err(
                             self.refuse(declaration, "var redeclarations need one native type")

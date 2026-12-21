@@ -164,6 +164,13 @@ impl Lowerer<'_> {
             if ir::well_known_symbol(&operation).is_some() {
                 return Ok(Some(self.symbol_operation(&operation, vec![], node)));
             }
+            if node.name().text() == "prototype" {
+                let owner = self.expression(node.expression())?;
+                let key = Expr::StrLit {
+                    value: "prototype".into(), r#type: Type::String, loc: self.loc(node),
+                };
+                return Ok(Some(self.dynamic_get(node, owner, key)));
+            }
             if node.name().text() == "metadata" {
                 // TypeScript's decorator lib declares `Symbol.metadata`, but
                 // the pinned Node 24 runtime has no such property: grpc-js's

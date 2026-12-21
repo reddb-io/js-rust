@@ -579,6 +579,7 @@ impl Lowerer<'_> {
                     && matches!(
                         property.kind(),
                         SyntaxKind::MethodDeclaration | SyntaxKind::PropertyAssignment
+                            | SyntaxKind::ShorthandPropertyAssignment
                     )
             });
         let has_setter = args[2].kind() == SyntaxKind::ObjectLiteralExpression
@@ -611,7 +612,15 @@ impl Lowerer<'_> {
                         "writable" | "enumerable" | "configurable"
                     )
             });
-        if args[2].kind() != SyntaxKind::ObjectLiteralExpression || attribute_only {
+        let computed_attributes = parameter_abi::is_javascript(node)
+            && args[2].kind() == SyntaxKind::ObjectLiteralExpression
+            && args[2].properties().into_iter().any(|property| {
+                property.kind() == SyntaxKind::PropertyAssignment
+                    && matches!(property.name().kind(), SyntaxKind::Identifier | SyntaxKind::StringLiteral)
+                    && matches!(property.name().text(), "writable" | "enumerable" | "configurable")
+                    && !matches!(property.initializer().kind(), SyntaxKind::TrueKeyword | SyntaxKind::FalseKeyword)
+            });
+        if args[2].kind() != SyntaxKind::ObjectLiteralExpression || attribute_only || computed_attributes {
             let target = self.descriptor_target(args[0])?;
             let target = if target.ty() != Type::Dyn
                 && parameter_abi::is_javascript(node)
@@ -998,6 +1007,12 @@ impl Lowerer<'_> {
                             self.refuse(property, "getter descriptor requires zero parameters")
                         );
                     }
+                    getter = Some(property);
+                }
+                SyntaxKind::ShorthandPropertyAssignment
+                    if property.name().text() == "get" && getter.is_none()
+                        && parameter_abi::is_javascript(property) =>
+                {
                     getter = Some(property);
                 }
                 SyntaxKind::PropertyAssignment
@@ -1598,7 +1613,7 @@ impl Lowerer<'_> {
             self.reflected_keys(&value.ty())
                 || (parameter_abi::is_javascript(node) && matches!(value.ty(), Type::Object { .. }))
         } else {
-            self.reflected_record(&value.ty())
+            self.reflected_record(&value.ty()) || value.ty() == Type::Regex
         }) {
             return Err(self.refuse(node, "own-key reflection requires a closed data record"));
         }

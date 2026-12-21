@@ -105,9 +105,15 @@ impl Lowerer<'_> {
             return Ok(None);
         };
         let definition = self.classes.definitions[index].clone();
-        if definition.node.is_nil()
-            || definition.token.is_none()
-            || self.symbol(receiver) != self.symbol(definition.node.name())
+        if definition.node.is_nil() {
+            return Ok(None);
+        }
+        let expression_binding = parameter_abi::is_javascript(receiver)
+            && definition.node.kind() == SyntaxKind::ClassExpression
+            && definition.node.parent().kind() == SyntaxKind::VariableDeclaration
+            && self.symbol(receiver) == self.symbol(definition.node.parent().name());
+        if !expression_binding && (definition.token.is_none()
+            || self.symbol(receiver) != self.symbol(definition.node.name()))
         {
             return Ok(None);
         }
@@ -140,7 +146,11 @@ impl Lowerer<'_> {
         let result = self.static_closure(index, owner, method, name, site)?;
         Ok(Some(Expr::Sequence {
             stmts: vec![Stmt::Expression {
-                expr: self.read_class_token(definition.token.as_ref().unwrap(), receiver),
+                expr: if expression_binding {
+                    self.expression(receiver)?
+                } else {
+                    self.read_class_token(definition.token.as_ref().unwrap(), receiver)
+                },
                 loc: self.loc(receiver),
             }],
             r#type: result.ty(),
@@ -424,6 +434,11 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let receiver = member.expression();
+        // A new expression produces an instance even when there is also
+        // a static method with the same name as the instance method.
+        if receiver.kind() == SyntaxKind::NewExpression {
+            return Ok(None);
+        }
         let Some(index) = self.class_symbol(receiver) else {
             return Ok(None);
         };

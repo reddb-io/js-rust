@@ -973,6 +973,18 @@ pub fn process_exiting() -> bool {
     PROCESS_EXITING.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    static PROCESS_SOURCE_MAPS_ENABLED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn process_set_source_maps_enabled(enabled: bool) {
+    PROCESS_SOURCE_MAPS_ENABLED.set(enabled);
+}
+
+pub fn process_source_maps_enabled() -> bool {
+    PROCESS_SOURCE_MAPS_ENABLED.get()
+}
+
 pub fn process_exit_code_set(code: f64) {
     let requirement = if !code.is_finite() || code.fract() != 0.0 {
         Some("an integer")

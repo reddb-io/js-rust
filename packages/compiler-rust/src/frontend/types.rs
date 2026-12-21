@@ -1556,7 +1556,12 @@ impl Lowerer<'_> {
                 // runtime class identity when reserving the variable cell so
                 // constructor lowering does not have to coerce the object into
                 // that unrelated record layout.
-                let storage = Type::Object { class_name };
+                let storage = if self.class_may_replace_instance(&class_name) {
+                    self.native_dynamic_values.insert(symbol);
+                    Type::Dyn
+                } else {
+                    Type::Object { class_name }
+                };
                 self.var_types.entry(symbol).or_insert(storage.clone());
                 if declaration.parent().parent().parent().kind() == SyntaxKind::SourceFile {
                     self.module_vars.entry(symbol).or_insert(storage.clone());

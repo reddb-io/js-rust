@@ -493,6 +493,10 @@ impl Lowerer<'_> {
                 "nullish assignment currently requires a public dynamic property",
             ));
         }
+        self.short_circuit_property_assignment(node, operand)
+    }
+
+    fn short_circuit_property_assignment(&mut self, node: Node, operand: Node) -> Result<Expr, String> {
         let receiver = self.expression(operand.expression())?;
         let receiver = self.live_member_receiver(operand.expression(), receiver);
         let receiver = self.coerce(receiver, Type::Dyn, operand.expression())?;
@@ -522,21 +526,33 @@ impl Lowerer<'_> {
         let mut assigned = Vec::new();
         let right = self.update_temp(right, &mut assigned, node.right());
         assigned.push(self.checked_dynamic_property_set(node, receiver, key, right.clone())?);
-        let selected = Expr::Ternary {
-            cond: Box::new(Expr::DynTest {
+        let assign = match node.operator_token().kind() {
+            SyntaxKind::QuestionQuestionEqualsToken => Expr::DynTest {
                 value: Box::new(old.clone()),
                 test: "nullish".into(),
                 negated: false,
                 r#type: Type::Bool,
                 loc: self.loc(node.left()),
-            }),
-            then: Box::new(Expr::Sequence {
+            },
+            SyntaxKind::BarBarEqualsToken | SyntaxKind::AmpersandAmpersandEqualsToken =>
+                self.condition(old.clone(), operand)?,
+            _ => unreachable!(),
+        };
+        let write = Expr::Sequence {
                 stmts: assigned,
                 result: Box::new(right),
                 r#type: Type::Dyn,
                 loc: self.loc(node.right()),
-            }),
-            else_: Box::new(old),
+            };
+        let (then, else_) = if node.operator_token().kind() == SyntaxKind::BarBarEqualsToken {
+            (old, write)
+        } else {
+            (write, old)
+        };
+        let selected = Expr::Ternary {
+            cond: Box::new(assign),
+            then: Box::new(then),
+            else_: Box::new(else_),
             r#type: Type::Dyn,
             loc: self.loc(node),
         };
@@ -854,6 +870,12 @@ impl Lowerer<'_> {
 
     pub(super) fn logical_assignment_expression(&mut self, node: Node) -> Result<Expr, String> {
         let operand = primitives::primitive_source(node.left());
+        if matches!(operand.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression)
+            && !operand.flags().intersects(NodeFlags::OPTIONAL_CHAIN)
+            && (operand.kind() != SyntaxKind::PropertyAccessExpression || operand.name().kind() != SyntaxKind::PrivateIdentifier)
+        {
+            return self.short_circuit_property_assignment(node, operand);
+        }
         if operand.kind() != SyntaxKind::Identifier {
             return Err(self.refuse(
                 node,
@@ -1868,7 +1890,10 @@ impl Lowerer<'_> {
                     // `static getNextId() { return this.nextId++; }` (grpc-js's
                     // BackoffTimeout): a JavaScript class value keeps its
                     // static data in the constructor's own property store.
-                    let obj = if matches!(obj.ty(), Type::Classval { .. })
+                    let expando = matches!(obj.ty(), Type::Record { shape_id }
+                        if !self.enum_shape(shape_id) && !self.callables.contains_key(&shape_id)
+                            && !self.records[shape_id].fields.iter().any(|f| f.name == name));
+                    let obj = if (matches!(obj.ty(), Type::Classval { .. }) || expando)
                         && parameter_abi::is_javascript(node)
                         && operand.kind() == SyntaxKind::PropertyAccessExpression
                     {

@@ -134,3 +134,13 @@ fn native_util_inherits(ctor: NativeValue, super_ctor: NativeValue) -> NativeVal
     native_set_object_prototype(NativeValue::Object(prototype), super_prototype);
     NativeValue::Undefined
 }
+
+// Match the CSI and OSC sequences recognized by Node's util module.
+fn native_strip_vt_control_characters(text: &runtime::JsString) -> runtime::JsString {
+    let pattern = concat!(
+        r"[\u001B\u009B][[\]()#;?]*",
+        r"(?:(?:(?:(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?",
+        r"(?:\u0007|\u001B\u005C|\u009C))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))"
+    );
+    runtime::regex_replace(text, &runtime::regex_new(pattern, "g"), &runtime::string(""))
+}

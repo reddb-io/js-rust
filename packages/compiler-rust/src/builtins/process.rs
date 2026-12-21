@@ -185,6 +185,24 @@ pub(super) fn apis() -> Vec<Api> {
         entry.access = Access::Property;
         entries.push(entry);
     }
+    entries.push(Api::native(
+        "process",
+        "setSourceMapsEnabled",
+        Lowering::Direct,
+        vec![call!("process.setSourceMapsEnabled", [Type::Bool], Type::Void, "process_set_source_maps_enabled")],
+        "Stores the source-map preference for boolean arguments. Native frames have no JavaScript source maps to remap",
+        &["tests/corpus/rust-native-process/source-maps.cjs"],
+    ));
+    let mut source_maps = Api::native(
+        "process",
+        "sourceMapsEnabled",
+        Lowering::Property,
+        vec![call!("process.sourceMapsEnabled", [], Bool, "process_source_maps_enabled")],
+        "Reads the current source-map preference",
+        &["tests/corpus/rust-native-process/source-maps.cjs"],
+    );
+    source_maps.access = Access::Property;
+    entries.push(source_maps);
     let mut pid = Api::native(
         "process",
         "pid",

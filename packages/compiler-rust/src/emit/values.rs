@@ -644,7 +644,7 @@ fn record_tag_pattern(tags: &[usize]) -> String {
 
 pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
     out.push_str(literal_data::SUPPORT);
-    out.push_str("thread_local! {\n    static NATIVE_NAVIGATOR: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) };\n    static NATIVE_PROCESS: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) };\n    static NATIVE_GLOBAL_OBJECT: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) };\n}\nfn native_navigator_value() -> NativeValue { NativeValue::Object(NATIVE_NAVIGATOR.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let mut entries = Vec::new(); js_data_set(&mut entries, runtime::string(\"userAgent\"), NativeValue::String(runtime::navigator_user_agent())); runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone())) }\nfn native_process_value() -> NativeValue { NativeValue::Object(NATIVE_PROCESS.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let mut entries = Vec::new(); js_data_set(&mut entries, runtime::string(\"version\"), NativeValue::String(runtime::process_version())); js_data_set(&mut entries, runtime::string(\"platform\"), NativeValue::String(runtime::process_platform())); js_data_set(&mut entries, runtime::string(\"arch\"), NativeValue::String(runtime::process_arch())); js_data_set(&mut entries, runtime::string(\"execPath\"), NativeValue::String(runtime::process_exec_path())); js_data_set(&mut entries, runtime::string(\"pid\"), NativeValue::Number(runtime::process_pid())); runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone())) }\nfn native_global_object() -> NativeValue { NativeValue::Object(NATIVE_GLOBAL_OBJECT.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let mut entries = Vec::new(); js_data_set(&mut entries, runtime::string(\"navigator\"), native_navigator_value()); js_data_set(&mut entries, runtime::string(\"process\"), native_process_value()); js_data_set(&mut entries, runtime::string(\"WeakRef\"), NativeValue::WeakConstructor(0)); js_data_set(&mut entries, runtime::string(\"FinalizationRegistry\"), NativeValue::WeakConstructor(1)); js_data_set(&mut entries, runtime::string(\"fetch\"), NativeValue::Fetch); js_data_set(&mut entries, runtime::string(\"AbortSignal\"), NativeValue::AbortSignalConstructor); js_data_set(&mut entries, runtime::string(\"RegExp\"), NativeValue::RegexConstructor); js_data_set(&mut entries, runtime::string(\"unescape\"), NativeValue::LegacyUnescape); js_data_set(&mut entries, runtime::string(\"Uint8Array\"), NativeValue::WebConstructor(9)); runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone())) }\nfn clear_native_global_object() { NATIVE_GLOBAL_OBJECT.with(|slot| *slot.borrow_mut() = None); NATIVE_NAVIGATOR.with(|slot| *slot.borrow_mut() = None); NATIVE_PROCESS.with(|slot| *slot.borrow_mut() = None); }\n");
+    out.push_str("thread_local! {\n    static NATIVE_NAVIGATOR: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) };\n    static NATIVE_PROCESS: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) };\n    static NATIVE_GLOBAL_OBJECT: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) };\n}\nfn native_navigator_value() -> NativeValue { NativeValue::Object(NATIVE_NAVIGATOR.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let mut entries = Vec::new(); js_data_set(&mut entries, runtime::string(\"userAgent\"), NativeValue::String(runtime::navigator_user_agent())); runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone())) }\nfn native_process_value() -> NativeValue { NativeValue::Object(NATIVE_PROCESS.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let mut entries = Vec::new(); js_data_set(&mut entries, runtime::string(\"version\"), NativeValue::String(runtime::process_version())); js_data_set(&mut entries, runtime::string(\"platform\"), NativeValue::String(runtime::process_platform())); js_data_set(&mut entries, runtime::string(\"arch\"), NativeValue::String(runtime::process_arch())); js_data_set(&mut entries, runtime::string(\"execPath\"), NativeValue::String(runtime::process_exec_path())); js_data_set(&mut entries, runtime::string(\"pid\"), NativeValue::Number(runtime::process_pid())); js_data_set(&mut entries, runtime::string(\"env\"), native_process_env_object()); runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone())) }\nfn native_global_object() -> NativeValue { NativeValue::Object(NATIVE_GLOBAL_OBJECT.with(|slot| slot.borrow_mut().get_or_insert_with(|| { let mut entries = Vec::new(); js_data_set(&mut entries, runtime::string(\"navigator\"), native_navigator_value()); js_data_set(&mut entries, runtime::string(\"process\"), native_process_value()); js_data_set(&mut entries, runtime::string(\"WeakRef\"), NativeValue::WeakConstructor(0)); js_data_set(&mut entries, runtime::string(\"FinalizationRegistry\"), NativeValue::WeakConstructor(1)); js_data_set(&mut entries, runtime::string(\"fetch\"), NativeValue::Fetch); js_data_set(&mut entries, runtime::string(\"AbortSignal\"), NativeValue::AbortSignalConstructor); js_data_set(&mut entries, runtime::string(\"RegExp\"), NativeValue::RegexConstructor); js_data_set(&mut entries, runtime::string(\"unescape\"), NativeValue::LegacyUnescape); js_data_set(&mut entries, runtime::string(\"Uint8Array\"), NativeValue::WebConstructor(9)); runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone())) }\nfn clear_native_global_object() { NATIVE_GLOBAL_OBJECT.with(|slot| *slot.borrow_mut() = None); NATIVE_NAVIGATOR.with(|slot| *slot.borrow_mut() = None); NATIVE_PROCESS.with(|slot| *slot.borrow_mut() = None); }\n");
     out.push_str("fn native_intl_value() -> NativeValue { let NativeValue::Object(global) = native_global_object() else { unreachable!() }; if let Some(value) = global.with(|data| data.entries.iter().find(|(key, _)| key == \"Intl\").map(|(_, value)| value.clone())) { return value; } let intl = NativeValue::Object(runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: vec![(runtime::string(\"Segmenter\"), NativeValue::Undefined)], hash_index: NativeHashIndex::default() })); global.with_mut(|data| data.entries.push((runtime::string(\"Intl\"), intl.clone()))); intl }\n");
     if module.classes.is_empty() {
         out.push_str("fn native_instance_accessor_key(_: &NativeValue) -> Option<runtime::WeakKey> { None }\n");
@@ -1026,6 +1026,12 @@ fn native_crypto_hash_has_method(recv: &NativeValue, method: &str) -> bool { mat
 thread_local! {
     static NATIVE_ARRAY_PROTOTYPE: std::cell::RefCell<Option<NativeValue>> = const { std::cell::RefCell::new(None) };
 }
+fn native_primitive_prototype(string: bool) -> NativeValue {
+    thread_local! {
+        static PROTOTYPES: [NativeValue; 2] = std::array::from_fn(|_| native_ordinary_object_construct(Vec::new()));
+    }
+    PROTOTYPES.with(|values| values[usize::from(string)].clone())
+}
 fn native_array_prototype_value() -> NativeValue {
     NATIVE_ARRAY_PROTOTYPE.with(|slot| slot.borrow_mut().get_or_insert_with(||
         NativeValue::Array(runtime::array_new(Vec::new()))
@@ -1033,6 +1039,7 @@ fn native_array_prototype_value() -> NativeValue {
 }
 "#);
     out.push_str("fn native_value_get_prototype(value: NativeValue) -> NativeValue { if let NativeValue::Callable(_) = &value && let Some(parent) = native_function_properties(&value).as_ref().and_then(native_instance_prototype) { return parent; } match value { NativeValue::Undefined | NativeValue::Null => runtime::throw_type_error(\"Cannot convert undefined or null to object\".into()), NativeValue::Object(object) | NativeValue::Record(_, object) => if let Some(prototype) = native_instance_prototype(&object) { prototype } else if object.with(|data| data.null_prototype) { NativeValue::Null } else { native_object_prototype_value() },\n");
+    out.push_str("NativeValue::Number(_) => native_primitive_prototype(false), NativeValue::String(_) => native_primitive_prototype(true),\n");
     out.push_str("ref array if native_value_is_array(array) => { let proto = native_array_prototype_value(); if native_value_eq(array, &proto) { native_object_prototype_value() } else { proto } },\n");
     out.push_str("NativeValue::ArrayIterator(_) => native_array_iterator_prototype_value(), NativeValue::MapValuesIterator(iterator) => native_collection_iterator_prototype(iterator.with(|it| it.kind)), NativeValue::Date(_) => native_builtin_prototype(78),\n");
     // The prototype of a derived constructor is its live parent constructor.
@@ -3853,6 +3860,8 @@ fn native_value_get_static(value: NativeValue, key: &'static str) -> NativeValue
 }
 fn native_value_get(value: NativeValue, key: runtime::JsString) -> NativeValue {
     match &value {
+        NativeValue::Regex(regex) if native_value_has_own(native_regex_properties(regex).clone(), key.clone()) =>
+            native_value_get(native_regex_properties(regex).clone(), key),
         NativeValue::Object(object) => {
             if let Some(method) = native_emitter_property(&value, &key) { return method; }
             if let Some(property) = native_net_socket_property(&value, &key) { return property; }
@@ -3874,6 +3883,13 @@ fn native_value_get(value: NativeValue, key: runtime::JsString) -> NativeValue {
             native_record_property(object, &key)
         }
         NativeValue::Array(array) if key == "length" => NativeValue::Number(runtime::array_len(array)),
+        NativeValue::String(_) if key == "constructor" => NativeValue::WebConstructor(118),
+        NativeValue::WebConstructor(118) => match key.well_formed_utf8() {
+            Some("name") => NativeValue::String(runtime::string("String")),
+            Some("length") => NativeValue::Number(1.0),
+            Some("prototype") => native_primitive_prototype(true),
+            _ => NativeValue::Undefined,
+        },
         NativeValue::String(text) if key == "length" => NativeValue::Number(text.encode_utf16().count() as f64),
         _ => native_builtin_get(value, key),
     }
@@ -4243,6 +4259,11 @@ NativeValue::WebConstructor(31) => runtime::native_json_parse(args),
 NativeValue::WebConstructor(32) => runtime::native_json_stringify(args),
 NativeValue::WebConstructor(33) => runtime::native_json_raw_json(args),
 NativeValue::WebConstructor(34) => runtime::native_json_is_raw_json(args),
+NativeValue::WebConstructor(118) => NativeValue::String(match args.into_iter().next() {
+    None => runtime::string(""),
+    Some(NativeValue::Symbol(symbol)) => runtime::symbol_to_string(&symbol).into(),
+    Some(value) => native_value_string(value),
+}),
 NativeValue::WebConstructor(35) => native_regex_exec_call(receiver, args),
 NativeValue::WebConstructor(57) => {
     let target = args.first().cloned().unwrap_or(NativeValue::Undefined);
@@ -4767,7 +4788,7 @@ fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) 
         }
     }
     out.push_str("_ => None, } }\n");
-    out.push_str("fn native_value_own_keys(value: &NativeValue) -> Vec<runtime::JsString> { let mut keys = match value { NativeValue::Zlib(zlib) => native_zlib_own_keys(zlib), NativeValue::Bound(bound) => native_bound_properties(bound).with(|data| data.entries.iter().map(|(key,_)| key.clone()).collect()), NativeValue::Callable(function) => function.with(|function| function.properties.as_ref().expect(\"js-rust: cleared callable properties\").with(|data| data.entries.iter().map(|(key,_)| key.clone()).filter(|key| *key != \"prototype\").collect())), NativeValue::RawJson(_) => vec![runtime::string(\"rawJSON\")], NativeValue::Promise(promise) => native_promise_keys(promise), NativeValue::Record(_,object) => object.with(|o| o.entries.iter().map(|(k,_)| k.clone()).collect()), NativeValue::Object(object) => object.with(|o| o.entries.iter().map(|(k,_)| k.clone()).collect()), NativeValue::BufferConstructor(store) => return native_value_own_keys(&NativeValue::Object(store.clone())), NativeValue::Array(array) => native_array_index_keys(array), NativeValue::ArrayBuffer(_) | NativeValue::Date(_) | NativeValue::Url(_) | NativeValue::HttpResponse(_) | NativeValue::FetchRequest(_) | NativeValue::Headers(_) => Vec::new(),\n");
+    out.push_str("fn native_value_own_keys(value: &NativeValue) -> Vec<runtime::JsString> { let mut keys = match value { NativeValue::Regex(regex) => native_value_own_keys(native_regex_properties(regex)), NativeValue::Zlib(zlib) => native_zlib_own_keys(zlib), NativeValue::Bound(bound) => native_bound_properties(bound).with(|data| data.entries.iter().map(|(key,_)| key.clone()).collect()), NativeValue::Callable(function) => function.with(|function| function.properties.as_ref().expect(\"js-rust: cleared callable properties\").with(|data| data.entries.iter().map(|(key,_)| key.clone()).filter(|key| *key != \"prototype\").collect())), NativeValue::RawJson(_) => vec![runtime::string(\"rawJSON\")], NativeValue::Promise(promise) => native_promise_keys(promise), NativeValue::Record(_,object) => object.with(|o| o.entries.iter().map(|(k,_)| k.clone()).collect()), NativeValue::Object(object) => object.with(|o| o.entries.iter().map(|(k,_)| k.clone()).collect()), NativeValue::BufferConstructor(store) => return native_value_own_keys(&NativeValue::Object(store.clone())), NativeValue::Array(array) => native_array_index_keys(array), NativeValue::ArrayBuffer(_) | NativeValue::Date(_) | NativeValue::Url(_) | NativeValue::HttpResponse(_) | NativeValue::FetchRequest(_) | NativeValue::Headers(_) => Vec::new(),\n");
     if !module.classes.is_empty() {
         out.push_str("NativeValue::Instance(object) => native_instance_own_keys(object),\n");
     }

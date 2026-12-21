@@ -640,6 +640,7 @@ fn lower_internal(
             body.extend(lowerer.enum_prelude()?);
             body.extend(lowerer.asset_prelude());
             body.extend(lowerer.hoist_module_vars(&plan.modules)?);
+            body.extend(lowerer.hoist_mutable_functions(&plan.modules)?);
         }
         if let Some(DiagnosticOptions {
             max_units,

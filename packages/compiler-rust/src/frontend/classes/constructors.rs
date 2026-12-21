@@ -1,6 +1,28 @@
 //! Constructor ABIs, super calls and instance initialization order.
 use super::*;
 
+pub(super) fn has_value_return(node: Node) -> bool {
+    if node.kind() == SyntaxKind::ReturnStatement {
+        return !node.expression().is_nil();
+    }
+    if matches!(
+        node.kind(),
+        SyntaxKind::FunctionDeclaration
+            | SyntaxKind::FunctionExpression
+            | SyntaxKind::ArrowFunction
+            | SyntaxKind::ClassDeclaration
+            | SyntaxKind::ClassExpression
+    ) {
+        return false;
+    }
+    let mut found = false;
+    node.for_each_child(&mut |child| {
+        found |= has_value_return(child);
+        found
+    });
+    found
+}
+
 fn forwarded_super_arguments(ctor: Node) -> bool {
     let Some(first) = ctor.body().statements().into_iter().next() else {
         return false;
@@ -166,7 +188,13 @@ impl Lowerer<'_> {
                     .class_contract(definition.node)
                     .filter(|hint| hint.constructor_declared)
                     .and_then(|hint| hint.params.get(i).cloned().flatten());
-                let ty = if contract.is_none()
+                let ty = if rest && parameter_abi::is_javascript(node)
+                    && node.type_().is_nil() && !matches!(planned, Some(Type::Array { .. }))
+                {
+                    // A rest parameter is always an array, even if no call
+                    // supplied values from which to infer an element type.
+                    Type::Array { elem: Box::new(Type::Dyn) }
+                } else if contract.is_none()
                     && node.name().kind() == SyntaxKind::ObjectBindingPattern
                     && parameter_abi::is_javascript(node)
                     && (node.type_().is_nil() || self.js_dynamic_patterns.contains(&node))
@@ -747,6 +775,11 @@ impl Lowerer<'_> {
             .into_iter()
             .find(|m| m.kind() == SyntaxKind::Constructor);
         let base = definition.base;
+        let replacement = base.is_none() && ctor.is_some_and(|ctor|
+            parameter_abi::is_javascript(ctor) && has_value_return(ctor.body()));
+        if replacement {
+            self.return_type = Some(Type::Dyn);
+        }
         let mut body = Vec::new();
         // Base fields run before parameter defaults. Derived fields run after
         // the successful super call, before the following body statement.
@@ -778,27 +811,6 @@ impl Lowerer<'_> {
                 let mut found = false;
                 node.for_each_child(&mut |child| {
                     found |= has_return(child);
-                    found
-                });
-                found
-            }
-            fn has_value_return(node: Node) -> bool {
-                if node.kind() == SyntaxKind::ReturnStatement {
-                    return !node.expression().is_nil();
-                }
-                if matches!(
-                    node.kind(),
-                    SyntaxKind::FunctionDeclaration
-                        | SyntaxKind::FunctionExpression
-                        | SyntaxKind::ArrowFunction
-                        | SyntaxKind::ClassDeclaration
-                        | SyntaxKind::ClassExpression
-                ) {
-                    return false;
-                }
-                let mut found = false;
-                node.for_each_child(&mut |child| {
-                    found |= has_value_return(child);
                     found
                 });
                 found
@@ -1087,7 +1099,7 @@ impl Lowerer<'_> {
                         .take(position + 1)
                         .any(|statement| has_return(*statement))
                 });
-            if has_value_return(ctor.body())
+            if (!replacement && has_value_return(ctor.body()))
                 || (base.is_some()
                     && has_return(ctor.body())
                     && branching_super.is_none()
@@ -1362,7 +1374,7 @@ impl Lowerer<'_> {
                         super_seen = true;
                     } else {
                         if statement.kind() == SyntaxKind::ReturnStatement {
-                            if !statement.expression().is_nil() || (base.is_some() && !super_seen) {
+                            if (!replacement && !statement.expression().is_nil()) || (base.is_some() && !super_seen) {
                                 return Err(self.refuse(
                                     statement,
                                     "constructor early returns are not ported",
@@ -1404,6 +1416,12 @@ impl Lowerer<'_> {
             body.extend(self.initialize_fields(index)?);
         }
         self.instance_this = None;
+        if replacement {
+            body.push(Stmt::Return {
+                value: Some(self.undefined_return(Type::Dyn, definition.node)?),
+                loc: self.loc(definition.node),
+            });
+        }
         Ok(Function {
             is_async: false,
             generator: None,
@@ -1411,7 +1429,7 @@ impl Lowerer<'_> {
             name: format!("%{}.constructor", definition.name),
             params,
             captures: None,
-            return_type: Type::Void,
+            return_type: if replacement { Type::Dyn } else { Type::Void },
             locals: std::mem::take(&mut self.locals),
             body,
             loc: self.loc(definition.node),

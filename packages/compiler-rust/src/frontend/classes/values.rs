@@ -998,6 +998,23 @@ impl Lowerer<'_> {
             ancestor = ancestor.parent();
         }
         let Some(token) = self.classes.definitions[index].token.clone() else {
+            // An extracted static method can refer to the inner name of a
+            // named class expression. Read its stable outer binding, keeping
+            // the original class and captures rather than reallocating it.
+            let class = self.classes.definitions[index].node;
+            if !class.is_nil() && class.kind() == SyntaxKind::ClassExpression
+                && self.lexical_class_index(node) == Some(index)
+                && class.parent().kind() == SyntaxKind::VariableDeclaration
+                && class.parent().name().kind() == SyntaxKind::Identifier
+                && regex::never_reassigned(class.parent())
+            {
+                let local = self.binding(class.parent().name())?;
+                let value = Expr::VarRef {
+                    local_id: local.id, r#type: local.r#type, loc: self.loc(node),
+                };
+                let ty = Type::Classval { class_name: self.classes.definitions[index].name.clone() };
+                return self.coerce(value, ty, node).map(Some);
+            }
             if self.classes.layouts[index]
                 .as_ref()
                 .is_some_and(|class| class.runtime)
@@ -1708,6 +1725,16 @@ impl Lowerer<'_> {
             .members()
             .into_iter()
             .find(|member| member.kind() == SyntaxKind::Constructor);
+        // A base JavaScript constructor may return any object, including
+        // a callable. Keep that result erased until its use site.
+        let result_type = if self.classes.definitions[index].base.is_none()
+            && constructor.is_some_and(|ctor| parameter_abi::is_javascript(ctor)
+                && constructors::has_value_return(ctor.body()))
+        {
+            Type::Dyn
+        } else {
+            self.classes.object(index)
+        };
         let constructor_rest = constructor
             .and_then(|constructor| constructor.parameters().into_iter().last())
             .is_some_and(|parameter| !parameter.dot_dot_dot_token().is_nil())
@@ -1750,7 +1777,7 @@ impl Lowerer<'_> {
                     loc: self.loc(*argument),
                 });
             }
-            let result = self.classes.object(index);
+            let result = result_type;
             return Ok(Some(Expr::Sequence {
                 stmts,
                 result: Box::new(Expr::NewValue {
@@ -1768,7 +1795,7 @@ impl Lowerer<'_> {
         } else {
             self.method_arguments(node, &types)?
         };
-        let result = self.classes.object(index);
+        let result = result_type;
         Ok(Some(Expr::NewValue {
             callee: Box::new(callee),
             args,
@@ -2820,7 +2847,7 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         if obj.ty() == Type::Dyn && parameter_abi::is_javascript(node)
-            && node.expression().kind() == SyntaxKind::PropertyAccessExpression
+            && matches!(node.expression().kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::NewExpression)
             && node.question_dot_token().is_nil()
             && matches!(&checker_ty, Type::Object { .. })
         {
@@ -4205,7 +4232,24 @@ impl Lowerer<'_> {
                 },
             });
         }
-        let Some(index) = self.class_symbol(node.right()) else {
+        let index = self.class_symbol(node.right());
+        let mut current = index;
+        let mut override_hook = false;
+        while let Some(owner) = current {
+            let definition = &self.classes.definitions[owner];
+            let class = definition.node;
+            current = definition.base;
+            if !class.is_nil() && class.members().into_iter().any(|method| {
+                method.kind() == SyntaxKind::MethodDeclaration
+                    && method.modifier_flags().intersects(ModifierFlags::STATIC)
+                    && method.name().kind() == SyntaxKind::ComputedPropertyName
+                    && self.class_symbol_key(method.name().expression()) == Some(ir::SymbolMethodKey::HasInstance)
+            }) {
+                override_hook = true;
+                break;
+            }
+        }
+        let Some(index) = index.filter(|_| !override_hook) else {
             let constructor = self.expression(node.right())?;
             let value = self.coerce(value, Type::Dyn, node.left())?;
             let constructor = self.coerce(constructor, Type::Dyn, node.right())?;

@@ -264,7 +264,17 @@ fn native_class_has_method(class: NativeClass, name: &str) -> bool { let mut cur
             format!("NativeValue::V{id}(class) => class,")
         })
         .collect::<String>();
-    writeln!(output, "fn native_value_instanceof_ordinary(value: NativeValue, constructor: NativeValue) -> bool {{ if let Some(result) = native_builtin_instanceof(&value, &constructor) {{ return result; }} let target = match constructor {{ {constructors} other if native_value_is_function(&other) => return native_ordinary_instanceof(&value, &other), other => native_instanceof_not_callable(&other), }}; native_class_instanceof(value, target) }}\nfn native_instanceof_not_callable(constructor: &NativeValue) -> ! {{ if native_value_test(constructor, \"objectInstance\") {{ runtime::throw_type_error(\"Right-hand side of 'instanceof' is not callable\".into()) }} else {{ runtime::throw_type_error(\"Right-hand side of 'instanceof' is not an object\".into()) }} }}").unwrap();
+    output.push_str(r#"
+fn native_value_instanceof_ordinary(value: NativeValue, constructor: NativeValue) -> bool {
+    if let Some(class) = native_value_class(&constructor)
+        && let Some(hook) = native_class_static_symbol_get(class, &runtime::symbol_well_known(runtime::WellKnownSymbol::HasInstance))
+        && !matches!(hook, NativeValue::Null | NativeValue::Undefined)
+    {
+        let result = native_value_call_with_this(hook, constructor, vec![value], "Symbol.hasInstance");
+        return native_value_test(&result, "truthy");
+    }
+"#);
+    writeln!(output, "if let Some(result) = native_builtin_instanceof(&value, &constructor) {{ return result; }} let target = match constructor {{ {constructors} other if native_value_is_function(&other) => return native_ordinary_instanceof(&value, &other), other => native_instanceof_not_callable(&other), }}; native_class_instanceof(value, target) }}\nfn native_instanceof_not_callable(constructor: &NativeValue) -> ! {{ if native_value_test(constructor, \"objectInstance\") {{ runtime::throw_type_error(\"Right-hand side of 'instanceof' is not callable\".into()) }} else {{ runtime::throw_type_error(\"Right-hand side of 'instanceof' is not an object\".into()) }} }}").unwrap();
     writeln!(output, "fn native_class_capture(class: NativeClass, index: usize) -> NativeValue {{ let capture = DYNAMIC_CLASSES.with(|classes| classes.borrow()[class.0 - {static_count}].captures[index].clone()); match capture {{ NativeClassCapture::Value(value) => value, NativeClassCapture::Live(read) => read(), NativeClassCapture::Mutable(read, _) => read() }} }}\nfn native_class_capture_set(class: NativeClass, index: usize, value: NativeValue) -> NativeValue {{ let capture = DYNAMIC_CLASSES.with(|classes| classes.borrow()[class.0 - {static_count}].captures[index].clone()); match capture {{ NativeClassCapture::Mutable(_, write) => {{ write(value.clone()); value }}, _ => runtime::throw_type_error(\"Assignment to immutable class capture\".into()) }} }}").unwrap();
     writeln!(output, "fn native_class_capture_bindings(class: NativeClass) -> Vec<NativeClassCapture> {{ if class.0 < {static_count} {{ Vec::new() }} else {{ DYNAMIC_CLASSES.with(|classes| classes.borrow()[class.0 - {static_count}].captures.clone()) }} }}\nfn native_class_capture_value(capture: &NativeClassCapture) -> NativeValue {{ match capture {{ NativeClassCapture::Value(value) => value.clone(), NativeClassCapture::Live(read) => read(), NativeClassCapture::Mutable(read, _) => read() }} }}").unwrap();
     output.push_str("struct NativeErrorData { name: NativeValue, message: NativeValue, own: Vec<(runtime::JsString, NativeValue)> }\nstruct NativeInstance { kind: usize, class: NativeClass, error: Option<NativeErrorData>, emitter: Option<runtime::JsEventEmitter<NativeValue>>, dom_target: Option<runtime::JsDomTarget<NativeValue>>, dom_event: Option<runtime::JsDomEvent<NativeValue>>, stream_destroyed: bool, symbol_properties: Option<runtime::DataPropertyTable<NativeValue>>, own_keys: Vec<runtime::JsString>, fields: NativeInstanceFields }\nenum NativeInstanceFields {\n");
@@ -579,15 +589,16 @@ pub(super) fn expression(
                 class_index(class_name)
             )
         }
-        Expr::NewValue {
-            args,
-            r#type: Type::Object { class_name },
-            ..
-        }
-        | Expr::New {
-            class_name, args, ..
-        } => {
-            let index = class_index(class_name);
+        Expr::NewValue { args, .. } | Expr::New { args, .. } => {
+            let class_name = match value {
+                Expr::NewValue { callee, .. } => {
+                    let Type::Classval { class_name } = callee.ty() else { unreachable!() };
+                    class_name
+                }
+                Expr::New { class_name, .. } => class_name.clone(),
+                _ => unreachable!(),
+            };
+            let index = class_index(&class_name);
             let class_value = if let Expr::NewValue { callee, .. } = value {
                 format!(
                     "let class = {}; debug_assert!(native_class_layout(class) == {index});",
@@ -637,8 +648,15 @@ pub(super) fn expression(
             } else {
                 "native_class_captures"
             };
+            let call = format!("{ctor}(object.clone(){args}{captures})");
+            let result = if constructor.return_type == Type::Dyn {
+                let boxed = values::box_value(&constructor.params[0].r#type, "object", module);
+                format!("let result = {call}; if native_constructor_result_is_object(&result) {{ result }} else {{ {boxed} }}")
+            } else {
+                format!("{call}; object")
+            };
             format!(
-                "{{ {class_value} {evaluate} let class_captures = {capture_reader}(class); let object = instance_allocate_{index}(class); {ctor}(object.clone(){args}{captures}); object }}"
+                "{{ {class_value} {evaluate} let class_captures = {capture_reader}(class); let object = instance_allocate_{index}(class); {result} }}"
             )
         }
         Expr::FieldGet {

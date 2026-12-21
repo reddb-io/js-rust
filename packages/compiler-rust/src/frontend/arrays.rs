@@ -1318,7 +1318,9 @@ impl Lowerer<'_> {
         // `keys.push.apply(keys, symbols)` (Babel's ownKeys): an array
         // identifier's `push` is Array.prototype.push; reading the identifier
         // has no effects, so only the apply arguments are evaluated.
-        let array_receiver = prototype.kind() == SyntaxKind::Identifier
+        let array_receiver = (prototype.kind() == SyntaxKind::Identifier
+            || (parameter_abi::is_javascript(node)
+                && prototype.kind() == SyntaxKind::PropertyAccessExpression))
             && {
                 let checked = self.checker.get_type_at_location(prototype);
                 self.checker.is_array_type(checked)
@@ -1345,6 +1347,25 @@ impl Lowerer<'_> {
                 "Array.prototype.push.apply requires target and source arrays",
             ));
         };
+        if array_receiver && prototype.kind() != SyntaxKind::Identifier {
+            // Accessing the method receiver can invoke a getter. Evaluate
+            // it even when apply passes another object as its thisArg.
+            let owner = self.expression(prototype)?;
+            let target = self.expression(*target)?;
+            let source = self.expression(*source)?;
+            let result = Expr::LibCall {
+                r#fn: "array.pushApplyDynamic".into(),
+                args: vec![self.coerce(target, Type::Dyn, node)?, self.coerce(source, Type::Dyn, node)?],
+                r#type: Type::F64,
+                loc: self.loc(node),
+            };
+            return Ok(Some(Expr::Sequence {
+                stmts: vec![Stmt::Expression { expr: owner, loc: self.loc(prototype) }],
+                result: Box::new(result),
+                r#type: Type::F64,
+                loc: self.loc(node),
+            }));
+        }
         let target = self.expression(*target)?;
         let source = self.expression(*source)?;
         // Mismatched element types in JavaScript (`string[]` keys receiving
@@ -1939,6 +1960,23 @@ impl Lowerer<'_> {
         // The checker cannot distinguish a scalar from a nested array
         // behind a dynamic argument. Evaluate all arguments first and
         // decide whether to spread each one at runtime.
+        if elem != Type::Dyn && parameter_abi::is_javascript(node)
+            && values.iter().skip(1).any(|value| value.ty() == Type::Dyn)
+        {
+            // A dynamic argument can itself be an array. Flatten before
+            // applying the result's element checks, including for string[].
+            let dynamic = Type::Array { elem: Box::new(Type::Dyn) };
+            let mut values = values.into_iter();
+            let receiver = self.coerce(values.next().unwrap(), Type::Dyn, node)?;
+            let receiver = self.coerce(receiver, dynamic.clone(), node)?;
+            let args = values.map(|v| self.coerce(v, Type::Dyn, node)).collect::<Result<Vec<_>, _>>()?;
+            let result = Expr::ArrayIntrinsic {
+                method: "concat".into(), receiver: Box::new(receiver), args,
+                r#type: dynamic, loc: self.loc(node),
+            };
+            let result = self.coerce(result, Type::Dyn, node)?;
+            return self.coerce(result, array_type, node);
+        }
         if elem == Type::Dyn
             && values.iter().skip(1).any(|value| value.ty() == Type::Dyn)
             && values

@@ -50,6 +50,13 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let receiver = self.expression(member.expression())?;
+        // A hoisted var read inside a function can still carry the optional
+        // storage view. Check the live receiver before constructing the helper.
+        let receiver = if instance(&receiver.ty()) {
+            receiver
+        } else {
+            self.coerce(receiver, Type::Object { class_name: CLASS.into() }, member.expression())?
+        };
         let name = member.name().text();
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
         let arity = match name {

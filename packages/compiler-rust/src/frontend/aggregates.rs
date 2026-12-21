@@ -1407,6 +1407,22 @@ impl Lowerer<'_> {
 
     #[track_caller]
     pub(super) fn coerce(&self, value: Expr, target: Type, node: Node) -> Result<Expr, String> {
+        // A rejected promise has no fulfillment payload. When a return
+        // union has a single promise arm, instantiate reject at that arm's
+        // payload type instead of projecting a Promise<void> into it.
+        if let Type::Union { union_id } = &target
+            && let Expr::Intrinsic { name, .. } = &value
+            && name == "promise.reject"
+        {
+            let mut promises = self.unions[*union_id].arms.iter().filter(|arm| matches!(arm, Type::Promise { .. }));
+            if let Some(promise) = promises.next() && promises.next().is_none() && &value.ty() != promise {
+                let mut rejected = value;
+                if let Expr::Intrinsic { r#type, .. } = &mut rejected {
+                    *r#type = promise.clone();
+                }
+                return self.coerce(rejected, target, node);
+            }
+        }
         // When a JS value flows straight back into an erased slot, a
         // transient nominal view must not force a borrowed prototype (or
         // an alias of it) to have instance storage.

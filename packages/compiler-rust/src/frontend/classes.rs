@@ -1317,6 +1317,17 @@ impl Lowerer<'_> {
         parent
     }
 
+    pub(in crate::frontend) fn class_may_replace_instance(&self, name: &str) -> bool {
+        self.classes.definitions.iter().any(|definition| {
+            definition.name == name && definition.base.is_none()
+                && !definition.node.is_nil() && parameter_abi::is_javascript(definition.node)
+                && definition.node.members().into_iter().any(|member| {
+                    member.kind() == SyntaxKind::Constructor && !member.body().is_nil()
+                        && constructors::has_value_return(member.body())
+                })
+        })
+    }
+
     pub(in crate::frontend) fn source_class_name(&mut self, node: Node) -> Option<String> {
         let index = self.class_symbol(node)?;
         Some(self.classes.definitions[index].name.clone())
@@ -1513,6 +1524,8 @@ impl Lowerer<'_> {
             let heritage = self
                 .map_base_heritage(expression)
                 .or_else(|| self.loop_class_heritage(expression))
+                .or_else(|| (expression.kind() == SyntaxKind::Identifier)
+                    .then(|| self.native_binding_class(expression)).flatten())
                 .or_else(|| self.class_symbol(expression))
                 .or_else(|| self.commonjs_wrapped_default_class(expression))
                 .or_else(|| self.effectful_heritage_class(expression))

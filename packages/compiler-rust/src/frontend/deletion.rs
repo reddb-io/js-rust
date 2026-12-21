@@ -90,6 +90,7 @@ impl Lowerer<'_> {
             Type::Dyn
                 | Type::Func { .. }
                 | Type::Classval { .. }
+                | Type::Regex
                 | Type::Object { .. }
                 | Type::String
                 | Type::F64

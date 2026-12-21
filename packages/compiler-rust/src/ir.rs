@@ -2342,11 +2342,15 @@ fn validate_function(
                         | "dyn.declaredFunctionKey"
                         | "dyn.objectValue"
                         | "dyn.sloppyReceiver"
-                        | "dyn.unportedValue"
+                        | "dyn.objectAssignArgs"
+                    | "dyn.unportedValue"
                         | "dyn.unportedConstruct"
                         | "module.requireMain"
                         | "http2.constants"
                         | "dyn.arrayApply"
+                        | "dyn.numberPrototype"
+                        | "dyn.stringPrototype"
+                        | "dyn.arrayPrototype"
                         | "dyn.objectPrototype"
                         | "dyn.errorPrototype"
                         | "dyn.expectUndefined"
@@ -2388,12 +2392,14 @@ fn validate_function(
                     "dyn.objectValue"
                     | "stream.legacyInit"
                     | "dyn.sloppyReceiver"
+                    | "dyn.objectAssignArgs"
                     | "dyn.unportedValue"
                     | "dyn.unportedConstruct"
                     | "module.requireMain"
                     | "dyn.arrayApply" => arg_types == [Type::Dyn] && *r#type == Type::Dyn,
                     "dyn.expectUndefined" => arg_types == [Type::Dyn] && *r#type == Type::Undefined,
-                    "dyn.objectPrototype" | "dyn.errorPrototype" | "http2.constants" | "stream.legacyPrototype" => {
+                    "dyn.numberPrototype" | "dyn.stringPrototype" | "dyn.arrayPrototype"
+                    | "dyn.objectPrototype" | "dyn.errorPrototype" | "http2.constants" | "stream.legacyPrototype" => {
                         arg_types.is_empty() && *r#type == Type::Dyn
                     }
                     "dyn.structuredClone" | "dyn.getPrototypeOf" => arg_types == [Type::Dyn] && *r#type == Type::Dyn,
@@ -2711,7 +2717,7 @@ fn validate_function(
                             && (class.runtime
                                 || ctor.is_some_and(|f| {
                                     !f.is_async
-                                        && f.return_type == Type::Void
+                                        && matches!(f.return_type, Type::Void | Type::Dyn)
                                         && f.captures.is_none()
                                         && f.params.first().map(|p| &p.r#type)
                                             == Some(&Type::Object {
@@ -2758,8 +2764,21 @@ fn validate_function(
                 Ok(())
             }
             Expr::New { args, r#type, .. } | Expr::NewValue { args, r#type, .. } => {
-                let Type::Object { class_name } = r#type else {
-                    return Err("native construction needs an object result".into());
+                let callee_type;
+                let class_name = match r#type {
+                    Type::Object { class_name } => class_name,
+                    Type::Dyn => match e {
+                        Expr::NewValue { callee, .. } => {
+                            callee_type = callee.ty();
+                            let Type::Classval { class_name } = &callee_type else {
+                                return Err("native constructor value needs a class".into());
+                            };
+                            class_name
+                        }
+                        Expr::New { class_name, .. } => class_name,
+                        _ => unreachable!(),
+                    },
+                    _ => return Err("native construction needs an object result".into()),
                 };
                 match e {
                     Expr::New {
@@ -2784,9 +2803,9 @@ fn validate_function(
                     class_name: class_name.clone(),
                 };
                 if module.class(class_name).is_none()
-                    || *r#type != object
                     || ctor.is_async
-                    || ctor.return_type != Type::Void
+                    || !((*r#type == object && ctor.return_type == Type::Void)
+                        || (*r#type == Type::Dyn && ctor.return_type == Type::Dyn))
                     || ctor.captures.is_some()
                     || ctor.params.len()
                         != args.len() + 1 + module.class(class_name).unwrap().captures.len()
@@ -4968,6 +4987,20 @@ fn validate_function(
                     } else {
                         Err("invalid native Buffer byte length".into())
                     };
+                }
+                if r#fn == "string.search" {
+                    for arg in args { expr(arg, locals, initialized, functions, module)?; }
+                    if args.iter().map(Expr::ty).collect::<Vec<_>>() != [Type::String, Type::Dyn] || *r#type != Type::F64 {
+                        return Err("invalid string search".into());
+                    }
+                    return Ok(());
+                }
+                if r#fn == "string.replaceCallback" {
+                    for arg in args { expr(arg, locals, initialized, functions, module)?; }
+                    if args.iter().map(Expr::ty).collect::<Vec<_>>() != [Type::String, Type::Dyn, Type::Dyn] || *r#type != Type::String {
+                        return Err("invalid dynamic string replacement".into());
+                    }
+                    return Ok(());
                 }
                 if r#fn == "regex.replaceCaptures" {
                     for arg in args {

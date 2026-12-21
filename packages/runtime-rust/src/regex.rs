@@ -7,6 +7,9 @@ pub struct RegexData {
     sticky: bool,
     named_groups: Vec<(JsString, usize)>,
     last_index: Cell<f64>,
+    // Generated binaries own their concrete property value type. Keep
+    // per-instance properties off the shared compiled pattern.
+    properties: std::cell::OnceCell<Box<dyn std::any::Any>>,
 }
 
 fn regex_named_capture_groups(pattern: &str) -> Vec<(JsString, usize)> {
@@ -52,6 +55,11 @@ fn regex_named_capture_groups(pattern: &str) -> Vec<(JsString, usize)> {
 }
 
 pub type JsRegex = Rc<RegexData>;
+
+pub fn regex_properties<T: 'static>(regex: &JsRegex, init: impl FnOnce() -> T) -> &T {
+    regex.properties.get_or_init(|| Box::new(init()))
+        .downcast_ref().expect("one native property type per regex")
+}
 
 fn validate_regex_flags(flags: &str) -> String {
     let mut seen = 0u8;
@@ -114,6 +122,7 @@ impl CachedRegex {
             sticky: self.flags.contains('y'),
             named_groups: self.named_groups.clone(),
             last_index: Cell::new(0.0),
+            properties: std::cell::OnceCell::new(),
         })
     }
 }

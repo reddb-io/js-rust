@@ -607,8 +607,26 @@ impl Lowerer<'_> {
     pub(super) fn object_prototype_value(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if node.kind() != SyntaxKind::PropertyAccessExpression
             || node.name().text() != "prototype"
-            || !self.standard_object(node.expression())
         {
+            return Ok(None);
+        }
+        let owner = node.expression();
+        if owner.kind() == SyntaxKind::Identifier && parameter_abi::is_javascript(node)
+            && matches!(owner.text(), "Number" | "String" | "Array")
+            && { let symbol = self.symbol(owner); self.primitive_symbol(symbol, owner.text(), None) }
+        {
+            return Ok(Some(Expr::LibCall {
+                r#fn: match owner.text() {
+                    "Number" => "dyn.numberPrototype",
+                    "String" => "dyn.stringPrototype",
+                    _ => "dyn.arrayPrototype",
+                }.into(),
+                args: vec![],
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            }));
+        }
+        if !self.standard_object(owner) {
             return Ok(None);
         }
         let member = self.symbol(node.name());
