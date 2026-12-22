@@ -384,6 +384,8 @@ pub struct FunctionMetadata {
     pub name: String,
     pub length: usize,
     pub ordinary_prototype: bool,
+    /// The source text `Function.prototype.toString` returns.
+    pub source: String,
 }
 
 #[derive(Clone, Debug, Serialize)]

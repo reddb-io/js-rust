@@ -103,14 +103,18 @@ impl Lowerer<'_> {
     }
     pub(super) fn data_view_type(&mut self, id: TypeId) -> Option<Type> {
         self.standard_name(self.checker.ty(id).symbol().0, &["DataView"])?;
+        Some(Type::Record {
+            shape_id: self.data_view_record(),
+        })
+    }
+    /// The one record layout every DataView uses.
+    pub(super) fn data_view_record(&mut self) -> usize {
         if let Some(record) = self.records.iter().find(|record| {
             record.fields.len() == 1
                 && record.fields[0].name == DATA_VIEW_STORAGE
                 && record.fields[0].r#type == Type::bytes()
         }) {
-            return Some(Type::Record {
-                shape_id: record.id,
-            });
+            return record.id;
         }
         let shape_id = self.records.len();
         self.records.push(ir::Record {
@@ -123,7 +127,7 @@ impl Lowerer<'_> {
             tuple: false,
             index_value: None,
         });
-        Some(Type::Record { shape_id })
+        shape_id
     }
     pub(super) fn is_data_view(&self, ty: &Type) -> bool {
         matches!(ty, Type::Record { shape_id } if self.records.get(*shape_id).is_some_and(|record| {

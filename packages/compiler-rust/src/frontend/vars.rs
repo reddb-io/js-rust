@@ -243,6 +243,15 @@ impl Lowerer<'_> {
             return Ok(symbol);
         }
         let symbol = self.symbol(name);
+        if !declaration.initializer().is_nil()
+            && self
+                .error_prototype_owner(declaration.initializer())
+                .is_some()
+        {
+            self.var_types.insert(symbol, Type::Dyn);
+            self.native_dynamic_values.insert(symbol);
+            return Ok(Type::Dyn);
+        }
         if parameter_abi::is_javascript(declaration) && self.data_bindings.contains(&symbol) {
             if !declaration.initializer().is_nil()
                 && declaration.initializer().kind() == SyntaxKind::ArrayLiteralExpression {

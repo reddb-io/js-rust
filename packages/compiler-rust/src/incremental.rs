@@ -370,7 +370,13 @@ fn backend_metadata(module: &Module) -> String {
     for (key, meta) in &module.function_names {
         serde_json::to_writer(
             &mut hash,
-            &(key, &meta.name, meta.length, meta.ordinary_prototype),
+            &(
+                key,
+                &meta.name,
+                meta.length,
+                meta.ordinary_prototype,
+                &meta.source,
+            ),
         )
         .unwrap();
     }

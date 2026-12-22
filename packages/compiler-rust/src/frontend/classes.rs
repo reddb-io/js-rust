@@ -1577,6 +1577,130 @@ impl Lowerer<'_> {
         result
     }
 
+    /// `var Base; ... Base = class {}` (bundlers' lazy module initializers):
+    /// a JavaScript binding written exactly once, by a class expression,
+    /// names that class.
+    fn assigned_class_heritage(&mut self, expression: Node) -> Option<usize> {
+        if expression.kind() != SyntaxKind::Identifier {
+            return None;
+        }
+        let symbol = self.symbol(expression);
+        if symbol == 0 {
+            return None;
+        }
+        let declaration = self.checker.sym(SymbolId(symbol)).value_declaration;
+        if declaration.is_nil()
+            || declaration.kind() != SyntaxKind::VariableDeclaration
+            || !declaration.initializer().is_nil()
+            || !parameter_abi::is_javascript(declaration)
+        {
+            return None;
+        }
+        // Some(value) for a plain `name = value` write, None for any other.
+        fn write(node: Node) -> Option<Option<Node>> {
+            let mut current = node;
+            loop {
+                let parent = current.parent();
+                if parent.is_nil() {
+                    return None;
+                }
+                match parent.kind() {
+                    SyntaxKind::BinaryExpression
+                        if parent.left() == current
+                            && local_storage::local_assignment_operator(
+                                parent.operator_token().kind(),
+                            ) =>
+                    {
+                        let plain = current == node
+                            && parent.operator_token().kind() == SyntaxKind::EqualsToken;
+                        return Some(plain.then(|| parent.right()));
+                    }
+                    SyntaxKind::PrefixUnaryExpression | SyntaxKind::PostfixUnaryExpression
+                        if matches!(
+                            parent.operator(),
+                            SyntaxKind::PlusPlusToken | SyntaxKind::MinusMinusToken
+                        ) =>
+                    {
+                        return Some(None);
+                    }
+                    SyntaxKind::ForInStatement | SyntaxKind::ForOfStatement
+                        if parent.initializer() == current =>
+                    {
+                        return Some(None);
+                    }
+                    // Destructuring targets.
+                    SyntaxKind::ArrayLiteralExpression
+                    | SyntaxKind::ObjectLiteralExpression
+                    | SyntaxKind::SpreadElement
+                    | SyntaxKind::SpreadAssignment
+                    | SyntaxKind::ShorthandPropertyAssignment
+                    | SyntaxKind::ParenthesizedExpression => current = parent,
+                    SyntaxKind::PropertyAssignment if parent.initializer() == current => {
+                        current = parent;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        fn writes(
+            lowerer: &mut Lowerer<'_>,
+            node: Node,
+            symbol: u32,
+            name: &str,
+            values: &mut Vec<Option<Node>>,
+        ) {
+            if node.kind() == SyntaxKind::Identifier
+                && node.text() == name
+                && let Some(value) = write(node)
+                && lowerer.symbol(node) == symbol
+            {
+                values.push(value);
+            }
+            node.for_each_child(&mut |child| {
+                writes(lowerer, child, symbol, name, values);
+                false
+            });
+        }
+        let mut values = Vec::new();
+        let file = get_source_file_of_node(declaration);
+        writes(self, file, symbol, expression.text(), &mut values);
+        let [Some(mut value)] = values[..] else {
+            return None;
+        };
+        while value.kind() == SyntaxKind::ParenthesizedExpression {
+            value = value.expression();
+        }
+        (value.kind() == SyntaxKind::ClassExpression)
+            .then(|| self.classes.definition_index_for_node(value))
+            .flatten()
+    }
+
+    /// `X = class {}` for a JavaScript `var X` without initializer: later
+    /// reads go through the binding's dynamic value.
+    fn lazily_assigned_class(&mut self, node: Node) -> bool {
+        let mut value = node;
+        while value.parent().kind() == SyntaxKind::ParenthesizedExpression {
+            value = value.parent();
+        }
+        let assignment = value.parent();
+        if assignment.kind() != SyntaxKind::BinaryExpression
+            || assignment.operator_token().kind() != SyntaxKind::EqualsToken
+            || assignment.right() != value
+            || assignment.left().kind() != SyntaxKind::Identifier
+        {
+            return false;
+        }
+        let symbol = self.symbol(assignment.left());
+        if symbol == 0 {
+            return false;
+        }
+        let declaration = self.checker.sym(SymbolId(symbol)).value_declaration;
+        !declaration.is_nil()
+            && declaration.kind() == SyntaxKind::VariableDeclaration
+            && declaration.initializer().is_nil()
+            && parameter_abi::is_javascript(declaration)
+    }
+
     /// An empty JS subclass used only for its prototype needs no native
     /// instance layout for a host constructor. Preserve the real prototype
     /// chain and refuse this path if the subclass itself can escape.
@@ -1705,6 +1829,7 @@ impl Lowerer<'_> {
                 .or_else(|| (expression.kind() == SyntaxKind::Identifier)
                     .then(|| self.native_binding_class(expression)).flatten())
                 .or_else(|| self.class_symbol(expression))
+                .or_else(|| self.assigned_class_heritage(expression))
                 .or_else(|| self.commonjs_wrapped_default_class(expression))
                 .or_else(|| self.effectful_heritage_class(expression))
                 .or_else(|| self.guarded_optional_class_heritage(node, expression));

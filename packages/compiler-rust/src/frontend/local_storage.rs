@@ -11,7 +11,7 @@ enum StorageEvent {
     ContextualArrayElement(Node, Node),
 }
 
-fn local_assignment_operator(kind: SyntaxKind) -> bool {
+pub(super) fn local_assignment_operator(kind: SyntaxKind) -> bool {
     kind == SyntaxKind::EqualsToken
         || updates::compound_operator(kind).is_some()
         || matches!(

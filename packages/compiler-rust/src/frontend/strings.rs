@@ -168,6 +168,8 @@ impl Lowerer<'_> {
                         | Type::Union { .. }
                         // Arrays convert through Array.prototype.toString.
                         | Type::Array { .. }
+                        // Functions convert through Function.prototype.toString.
+                        | Type::Func { .. }
                 ) && !(matches!(ty, Type::Object { .. })
                     // `"x" + name` with ajv's codegen Name: the instance's own
                     // toString runs through the dynamic ToPrimitive.
@@ -601,6 +603,17 @@ impl Lowerer<'_> {
                     loc: self.loc(node),
                 })
             }
+            // A function value prints its source text (or its own `toString`),
+            // which the dynamic conversion answers.
+            Type::Func { .. } => Ok(Expr::ToString {
+                operand: Box::new(Expr::DynFrom {
+                    value: Box::new(value),
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                }),
+                r#type: Type::String,
+                loc: self.loc(node),
+            }),
             Type::Dyn => {
                 if matches!(context, Context::Template) {
                     return Ok(Expr::ToString {

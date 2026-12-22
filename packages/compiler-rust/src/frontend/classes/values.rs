@@ -512,6 +512,11 @@ impl Lowerer<'_> {
             .any(|(existing, _, _)| *existing == name)
         {
             self.dynamic_constructors.push((name.clone(), arity, node));
+            // `new (context.WeakMap)()` and `new (context.WeakSet)()` reach
+            // the native collections through a value, so their storage
+            // layouts must exist.
+            self.private_table_constructor(node)?;
+            self.weak_set_class(node);
         }
         fn constructor_name(node: Node) -> String {
             match node.kind() {
@@ -613,36 +618,36 @@ impl Lowerer<'_> {
                     loc: helper.loc(),
                 });
             }
+            let marker = Expr::LibCall {
+                r#fn: "set.constructorValue".into(),
+                args: vec![],
+                r#type: Type::Dyn,
+                loc: helper.loc(),
+            };
+            let set = Expr::SetNew {
+                seed: (arity > 0).then(|| Box::new(helper.read(&helper.param(2)))),
+                r#type: Type::Set {
+                    elem: Box::new(Type::Dyn),
+                },
+                loc: helper.loc(),
+            };
+            let set = self.coerce(set, Type::Dyn, site)?;
+            helper.function.body.push(Stmt::If {
+                cond: Expr::DynScalarEq {
+                    left: Box::new(helper.read(&constructor)),
+                    right: Box::new(marker),
+                    negated: false,
+                    r#type: Type::Bool,
+                    loc: helper.loc(),
+                },
+                then: vec![Stmt::Return {
+                    value: Some(set),
+                    loc: helper.loc(),
+                }],
+                else_: None,
+                loc: helper.loc(),
+            });
             if arity == 0 {
-                let marker = Expr::LibCall {
-                    r#fn: "set.constructorValue".into(),
-                    args: vec![],
-                    r#type: Type::Dyn,
-                    loc: helper.loc(),
-                };
-                let set = Expr::SetNew {
-                    seed: None,
-                    r#type: Type::Set {
-                        elem: Box::new(Type::Dyn),
-                    },
-                    loc: helper.loc(),
-                };
-                let set = self.coerce(set, Type::Dyn, site)?;
-                helper.function.body.push(Stmt::If {
-                    cond: Expr::DynScalarEq {
-                        left: Box::new(helper.read(&constructor)),
-                        right: Box::new(marker),
-                        negated: false,
-                        r#type: Type::Bool,
-                        loc: helper.loc(),
-                    },
-                    then: vec![Stmt::Return {
-                        value: Some(set),
-                        loc: helper.loc(),
-                    }],
-                    else_: None,
-                    loc: helper.loc(),
-                });
                 let marker = Expr::LibCall {
                     r#fn: "map.constructorValue".into(),
                     args: vec![],
@@ -749,7 +754,12 @@ impl Lowerer<'_> {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, class)| {
-                    (!class.node.is_nil())
+                    // Runtime error constructors take their arguments through
+                    // the live callable below, which sets message and cause.
+                    let runtime = self.classes.layouts[index]
+                        .as_ref()
+                        .is_some_and(|layout| layout.runtime);
+                    (!class.node.is_nil() && !runtime)
                         .then(|| {
                             class
                                 .signature
@@ -1139,7 +1149,12 @@ impl Lowerer<'_> {
                     && !member.modifier_flags().intersects(ModifierFlags::AMBIENT))
                 || (!name.is_nil() && name.kind() == SyntaxKind::PrivateIdentifier)
         });
-        if !has_definition_effects {
+        let lazy_statics = self.lazily_assigned_class(node)
+            && node.members().into_iter().any(|member| {
+                member.kind() == SyntaxKind::MethodDeclaration
+                    && member.modifier_flags().intersects(ModifierFlags::STATIC)
+            });
+        if !has_definition_effects && !lazy_statics {
             return Ok(value);
         }
         // Allocate the runtime class identity first. Static field writes must
@@ -1155,6 +1170,10 @@ impl Lowerer<'_> {
             self.class_computed_symbol_keys(node, Some(self.construction_read(&class, node)))?,
         );
         stmts.extend(self.initialize_private_storage(index, node)?);
+        if lazy_statics {
+            let receiver = self.construction_read(&class, node);
+            stmts.extend(self.install_static_methods(index, node, None, Some(receiver))?);
+        }
         let receiver = self.construction_read(&class, node);
         stmts.extend(self.initialize_static_fields(index, node, Some(receiver))?);
         Ok(Expr::Sequence {
@@ -1334,6 +1353,7 @@ impl Lowerer<'_> {
             let index = self
                 .collection_base_heritage(expression)
                 .or_else(|| self.class_symbol(expression))
+                .or_else(|| self.assigned_class_heritage(expression))
                 .or_else(|| self.commonjs_wrapped_default_class(expression))
                 .or_else(|| self.effectful_heritage_class(expression))
                 .or_else(|| self.guarded_optional_class_heritage(node, expression))
@@ -1375,7 +1395,9 @@ impl Lowerer<'_> {
                 }
                 let value = self.expression(expression)?;
                 if !matches!(value.ty(), Type::Classval { .. }) {
-                    if self.proven_commonjs_class_heritage(expression, index) {
+                    if self.proven_commonjs_class_heritage(expression, index)
+                        || self.assigned_class_heritage(expression) == Some(index)
+                    {
                         let target = Type::Classval {
                             class_name: self.classes.definitions[index].name.clone(),
                         };

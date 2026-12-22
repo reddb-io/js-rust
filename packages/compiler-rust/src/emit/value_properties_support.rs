@@ -28,6 +28,28 @@ fn native_function_data_key(key: &runtime::JsString) {
         runtime::throw_type_error("js-rust: intrinsic function properties require their native member contract".into());
     }
 }
+/// Reads of the members a function inherits from `Function.prototype` and
+/// `Object.prototype`. Writes stay refused, so no own slot can shadow them.
+fn native_function_inherited(
+    function: &NativeValue,
+    key: &runtime::JsString,
+) -> Option<NativeValue> {
+    match key.well_formed_utf8()? {
+        // Async and generator functions inherit other constructors, which
+        // are not values here.
+        "constructor" => {
+            let source = native_function_to_string(function).unwrap_or_default();
+            let source = source.to_utf8_lossy();
+            let special = ["async", "*", "function*", "function *"]
+                .iter()
+                .any(|prefix| source.starts_with(prefix));
+            (!special).then_some(NativeValue::WebConstructor(NATIVE_FUNCTION_CONSTRUCTOR))
+        }
+        "hasOwnProperty" => Some(NativeValue::ObjectHasOwnProperty),
+        "isPrototypeOf" => Some(NativeValue::ObjectIsPrototypeOf),
+        _ => None,
+    }
+}
 // Owning property operations shared by dot and computed writes.
 /// Read `key` from `prototype` on behalf of `receiver`, so inherited
 /// accessors observe the original object as `this`.
@@ -250,8 +272,8 @@ fn native_value_has_own(value: NativeValue, key: runtime::JsString) -> bool {
             return !matches!(native_value_get(value, key), NativeValue::Undefined);
         }
     }
+    // Intrinsic members are never own slots: writes to them are refused.
     if let Some(properties) = native_function_properties(&value) {
-        native_function_data_key(&key);
         return properties.with(|data| data.entries.iter().any(|(name, _)| *name == key));
     }
     match &value {

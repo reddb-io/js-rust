@@ -3364,7 +3364,9 @@ impl Lowerer<'_> {
         if value.ty() == Type::Dyn {
             if node.kind() == SyntaxKind::Identifier {
                 let symbol = self.symbol(node);
-                if self.planned_local_storage.get(&symbol) == Some(&Type::Dyn) {
+                if self.planned_local_storage.get(&symbol) == Some(&Type::Dyn)
+                    || self.flag_parameters.contains(&symbol)
+                {
                     // The native cell was widened because a nested closure
                     // assigns an erased value. TypeScript's flow view still
                     // follows the initializer-only type in JavaScript files;

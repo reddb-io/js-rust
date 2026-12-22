@@ -1,19 +1,17 @@
 thread_local! {
     static NATIVE_MATH: std::cell::RefCell<Option<NativeValue>> = const { std::cell::RefCell::new(None) };
 }
+const NATIVE_MATH_NAMES: [&str; 27] = [
+    "abs", "floor", "ceil", "trunc", "sqrt", "cbrt", "log", "log2", "log10", "exp", "sin", "cos",
+    "tan", "asin", "acos", "atan", "atan2", "pow", "hypot", "random", "round", "sign", "min",
+    "max", "clz32", "imul", "fround",
+];
 fn native_math_value() -> NativeValue {
     NATIVE_MATH.with(|slot| {
         slot.borrow_mut()
             .get_or_insert_with(|| {
                 let math = native_ordinary_object_construct(vec![]);
-                for (index, name) in [
-                    "abs", "floor", "ceil", "trunc", "sqrt", "cbrt", "log", "log2", "log10", "exp",
-                    "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "hypot", "random",
-                    "round", "sign", "min", "max", "clz32", "imul", "fround",
-                ]
-                .iter()
-                .enumerate()
-                {
+                for (index, name) in NATIVE_MATH_NAMES.iter().enumerate() {
                     native_define_ordinary_data_descriptor(
                         &math,
                         &runtime::string(*name),

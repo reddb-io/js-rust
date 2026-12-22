@@ -271,6 +271,7 @@ impl Lowerer<'_> {
             | Type::Void
             | Type::Generator { .. }
             | Type::Bytes { .. }
+            | Type::Classval { .. }
             | Type::Object { .. } => true,
             Type::Record { shape_id } => {
                 !self.records[*shape_id].tuple

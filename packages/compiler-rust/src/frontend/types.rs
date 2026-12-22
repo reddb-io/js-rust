@@ -1087,7 +1087,11 @@ impl Lowerer<'_> {
         {
             for (param, slot) in node.parent().parameters().into_iter().zip(&mut params) {
                 let symbol = self.parameter_symbol(param);
-                if self.javascript_flag_parameter(param, slot)
+                let flag = self.javascript_flag_parameter(param, slot);
+                if flag {
+                    self.flag_parameters.insert(symbol);
+                }
+                if flag
                     || (symbol != 0
                         && matches!(slot, Type::Union { .. })
                         && self.js_parameter_types.get(&symbol) == Some(&Type::Dyn))
@@ -1322,6 +1326,21 @@ impl Lowerer<'_> {
                     self.native_dynamic_values.insert(symbol);
                     return Ok(Type::Dyn);
                 }
+            }
+        }
+        if node.parent().kind() == SyntaxKind::VariableDeclaration {
+            let initializer = node.parent().initializer();
+            if !initializer.is_nil()
+                && self
+                    .error_prototype_owner(primitives::primitive_source(initializer))
+                    .is_some()
+            {
+                // The checker types `Error.prototype` as an error instance, but
+                // the value is an ordinary object: reads through the binding
+                // must not require an instance.
+                self.var_types.insert(symbol, Type::Dyn);
+                self.native_dynamic_values.insert(symbol);
+                return Ok(Type::Dyn);
             }
         }
         if node.parent().kind() == SyntaxKind::VariableDeclaration {

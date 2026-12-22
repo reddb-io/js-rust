@@ -25,7 +25,44 @@ pub(super) fn metadata(node: Node) -> Option<ir::FunctionMetadata> {
         name: js_function_name(node)?,
         length: js_function_length(node),
         ordinary_prototype: ordinary_prototype(node),
+        source: js_function_source(node),
     })
+}
+
+/// The function's own spelling, without the declaration modifiers that are
+/// not part of it (`export default function f() {}` is `function f() {}`).
+fn js_function_source(node: Node) -> String {
+    if matches!(
+        node.kind(),
+        SyntaxKind::PropertyAssignment
+            | SyntaxKind::VariableDeclaration
+            | SyntaxKind::PropertyDeclaration
+    ) && !node.initializer().is_nil()
+    {
+        return js_function_source(primitives::primitive_source(node.initializer()));
+    }
+    let text = source_frontend::scanner_util::get_source_text_of_node_from_source_file(
+        get_source_file_of_node(node),
+        node,
+        false,
+    );
+    let mut text = &text[..];
+    while let Some(rest) = [
+        "export",
+        "default",
+        "static",
+        "public",
+        "private",
+        "protected",
+    ]
+    .iter()
+    .find_map(|modifier| {
+        text.strip_prefix(modifier)
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+    }) {
+        text = rest.trim_start();
+    }
+    text.to_string()
 }
 
 /// Count source parameters before the first initializer or rest parameter.

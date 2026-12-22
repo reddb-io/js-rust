@@ -287,6 +287,7 @@ impl Lowerer<'_> {
     pub(super) fn parameter_type(&mut self, node: Node, ty: Type) -> Result<Type, String> {
         let symbol = self.parameter_symbol(node);
         if self.javascript_flag_parameter(node, &ty) {
+            self.flag_parameters.insert(symbol);
             return Ok(Type::Dyn);
         }
         // A JS callback that destructures an object or enumerates its own
