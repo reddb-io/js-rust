@@ -4,6 +4,10 @@ use source_frontend::prelude::SignatureKind;
 
 mod static_copies;
 
+/// The binding key of a class member's receiver for its closures; checker
+/// symbols are allocated upward from one.
+const MEMBER_RECEIVER: u32 = u32::MAX;
+
 impl Lowerer<'_> {
     // Namespace calls may omit the receiver only if every possible target
     // ignores it. The native stack capture helper takes arguments only.
@@ -873,6 +877,158 @@ impl Lowerer<'_> {
             params,
             ret: Box::new(ret),
         })
+    }
+
+    /// Records a capture the current class member reads through its class,
+    /// and makes the receiver visible to the member's closures.
+    pub(super) fn note_member_capture(
+        &mut self,
+        symbol: u32,
+        receiver: &Local,
+        index: usize,
+        owner: &str,
+        r#type: &Type,
+    ) {
+        if !matches!(receiver.r#type, Type::Object { .. }) {
+            return;
+        }
+        let mut declaration = self
+            .checker
+            .sym(source_frontend::prelude::SymbolId(symbol))
+            .value_declaration;
+        let reassignable = !declaration.is_nil()
+            && match declaration.kind() {
+                SyntaxKind::Parameter => true,
+                SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement => {
+                    while !declaration.is_nil()
+                        && declaration.kind() != SyntaxKind::VariableDeclarationList
+                    {
+                        declaration = declaration.parent();
+                    }
+                    declaration.is_nil() || !declaration.flags().intersects(NodeFlags::CONST)
+                }
+                _ => false,
+            };
+        self.bindings.insert(MEMBER_RECEIVER, receiver.clone());
+        self.member_captures.insert(
+            symbol,
+            (index, owner.to_owned(), r#type.clone(), reassignable),
+        );
+    }
+
+    /// A class keeps its lexical bindings, not their values at definition
+    /// time: a `var` assigned after the class is still visible to its methods.
+    /// Like a closure capture, the binding therefore lives in a cell.
+    pub(super) fn box_class_capture(&mut self, symbol: u32, capture: &Expr) {
+        // A member already reads its own class captures through the class;
+        // a cell would freeze the value it had on entry.
+        if self.bindings.contains_key(&MEMBER_RECEIVER)
+            && self.member_captures.contains_key(&symbol)
+        {
+            return;
+        }
+        let mut source = capture;
+        while let Expr::UnionNarrow { value, .. }
+        | Expr::DynFrom { value, .. }
+        | Expr::DynCheck { value, .. }
+        | Expr::UnionWrap { value, .. }
+        | Expr::UnionProject { value, .. } = source
+        {
+            source = value;
+        }
+        let Expr::VarRef { local_id, .. } = source else {
+            return;
+        };
+        for local in self.locals.iter_mut().chain(self.bindings.values_mut()) {
+            if &local.id == local_id {
+                local.boxed = true;
+            }
+        }
+    }
+
+    /// A closure inside a class member must not copy the member's view of a
+    /// binding that can still change. It captures the receiver instead and
+    /// reads the binding through the class, as the member does.
+    fn read_member_captures_live(
+        &mut self,
+        body: &mut Vec<Stmt>,
+        node: Node,
+    ) -> Result<(), String> {
+        // Only a closure lexically inside a member sees its receiver.
+        if !self
+            .outer
+            .iter()
+            .any(|scope| scope.contains_key(&MEMBER_RECEIVER))
+        {
+            return Ok(());
+        }
+        let mut nested = HashSet::new();
+        Function::visit_body(body, &mut |value| {
+            if let Expr::Closure { captures, .. } = value {
+                nested.extend(captures.iter().cloned());
+            }
+        });
+        let live = self
+            .captures
+            .iter()
+            .filter_map(|(symbol, param)| {
+                let (index, owner, r#type, reassignable) = self.member_captures.get(symbol)?;
+                (*reassignable && param.r#type == *r#type && !nested.contains(&param.local_id))
+                    .then(|| {
+                        (
+                            param.local_id.clone(),
+                            *index,
+                            owner.clone(),
+                            r#type.clone(),
+                        )
+                    })
+            })
+            .collect::<Vec<_>>();
+        if live.is_empty() {
+            return Ok(());
+        }
+        let receiver = self.resolve_binding(MEMBER_RECEIVER, node)?;
+        self.captures
+            .retain(|(_, param)| !live.iter().any(|(id, ..)| *id == param.local_id));
+        let loc = self.loc(node);
+        let reads = live
+            .into_iter()
+            .map(|(local_id, index, owner, r#type)| {
+                if let Some(local) = self.locals.iter_mut().find(|local| local.id == local_id) {
+                    local.boxed = false;
+                    local.mutable = false;
+                }
+                Stmt::VarDecl {
+                    local_id,
+                    init: Expr::LibCall {
+                        r#fn: "class.capture".into(),
+                        args: vec![
+                            Expr::VarRef {
+                                local_id: receiver.id.clone(),
+                                r#type: receiver.r#type.clone(),
+                                loc: loc.clone(),
+                            },
+                            Expr::NumLit {
+                                value: index as f64,
+                                spelling: None,
+                                r#type: Type::F64,
+                                loc: loc.clone(),
+                            },
+                            Expr::StrLit {
+                                value: owner,
+                                r#type: Type::String,
+                                loc: loc.clone(),
+                            },
+                        ],
+                        r#type,
+                        loc: loc.clone(),
+                    },
+                    loc: loc.clone(),
+                }
+            })
+            .collect::<Vec<_>>();
+        body.splice(0..0, reads);
+        Ok(())
     }
 
     pub(super) fn resolve_binding(&mut self, symbol: u32, node: Node) -> Result<Local, String> {
@@ -1860,6 +2016,8 @@ impl Lowerer<'_> {
             for local in &mut self.locals {
                 local.boxed = true;
             }
+        } else {
+            self.read_member_captures_live(&mut body, node)?;
         }
         let captures = std::mem::replace(&mut self.captures, saved_captures);
         let function = Function {

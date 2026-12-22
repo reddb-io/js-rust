@@ -806,7 +806,8 @@ impl Lowerer<'_> {
         let mut params = definition.signature.clone().unwrap();
         self.bind_parameter(None, &params[0])?;
         let this = self.locals[0].clone();
-        for (symbol, _, ty) in &definition.captures {
+        self.member_captures.clear();
+        for (index, (symbol, _, ty)) in definition.captures.iter().enumerate() {
             let param = Param {
                 local_id: format!("p{}", params.len()),
                 name: format!("class capture {}", params.len()),

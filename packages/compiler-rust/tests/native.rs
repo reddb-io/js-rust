@@ -3797,6 +3797,7 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-js-property-operators/literal-prototypes.cjs",
         "rust-native-js-property-operators/rebound.cjs",
         "rust-native-js-property-operators/wrapped-classes.cjs",
+        "rust-native-js-property-operators/class-captures.cjs",
         "rust-native-relational/effects.ts",
         "rust-native-relational/unions.ts",
         "rust-native-updates/contracts.ts",

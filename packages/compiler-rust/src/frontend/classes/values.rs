@@ -1126,7 +1126,11 @@ impl Lowerer<'_> {
         let capture_defs = self.classes.definitions[index].captures.clone();
         let captures = capture_defs
             .into_iter()
-            .map(|(_, capture, ty)| self.expected_expression(capture, ty))
+            .map(|(symbol, capture, ty)| {
+                let value = self.expected_expression(capture, ty)?;
+                self.box_class_capture(symbol, &value);
+                Ok::<_, String>(value)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let class_name = self.classes.definitions[index].name.clone();
         let ty = Type::Classval {

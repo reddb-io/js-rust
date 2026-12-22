@@ -309,6 +309,9 @@ struct Lowerer<'a> {
     /// JavaScript variables whose checker type stays Set or Map after they
     /// were rebound to something else.
     rebound_collections: HashSet<u32>,
+    /// The captures the current class member reads through its class: capture
+    /// slot, owning class, type and whether the binding can change, by symbol.
+    member_captures: HashMap<u32, (usize, String, Type, bool)>,
     classes: Snapshot<classes::ClassGraph>,
     instance_this: Option<Local>,
     module_vars: HashMap<u32, Type>,
@@ -477,6 +480,7 @@ impl<'a> Lowerer<'a> {
             planned_local_storage,
             flag_parameters,
             rebound_collections,
+            member_captures,
             classes,
             instance_this,
             module_vars,
@@ -570,6 +574,7 @@ impl<'a> Lowerer<'a> {
             planned_local_storage,
             flag_parameters,
             rebound_collections,
+            member_captures,
             classes,
             instance_this,
             module_vars,
@@ -653,6 +658,7 @@ impl<'a> Lowerer<'a> {
             planned_local_storage: Snapshot::default(),
             flag_parameters: HashSet::new(),
             rebound_collections: HashSet::new(),
+            member_captures: HashMap::new(),
             classes: Snapshot::default(),
             instance_this: None,
             module_vars: HashMap::new(),
@@ -4079,6 +4085,7 @@ impl<'a> Lowerer<'a> {
         self.is_async_function = signature.is_async;
         self.generator = signature.generator.clone();
         self.instance_this = None;
+        self.member_captures.clear();
         let mut body = Vec::new();
         if method || static_receiver {
             self.bind_parameter(None, &signature.params[0])?;
@@ -4100,6 +4107,7 @@ impl<'a> Lowerer<'a> {
                 let local =
                     self.construction_local(ty.clone(), self.mutable_lexical_binding(symbol));
                 self.bindings.insert(symbol, local.clone());
+                self.note_member_capture(symbol, &receiver, index, &owner_class, &ty);
                 body.push(Stmt::VarDecl {
                     local_id: local.id.clone(),
                     init: Expr::LibCall {
