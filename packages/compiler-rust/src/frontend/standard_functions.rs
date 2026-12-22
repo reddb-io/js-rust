@@ -1277,8 +1277,26 @@ impl Lowerer<'_> {
 
     pub(super) fn array_constructor_call(&mut self, node: Node) -> Result<Expr, String> {
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
-        if arguments.len() != 1 || arguments[0].kind() == SyntaxKind::SpreadElement {
-            return Err(self.refuse(node, "Array constructor requires one non-spread argument"));
+        // A spread may expand to one value, which would be a length.
+        if arguments.iter().any(|argument| argument.kind() == SyntaxKind::SpreadElement) {
+            return Err(self.refuse(node, "Array constructor requires non-spread arguments"));
+        }
+        // Only a lone argument is a length: none or several are the elements.
+        if arguments.len() != 1 {
+            let ty = self.ty(node)?;
+            let Type::Array { elem } = &ty else {
+                return Err(self.refuse(node, "Array constructor requires a represented array type"));
+            };
+            let elem = (**elem).clone();
+            let elems = arguments
+                .iter()
+                .map(|argument| self.expected_expression(*argument, elem.clone()))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Expr::ArrayLit {
+                elems,
+                r#type: ty,
+                loc: self.loc(node),
+            });
         }
         let length = self.expression(arguments[0])?;
         let ty = self.ty(node)?;

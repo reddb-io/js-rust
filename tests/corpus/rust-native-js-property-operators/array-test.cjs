@@ -16,3 +16,15 @@ function visit(opts) {
 visit({ values: [2, , 4], log: (label, value, index) => console.log(label, value, index) });
 function each(items, callback) { items.forEach(callback); }
 try { each([], null); } catch (error) { console.log(error instanceof TypeError); }
+function collect(chunks) {
+  const strings = new Array();
+  const others = Array();
+  for (const chunk of chunks) {
+    if (typeof chunk === "string") strings.push(chunk);
+    else others.push(chunk);
+  }
+  return JSON.stringify([strings, others]);
+}
+console.log(collect(["a", 1, "b", 2]), collect([]));
+let order = 0;
+console.log(new Array(++order, ++order).join(","), JSON.stringify(Array("x", "y")), new Array(3).length);
