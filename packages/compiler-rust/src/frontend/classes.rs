@@ -1072,8 +1072,14 @@ impl Lowerer<'_> {
         if node.kind() != SyntaxKind::PropertyAccessExpression || node.name().text() != "default" {
             return None;
         }
-        let file = self.commonjs_namespace_require_file(node.expression())?;
-        for statement in file.statements().into_iter().rev() {
+        let (statements, exports) = match self.commonjs_namespace_require_file(node.expression()) {
+            Some(file) => (
+                file.statements().into_iter().collect::<Vec<_>>(),
+                "exports".to_owned(),
+            ),
+            None => self.bundled_module_body(node.expression())?,
+        };
+        for statement in statements.into_iter().rev() {
             if statement.kind() != SyntaxKind::ExpressionStatement {
                 continue;
             }
@@ -1083,13 +1089,67 @@ impl Lowerer<'_> {
                 || assignment.left().kind() != SyntaxKind::PropertyAccessExpression
                 || assignment.left().name().text() != "default"
                 || assignment.left().expression().kind() != SyntaxKind::Identifier
-                || assignment.left().expression().text() != "exports"
+                || assignment.left().expression().text() != exports
             {
                 continue;
             }
             return self.class_symbol(assignment.right());
         }
         None
+    }
+
+    /// The statements and `exports` name of an esbuild lazy module reached
+    /// through `require_x()`, or through a variable holding that call:
+    /// `var require_x = __commonJS({ "x.js"(exports2, module2) { ... } })`.
+    fn bundled_module_body(&mut self, receiver: Node) -> Option<(Vec<Node>, String)> {
+        let initializer = |this: &mut Self, identifier: Node| -> Option<Node> {
+            if identifier.kind() != SyntaxKind::Identifier {
+                return None;
+            }
+            let symbol = this.symbol(identifier);
+            if symbol == 0 {
+                return None;
+            }
+            let declaration = this.checker.sym(SymbolId(symbol)).value_declaration;
+            if declaration.is_nil()
+                || declaration.kind() != SyntaxKind::VariableDeclaration
+                || declaration.initializer().is_nil()
+            {
+                return None;
+            }
+            Some(primitives::primitive_source(declaration.initializer()))
+        };
+        let call = if receiver.kind() == SyntaxKind::Identifier {
+            initializer(self, receiver)?
+        } else {
+            receiver
+        };
+        if call.kind() != SyntaxKind::CallExpression || !call.arguments().is_empty() {
+            return None;
+        }
+        let wrapper = initializer(self, call.expression())?;
+        if wrapper.kind() != SyntaxKind::CallExpression
+            || wrapper.expression().kind() != SyntaxKind::Identifier
+            || wrapper.expression().text() != "__commonJS"
+        {
+            return None;
+        }
+        let modules = wrapper.arguments().into_iter().next()?;
+        if modules.kind() != SyntaxKind::ObjectLiteralExpression {
+            return None;
+        }
+        let properties = modules.properties().into_iter().collect::<Vec<_>>();
+        let [factory] = properties.as_slice() else {
+            return None;
+        };
+        if factory.kind() != SyntaxKind::MethodDeclaration || factory.body().is_nil() {
+            return None;
+        }
+        let exports = factory.parameters().into_iter().next()?.name();
+        Some((
+            factory.body().statements().into_iter().collect(),
+            exports.text().to_owned(),
+        ))
     }
 
     /// Resolve a constructor-producing expression through the instance type

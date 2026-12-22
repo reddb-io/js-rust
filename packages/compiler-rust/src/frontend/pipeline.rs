@@ -1191,6 +1191,7 @@ fn lower_internal(
                 let mut erased_receivers = Vec::new();
                 let mut invoked_methods = std::collections::BTreeSet::new();
                 let mut boxed_classes = std::collections::BTreeSet::new();
+                let unions = &lowerer.unions;
                 let mut collect = |value: &Expr| {
                     if let Expr::DynInvoke { recv, method, .. } = value {
                         invoked_methods.insert(method.clone());
@@ -1206,19 +1207,22 @@ fn lower_internal(
                     }
                     // A class instance boxed anywhere (for example stored in
                     // an interface-typed field) can later receive any
-                    // dynamically invoked method name.
-                    if let Expr::DynFrom { value: source, .. } = value
-                        && let Type::Object { class_name } = source.ty()
-                    {
-                        boxed_classes.insert(class_name);
-                    }
-                    // An erased class value can be constructed dynamically
-                    // (`new registry.Socket(...)`); its instances then
-                    // receive dynamically invoked methods.
-                    if let Expr::DynFrom { value: source, .. } = value
-                        && let Type::Classval { class_name } = source.ty()
-                    {
-                        boxed_classes.insert(class_name);
+                    // dynamically invoked method name. So can the instances
+                    // of an erased class value, which may be constructed
+                    // dynamically (`new registry.Socket(...)`). A hoisted
+                    // `var` holds either one in a union with undefined.
+                    if let Expr::DynFrom { value: source, .. } = value {
+                        let source = source.ty();
+                        let arms = match &source {
+                            Type::Union { union_id } => unions[*union_id].arms.as_slice(),
+                            other => std::slice::from_ref(other),
+                        };
+                        for arm in arms {
+                            if let Type::Object { class_name } | Type::Classval { class_name } = arm
+                            {
+                                boxed_classes.insert(class_name.clone());
+                            }
+                        }
                     }
                 };
                 for function in &functions[dynamic_receivers_scanned..] {
