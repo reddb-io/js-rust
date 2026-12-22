@@ -675,7 +675,13 @@ impl Lowerer<'_> {
         {
             return Ok(Type::Dyn);
         }
-        if node.kind() == SyntaxKind::Identifier && self.optional_probe_local(node) {
+        if node.kind() == SyntaxKind::Identifier
+            && (self.optional_probe_local(node)
+                || (!self.rebound_collections.is_empty() && {
+                    let symbol = self.symbol(node);
+                    self.rebound_collections.contains(&symbol)
+                }))
+        {
             return Ok(Type::Dyn);
         }
         if parameter_abi::is_javascript(node) || !node.is_nil() {
@@ -1020,6 +1026,122 @@ impl Lowerer<'_> {
         self.optional_probe_assertion(initializer)
     }
 
+    /// Whether a JavaScript function returns one of those rebound variables,
+    /// whose declared return type the checker gets just as wrong.
+    pub(super) fn returns_rebound_collection(&mut self, function: Node) -> bool {
+        if !parameter_abi::is_javascript(function)
+            || function.body().is_nil()
+            || function.body().kind() != SyntaxKind::Block
+        {
+            return false;
+        }
+        let mut returns = Vec::new();
+        parameter_abi::collect_returns(function.body(), &mut returns);
+        returns.into_iter().any(|value| {
+            let value = primitives::primitive_source(value);
+            if value.is_nil() || value.kind() != SyntaxKind::Identifier {
+                return false;
+            }
+            let symbol = self.symbol(value);
+            if symbol == 0 {
+                return false;
+            }
+            let declaration = self
+                .checker
+                .sym(source_frontend::prelude::SymbolId(symbol))
+                .value_declaration;
+            !declaration.is_nil()
+                && declaration.kind() == SyntaxKind::VariableDeclaration
+                && declaration.type_().is_nil()
+                && self.javascript_rebound_collection(
+                    declaration.parent().parent().parent(),
+                    symbol,
+                    declaration.initializer(),
+                )
+        })
+    }
+
+    /// A call of such a function: the caller must not narrow its result.
+    pub(super) fn rebound_collection_result_call(&mut self, node: Node) -> bool {
+        let node = primitives::primitive_source(node);
+        if node.is_nil() || node.kind() != SyntaxKind::CallExpression {
+            return false;
+        }
+        let callee = primitives::primitive_source(node.expression());
+        if callee.kind() != SyntaxKind::Identifier {
+            return false;
+        }
+        // Functions nested in a CommonJS wrapper are only known to the checker.
+        let symbol = self.symbol(callee);
+        if symbol == 0 {
+            return false;
+        }
+        let function = self
+            .checker
+            .sym(source_frontend::prelude::SymbolId(symbol))
+            .value_declaration;
+        !function.is_nil()
+            && function.kind() == SyntaxKind::FunctionDeclaration
+            && self.returns_rebound_collection(function)
+    }
+
+    /// Whether a variable initialized with a Set or Map is later assigned
+    /// some other kind of value inside `scope`.
+    fn javascript_rebound_collection(
+        &mut self,
+        scope: Node,
+        symbol: u32,
+        initializer: Node,
+    ) -> bool {
+        fn kind(lowerer: &mut Lowerer<'_>, value: Node) -> Option<&'static str> {
+            let value = primitives::primitive_source(value);
+            if value.is_nil() {
+                return None;
+            }
+            if value.kind() == SyntaxKind::ArrayLiteralExpression {
+                return Some("array");
+            }
+            match lowerer.ty(value) {
+                Ok(Type::Array { .. }) => Some("array"),
+                Ok(Type::Set { .. }) => Some("set"),
+                Ok(Type::Map { .. }) => Some("map"),
+                _ => None,
+            }
+        }
+        fn rebinds(
+            lowerer: &mut Lowerer<'_>,
+            node: Node,
+            symbol: u32,
+            initial: &'static str,
+        ) -> bool {
+            if node.kind() == SyntaxKind::BinaryExpression
+                && node.operator_token().kind() == SyntaxKind::EqualsToken
+            {
+                let target = primitives::primitive_source(node.left());
+                if target.kind() == SyntaxKind::Identifier
+                    && lowerer.symbol(target) == symbol
+                    && kind(lowerer, node.right()).is_some_and(|kind| kind != initial)
+                {
+                    return true;
+                }
+            }
+            node.for_each_child(&mut |child| rebinds(lowerer, child, symbol, initial))
+        }
+        // Only a constructed collection pays for the scan of its scope.
+        let source = primitives::primitive_source(initializer);
+        if scope.is_nil()
+            || symbol == 0
+            || source.is_nil()
+            || source.kind() != SyntaxKind::NewExpression
+        {
+            return false;
+        }
+        match kind(self, source) {
+            Some(initial @ ("set" | "map")) => rebinds(self, scope, symbol, initial),
+            _ => false,
+        }
+    }
+
     /// Number of distinct native kinds (each class, array literals, byte
     /// views) assigned to `symbol` inside `scope` (nested closures included).
     fn javascript_slot_classes(&mut self, scope: Node, symbol: u32, initializer: Node) -> usize {
@@ -1115,13 +1237,40 @@ impl Lowerer<'_> {
                         > 1
                 })
             });
-            let ret = if ambiguous { Box::new(Type::Dyn) } else { ret };
+            let ret = if ambiguous || self.returns_rebound_collection(decl) {
+                Box::new(Type::Dyn)
+            } else {
+                ret
+            };
             return Ok(Type::Func { params, ret, rest });
         }
         Ok(ty)
     }
 
     fn storage_type_inner(&mut self, node: Node) -> Result<Type, String> {
+        // `let stops = new Set([max]); stops = [...stops]`: the checker keeps
+        // calling it a Set, so the slot is erased and reads are not narrowed.
+        // The same holds for what a function returning it hands to its caller.
+        if node.kind() == SyntaxKind::Identifier
+            && node.parent().kind() == SyntaxKind::VariableDeclaration
+            && node.parent().type_().is_nil()
+            && parameter_abi::is_javascript(node.parent())
+        {
+            let symbol = self.symbol(node);
+            let constant = node.parent().parent().flags().intersects(NodeFlags::CONST);
+            if self.rebound_collection_result_call(node.parent().initializer())
+                || (!constant
+                    && self.javascript_rebound_collection(
+                        node.parent().parent().parent().parent(),
+                        symbol,
+                        node.parent().initializer(),
+                    ))
+            {
+                self.native_dynamic_values.insert(symbol);
+                self.rebound_collections.insert(symbol);
+                return Ok(Type::Dyn);
+            }
+        }
         if node.parent().kind() == SyntaxKind::VariableDeclaration
             && self.guarded_class_initializer(node.parent())
         {

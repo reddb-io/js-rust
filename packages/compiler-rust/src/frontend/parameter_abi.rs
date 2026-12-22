@@ -2003,7 +2003,7 @@ impl Lowerer<'_> {
                     self.symbol(function.name()),
                 );
             }
-            if returns_incompatible {
+            if returns_incompatible || self.returns_rebound_collection(function) {
                 let symbol = self.symbol(function.name());
                 if symbol != 0 {
                     self.nominal_return_functions.insert(symbol);

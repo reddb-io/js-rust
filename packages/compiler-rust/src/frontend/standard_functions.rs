@@ -997,19 +997,18 @@ impl Lowerer<'_> {
                             .filter(|checked| self.array_view(checked));
                     }
                     // `Iterable<T>` declarations commonly cross a JavaScript
-                    // module ABI as Dyn even when the live value is an Array.
-                    // Array.from is itself the runtime iterable boundary, so
-                    // admit the represented generic array through a checked
-                    // conversion and project its cloned result to the call's
-                    // public element type below.
+                    // module ABI as Dyn, and the live value may be an array, a
+                    // Set, a Map or any other iterable. Copy what it yields and
+                    // project the result to the call's element type below.
                     checked_array.get_or_insert_with(|| target.clone());
-                    source = self.coerce(
-                        source,
-                        Type::Array {
+                    source = Expr::LibCall {
+                        r#fn: "dyn.arrayFrom".into(),
+                        args: vec![source],
+                        r#type: Type::Array {
                             elem: Box::new(Type::Dyn),
                         },
-                        arguments[0],
-                    )?;
+                        loc: self.loc(arguments[0]),
+                    };
                 }
                 let typed_bytes = match source.ty() {
                     Type::Bytes { .. } => true,
@@ -1278,14 +1277,19 @@ impl Lowerer<'_> {
     pub(super) fn array_constructor_call(&mut self, node: Node) -> Result<Expr, String> {
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
         // A spread may expand to one value, which would be a length.
-        if arguments.iter().any(|argument| argument.kind() == SyntaxKind::SpreadElement) {
+        if arguments
+            .iter()
+            .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
+        {
             return Err(self.refuse(node, "Array constructor requires non-spread arguments"));
         }
         // Only a lone argument is a length: none or several are the elements.
         if arguments.len() != 1 {
             let ty = self.ty(node)?;
             let Type::Array { elem } = &ty else {
-                return Err(self.refuse(node, "Array constructor requires a represented array type"));
+                return Err(
+                    self.refuse(node, "Array constructor requires a represented array type")
+                );
             };
             let elem = (**elem).clone();
             let elems = arguments

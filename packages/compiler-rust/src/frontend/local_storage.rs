@@ -810,6 +810,7 @@ impl Lowerer<'_> {
                         // record projection.
                         Ok(object)
                     } else if matches!(&checker_storage, Ok(Type::Dyn) | Err(_))
+                        && !self.native_dynamic_values.contains(&symbol)
                         && let Some(planned) = planned_initializer_storage
                     {
                         // The checker may expose an imported JSDoc interface

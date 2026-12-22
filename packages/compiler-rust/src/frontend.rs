@@ -306,6 +306,9 @@ struct Lowerer<'a> {
     planned_local_storage: Snapshot<HashMap<u32, Type>>,
     /// JavaScript flag parameters: reads keep the caller's own value.
     flag_parameters: HashSet<u32>,
+    /// JavaScript variables whose checker type stays Set or Map after they
+    /// were rebound to something else.
+    rebound_collections: HashSet<u32>,
     classes: Snapshot<classes::ClassGraph>,
     instance_this: Option<Local>,
     module_vars: HashMap<u32, Type>,
@@ -473,6 +476,7 @@ impl<'a> Lowerer<'a> {
             contextual_record_storage,
             planned_local_storage,
             flag_parameters,
+            rebound_collections,
             classes,
             instance_this,
             module_vars,
@@ -565,6 +569,7 @@ impl<'a> Lowerer<'a> {
             contextual_record_storage,
             planned_local_storage,
             flag_parameters,
+            rebound_collections,
             classes,
             instance_this,
             module_vars,
@@ -647,6 +652,7 @@ impl<'a> Lowerer<'a> {
             contextual_record_storage: Snapshot::default(),
             planned_local_storage: Snapshot::default(),
             flag_parameters: HashSet::new(),
+            rebound_collections: HashSet::new(),
             classes: Snapshot::default(),
             instance_this: None,
             module_vars: HashMap::new(),
@@ -4924,6 +4930,10 @@ impl<'a> Lowerer<'a> {
                     // is not the live value; reads keep the owning value.
                     if !initializer.is_nil() && self.intersection_receiver_call(initializer) {
                         self.native_dynamic_values.insert(symbol);
+                    }
+                    if !initializer.is_nil() && self.rebound_collection_result_call(initializer) {
+                        self.native_dynamic_values.insert(symbol);
+                        self.rebound_collections.insert(symbol);
                     }
                     // Type assertions and non-null assertions disappear at
                     // runtime. Inspect the underlying indexed source so an

@@ -1279,7 +1279,8 @@ impl Lowerer<'_> {
             && !matches!(**ret, Type::Dyn | Type::Void | Type::Undefined)
             && (self.function_may_return_absent(node)
                 || self.function_absence_kinds(node).0
-                || (**ret == Type::Bool && self.returns_dynamic_operand(node)))
+                || (**ret == Type::Bool && self.returns_dynamic_operand(node))
+                || self.returns_rebound_collection(node))
         {
             // Unchecked JavaScript may install a callback into a narrower
             // JSDoc slot while still returning `undefined` by falling through.
