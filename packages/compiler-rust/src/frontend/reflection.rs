@@ -1110,10 +1110,14 @@ impl Lowerer<'_> {
             ));
         }
         let key = self.expression(args[1])?;
-        if !matches!(key.ty(), Type::String | Type::Dyn) {
+        // A key held in a `string | symbol` slot keeps its own kind.
+        if !matches!(
+            key.ty(),
+            Type::String | Type::Dyn | Type::Symbol | Type::Union { .. }
+        ) {
             return Err(self.refuse(
                 args[1],
-                "getter descriptor keys require represented strings",
+                "getter descriptor keys require represented property keys",
             ));
         }
         let key = self.coerce(key, Type::Dyn, args[1])?;

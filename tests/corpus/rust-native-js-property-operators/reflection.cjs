@@ -54,3 +54,11 @@ console.log(typeof typeProto, typeof baseProto, syntaxProto.name, typeProto.cons
 console.log(Object.getPrototypeOf(typeProto) === baseProto, Object.getPrototypeOf(new TypeError("x")) === typeProto);
 console.log(Object.create(RangeError.prototype) instanceof Error);
 console.log(Number.prototype === Object.getPrototypeOf(1), String.prototype === Object.getPrototypeOf("s"), Symbol.prototype === Symbol.prototype);
+
+// Feature detection reads Symbol statics as values (graceful-fs).
+var queueKey = typeof Symbol === "function" && typeof Symbol.for === "function" ? Symbol.for("queue") : "queue";
+console.log(typeof queueKey, typeof Symbol.keyFor, typeof Symbol.for, queueKey === Symbol.for("queue"));
+var holder = {};
+var shared = [1];
+Object.defineProperty(holder, queueKey, { get: function () { return shared; } });
+console.log(holder[queueKey].length, Object.getOwnPropertySymbols(holder).length);

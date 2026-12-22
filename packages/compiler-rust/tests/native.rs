@@ -3794,6 +3794,7 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-js-property-operators/reflection.cjs",
         "rust-native-js-property-operators/lazy-classes.cjs",
         "rust-native-js-property-operators/error-names.cjs",
+        "rust-native-js-property-operators/literal-prototypes.cjs",
         "rust-native-relational/effects.ts",
         "rust-native-relational/unions.ts",
         "rust-native-updates/contracts.ts",

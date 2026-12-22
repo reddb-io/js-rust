@@ -531,7 +531,7 @@ impl Lowerer<'_> {
                         }
                         if name == declaration.name()
                             && !declaration.initializer().is_nil()
-                            && (self.javascript_null_dictionary(declaration.initializer())
+                            && (self.javascript_prototype_literal(declaration.initializer())
                                 || (parameter_abi::is_javascript(declaration) && self.standard_object(declaration.initializer()))
                                 || self.javascript_prototype_value_candidate(declaration.initializer())
                                 || self.dynamic_callable_initializer(declaration.initializer()))

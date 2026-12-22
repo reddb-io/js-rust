@@ -1136,7 +1136,7 @@ impl Lowerer<'_> {
         }
         if node.parent().kind() == SyntaxKind::VariableDeclaration
             && (self.empty_object_dictionary(node.parent())
-                || self.javascript_null_dictionary(node.parent().initializer()))
+                || self.javascript_prototype_literal(node.parent().initializer()))
         {
             return Ok(Type::Dyn);
         }

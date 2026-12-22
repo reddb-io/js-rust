@@ -111,7 +111,7 @@ impl Lowerer<'_> {
             property.kind() == SyntaxKind::PropertyAssignment
                 && self.data_property_name(property.name()).as_deref() == Some("__proto__")
         }) {
-            return self.dynamic_null_prototype_literal(node);
+            return self.dynamic_prototype_literal(node);
         }
         if node.properties().into_iter().any(|property| {
             matches!(
@@ -178,32 +178,47 @@ impl Lowerer<'_> {
         })
     }
 
-    pub(super) fn javascript_null_dictionary(&mut self, node: Node) -> bool {
+    /// A JavaScript literal whose `__proto__: value` chooses its prototype, so
+    /// the object cannot be described by the checker's field view.
+    pub(super) fn javascript_prototype_literal(&mut self, node: Node) -> bool {
         !node.is_nil()
             && node.kind() == SyntaxKind::ObjectLiteralExpression
             && parameter_abi::is_javascript(node)
             && node.properties().into_iter().any(|property| {
                 property.kind() == SyntaxKind::PropertyAssignment
-                    && property.initializer().kind() == SyntaxKind::NullKeyword
                     && property.name().kind() != SyntaxKind::ComputedPropertyName
                     && self.data_property_name(property.name()).as_deref() == Some("__proto__")
             })
     }
 
-    fn dynamic_null_prototype_literal(&mut self, node: Node) -> Result<Expr, String> {
+    fn dynamic_prototype_literal(&mut self, node: Node) -> Result<Expr, String> {
+        let null_prototype = node.properties().into_iter().any(|property| {
+            property.kind() == SyntaxKind::PropertyAssignment
+                && property.initializer().kind() == SyntaxKind::NullKeyword
+                && self.data_property_name(property.name()).as_deref() == Some("__proto__")
+        });
         let target = self.construction_local(Type::Dyn, false);
         let mut stmts = vec![Stmt::VarDecl {
             local_id: target.id.clone(),
-            init: Expr::Intrinsic {
-                name: "object.createNull".into(),
-                args: vec![],
-                r#type: Type::Dyn,
-                loc: self.loc(node),
+            init: if null_prototype {
+                Expr::Intrinsic {
+                    name: "object.createNull".into(),
+                    args: vec![],
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                }
+            } else {
+                Expr::DynObjLit {
+                    fields: vec![],
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                }
             },
             loc: self.loc(node),
         }];
         let mut names = HashSet::new();
         let mut saw_prototype = false;
+        let mut prototype = None;
         for property in node.properties() {
             if property.kind() == SyntaxKind::SpreadAssignment {
                 self.append_dynamic_spread(&mut stmts, &target, property)?;
@@ -212,13 +227,25 @@ impl Lowerer<'_> {
             if property.kind() == SyntaxKind::PropertyAssignment
                 && self.data_property_name(property.name()).as_deref() == Some("__proto__")
             {
-                if saw_prototype || property.initializer().kind() != SyntaxKind::NullKeyword {
+                if saw_prototype || property.name().kind() == SyntaxKind::ComputedPropertyName {
                     return Err(self.refuse(
                         property,
-                        "dynamic object prototype setters require one literal null value",
+                        "duplicate or computed __proto__ properties are not ported",
                     ));
                 }
                 saw_prototype = true;
+                if property.initializer().kind() != SyntaxKind::NullKeyword {
+                    // Evaluated in source order, linked once the literal is
+                    // complete so its own properties never reach a setter.
+                    let value = self.object_property_value(property, Type::Dyn)?;
+                    let local = self.construction_local(Type::Dyn, false);
+                    stmts.push(Stmt::VarDecl {
+                        local_id: local.id.clone(),
+                        init: value,
+                        loc: self.loc(property),
+                    });
+                    prototype = Some(local);
+                }
                 continue;
             }
             if !matches!(
@@ -260,6 +287,49 @@ impl Lowerer<'_> {
                 key,
                 value,
             )?);
+        }
+        if let Some(prototype) = prototype {
+            // Objects, functions and null link; other primitives leave the
+            // default prototype.
+            let loc = self.loc(node);
+            let kind = |this: &mut Self, test: &str| Expr::DynTest {
+                value: Box::new(this.construction_read(&prototype, node)),
+                test: test.into(),
+                negated: false,
+                r#type: Type::Bool,
+                loc: this.loc(node),
+            };
+            let cond = Expr::Logical {
+                op: "||".into(),
+                left: Box::new(Expr::Logical {
+                    op: "||".into(),
+                    left: Box::new(kind(self, "object")),
+                    right: Box::new(kind(self, "function")),
+                    r#type: Type::Bool,
+                    loc: loc.clone(),
+                }),
+                right: Box::new(kind(self, "null")),
+                r#type: Type::Bool,
+                loc: loc.clone(),
+            };
+            let link = Expr::Intrinsic {
+                name: "object.setPrototype".into(),
+                args: vec![
+                    self.construction_read(&target, node),
+                    self.construction_read(&prototype, node),
+                ],
+                r#type: Type::Dyn,
+                loc: loc.clone(),
+            };
+            stmts.push(Stmt::If {
+                cond,
+                then: vec![Stmt::Expression {
+                    expr: link,
+                    loc: loc.clone(),
+                }],
+                else_: None,
+                loc,
+            });
         }
         Ok(Expr::Sequence {
             stmts,

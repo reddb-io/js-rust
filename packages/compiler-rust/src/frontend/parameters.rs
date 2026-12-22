@@ -301,6 +301,17 @@ impl Lowerer<'_> {
         {
             return Ok(Type::Dyn);
         }
+        // `{ replacer = null } = {}` declares no null-only field: like a null
+        // parameter default, it accepts whatever the caller passes.
+        if parameter_abi::is_javascript(node)
+            && node.name().kind() == SyntaxKind::ObjectBindingPattern
+            && node.name().elements().into_iter().any(|element| {
+                !element.initializer().is_nil()
+                    && element.initializer().kind() == SyntaxKind::NullKeyword
+            })
+        {
+            return Ok(Type::Dyn);
+        }
         // A JS call through an erased function can supply only the required
         // arguments. A later scalar flag may explicitly compare against
         // false, which is observably different from an omitted argument.

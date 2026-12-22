@@ -51,3 +51,11 @@ function unpack(value) {
 unpack({});
 unpack({ get inner() { console.log("get"); return { x: 3 }; } });
 try { unpack({ inner: null }); } catch (error) { console.log(error instanceof TypeError); }
+
+function serialize(obj, { EOL = "\n", finalEOL = true, replacer = null, spaces } = {}) {
+  return JSON.stringify(obj, replacer, spaces).replace(/\n/g, EOL) + (finalEOL ? EOL : "");
+}
+console.log(JSON.stringify(serialize({ a: 1, b: [2] })));
+console.log(JSON.stringify(serialize({ a: 1 }, { spaces: 2, EOL: "\r\n" })));
+console.log(JSON.stringify(serialize({ a: 1, b: 2 }, { replacer: ["b"], finalEOL: false })));
+console.log(JSON.stringify(serialize({ a: 1 }, { replacer: (key, value) => (key === "a" ? 9 : value) })));

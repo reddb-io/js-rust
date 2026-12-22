@@ -164,10 +164,11 @@ impl Lowerer<'_> {
             if ir::well_known_symbol(&operation).is_some() {
                 return Ok(Some(self.symbol_operation(&operation, vec![], node)));
             }
-            if node.name().text() == "prototype" {
+            // Read as values: `typeof Symbol.for === "function"` detection.
+            if matches!(node.name().text(), "prototype" | "for" | "keyFor") {
                 let owner = self.expression(node.expression())?;
                 let key = Expr::StrLit {
-                    value: "prototype".into(),
+                    value: node.name().text().into(),
                     r#type: Type::String,
                     loc: self.loc(node),
                 };
