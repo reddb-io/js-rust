@@ -3784,6 +3784,9 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-js-property-operators/array-test.cjs",
         "rust-native-js-property-operators/caught.cjs",
         "rust-native-js-property-operators/rows.cjs",
+        "rust-native-js-property-operators/static-block.cjs",
+        "rust-native-js-property-operators/encodings.cjs",
+        "rust-native-js-property-operators/descriptors.ts",
         "rust-native-js-property-operators/race.cjs",
         "rust-native-js-property-operators/await-call.cjs",
         "rust-native-js-property-operators/view.cjs",
@@ -12595,36 +12598,28 @@ fn read_file_boundaries_preserve_existing_artifacts() {
     );
     for (source, expected) in [
         (
-            "readFileSync('x');",
-            "readFileSync needs path and explicit UTF-8 encoding without spreads",
-        ),
-        (
-            "readFileSync(1, 'utf8');",
-            "readFileSync requires a represented string path",
-        ),
-        (
             "readFileSync('x', null);",
-            "readFileSync requires literal utf8/utf-8 encoding",
+            "readFileSync requires a literal buffer encoding",
         ),
         (
             "readFileSync('x', undefined);",
-            "readFileSync requires literal utf8/utf-8 encoding",
+            "readFileSync requires a literal buffer encoding",
         ),
         (
-            "readFileSync('x', 'hex');",
-            "readFileSync requires literal utf8/utf-8 encoding",
+            "readFileSync('x', 'utf7');",
+            "readFileSync requires a literal buffer encoding",
         ),
         (
             "const options={encoding:'utf8'}; readFileSync('x',options);",
-            "readFileSync requires literal utf8/utf-8 encoding",
+            "readFileSync requires a literal buffer encoding",
         ),
         (
             "readFileSync('x', {});",
-            "readFileSync requires literal utf8/utf-8 encoding",
+            "readFileSync requires a literal buffer encoding",
         ),
         (
             "readFileSync('x', {encoding:'utf8', flag:'w'});",
-            "readFileSync options require literal utf8/utf-8 encoding",
+            "readFileSync options require a literal buffer encoding",
         ),
         (
             "readFileSync('x', {get encoding(){return 'utf8';}});",
@@ -12636,11 +12631,11 @@ fn read_file_boundaries_preserve_existing_artifacts() {
         ),
         (
             "readFileSync(...['x','utf8']);",
-            "readFileSync needs path and explicit UTF-8 encoding without spreads",
+            "readFileSync needs a path without argument spreads",
         ),
         (
             "readFileSync('x',{encoding:'utf8', ['fl'+'ag']:'r'});",
-            "readFileSync options require literal utf8/utf-8 encoding",
+            "readFileSync options require a literal buffer encoding",
         ),
     ] {
         fs::write(

@@ -183,7 +183,9 @@ impl Lowerer<'_> {
                         || !element.property_name().is_nil()
                         || !element.initializer().is_nil()))
                 || (module && !element.initializer().is_nil())
-                || (nested_object && !element.initializer().is_nil())
+                || (nested_object
+                    && !element.initializer().is_nil()
+                    && !parameter_abi::is_javascript(*element))
                 || (!element.property_name().is_nil()
                     && element.property_name().kind() != SyntaxKind::ComputedPropertyName
                     && self.data_property_name(element.property_name()).is_none())
@@ -191,7 +193,7 @@ impl Lowerer<'_> {
             {
                 return Err(self.refuse(
                     *element,
-                    "object bindings require named data bindings, nested object patterns without defaults, and a terminal rest",
+                    "object bindings require named data bindings, supported nested patterns, and a terminal rest",
                 ));
             }
             if nested_object {
@@ -577,6 +579,28 @@ impl Lowerer<'_> {
                 self.dynamic_get(element, obj, key)
             };
             if name.kind() == SyntaxKind::ObjectBindingPattern {
+                let value = if element.initializer().is_nil() {
+                    value
+                } else {
+                    // Capture the property read once, including any getter. Only an
+                    // undefined result evaluates the default, before nested reads.
+                    let raw = self.coerce(value, Type::Dyn, element)?;
+                    let read = self.update_temp(raw, &mut body, element);
+                    let default = self.expected_expression(element.initializer(), Type::Dyn)?;
+                    Expr::Ternary {
+                        cond: Box::new(Expr::DynTest {
+                            value: Box::new(read.clone()),
+                            test: "undefined".into(),
+                            negated: false,
+                            r#type: Type::Bool,
+                            loc: self.loc(element),
+                        }),
+                        then: Box::new(default),
+                        else_: Box::new(read),
+                        r#type: Type::Dyn,
+                        loc: self.loc(element),
+                    }
+                };
                 body.extend(self.object_binding_value(name, value, mutable, module, element)?);
             } else if element.initializer().is_nil() {
                 body.push(self.publish_binding(name, value, mutable, module, element)?);

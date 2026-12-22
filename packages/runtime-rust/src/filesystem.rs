@@ -1968,9 +1968,9 @@ pub fn fs_read_fd_bytes(fd: f64) -> JsBytes<u8> {
     bytes_from_vec(output)
 }
 
-pub fn fs_read_fd(fd: f64, _encoding: &JsString) -> JsString {
+pub fn fs_read_fd(fd: f64, encoding: &JsString) -> JsString {
     let bytes = fs_read_fd_bytes(fd);
-    bytes_to_string(&bytes, &string("utf8"))
+    bytes_to_string_checked(&bytes, encoding)
 }
 
 #[cfg(test)]

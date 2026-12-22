@@ -1878,6 +1878,18 @@ impl Lowerer<'_> {
         }
         let registry_brand = self.class_registry_brand(node);
         for member in node.members() {
+            if member.kind() == SyntaxKind::ClassStaticBlockDeclaration
+                && parameter_abi::is_javascript(member)
+                && !static_methods::reads_super(member)
+                && member.body().statements().into_iter().all(|statement| {
+                    matches!(
+                        statement.kind(),
+                        SyntaxKind::ExpressionStatement | SyntaxKind::EmptyStatement
+                    )
+                })
+            {
+                continue;
+            }
             let static_method = member.modifier_flags().intersects(ModifierFlags::STATIC)
                 && member.kind() == SyntaxKind::MethodDeclaration
                 && matches!(
@@ -2300,9 +2312,10 @@ impl Lowerer<'_> {
             .members()
             .into_iter()
             .filter(|member| {
-                member.kind() == SyntaxKind::PropertyDeclaration
-                    && member.modifier_flags().intersects(ModifierFlags::STATIC)
-                    && !member.modifier_flags().intersects(ModifierFlags::AMBIENT)
+                member.kind() == SyntaxKind::ClassStaticBlockDeclaration
+                    || (member.kind() == SyntaxKind::PropertyDeclaration
+                        && member.modifier_flags().intersects(ModifierFlags::STATIC)
+                        && !member.modifier_flags().intersects(ModifierFlags::AMBIENT))
             })
             .collect::<Vec<_>>();
         if fields.is_empty() {
@@ -2316,6 +2329,28 @@ impl Lowerer<'_> {
         let class_name = self.classes.definitions[index].name.clone();
         let mut body = Vec::new();
         for field in fields {
+            let class = receiver.clone().unwrap_or_else(|| Expr::ClassRef {
+                class_name: class_name.clone(),
+                r#type: Type::Classval {
+                    class_name: class_name.clone(),
+                },
+                loc: self.loc(field),
+            });
+            if field.kind() == SyntaxKind::ClassStaticBlockDeclaration {
+                // Evaluate effects in source order with the actual class value
+                // as this, including for class expressions created in a factory.
+                let local = self.construction_local(class.ty(), false);
+                body.push(Stmt::VarDecl {
+                    local_id: local.id.clone(),
+                    init: class,
+                    loc: self.loc(field),
+                });
+                let previous = self.instance_this.replace(local);
+                let statements = self.statements(field.body().statements());
+                self.instance_this = previous;
+                body.extend(statements?);
+                continue;
+            }
             self.function_data_key(field, field.name().text())?;
             let mut current = Some(index);
             while let Some(owner) = current {
@@ -2348,13 +2383,6 @@ impl Lowerer<'_> {
             } else {
                 self.expected_expression(init, Type::Dyn)?
             };
-            let class = receiver.clone().unwrap_or_else(|| Expr::ClassRef {
-                class_name: class_name.clone(),
-                r#type: Type::Classval {
-                    class_name: class_name.clone(),
-                },
-                loc: self.loc(field),
-            });
             // The value is confined to a data-slot operation; class erasure
             // remains fenced when methods cannot be represented dynamically.
             let obj = Expr::DynFrom {

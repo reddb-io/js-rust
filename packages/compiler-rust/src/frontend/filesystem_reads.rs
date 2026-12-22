@@ -2,6 +2,27 @@
 use super::*;
 
 impl Lowerer<'_> {
+    // The names Node accepts as buffer encodings, matched without case.
+    fn filesystem_read_encoding_literal(node: Node) -> bool {
+        node.kind() == SyntaxKind::StringLiteral
+            && [
+                "utf8",
+                "utf-8",
+                "ascii",
+                "latin1",
+                "binary",
+                "ucs2",
+                "ucs-2",
+                "utf16le",
+                "utf-16le",
+                "base64",
+                "base64url",
+                "hex",
+            ]
+            .iter()
+            .any(|name| node.text().eq_ignore_ascii_case(name))
+    }
+
     pub(super) fn fs_read_stream_origin(&mut self, node: Node) -> bool {
         let source = primitives::primitive_source(node);
         if source.kind() != SyntaxKind::CallExpression {
@@ -187,15 +208,22 @@ impl Lowerer<'_> {
                 }
                 let value = receivers::reference_node(property.initializer());
                 match self.data_property_name(property.name()).as_deref() {
-                    Some("encoding") if Self::filesystem_utf8_literal(value) => encoding = Some(value),
+                    Some("encoding") if Self::filesystem_read_encoding_literal(value) => encoding = Some(value),
                     Some("flag") if value.kind() == SyntaxKind::StringLiteral && value.text() == "r" => {},
-                    _ => return Err(self.refuse(property, &format!("{operation} options require literal utf8/utf-8 encoding and literal r flag"))),
+                    _ => return Err(self.refuse(property, &format!("{operation} options require a literal buffer encoding and literal r flag"))),
                 }
             }
-        } else if Self::filesystem_utf8_literal(options) {
+        } else if Self::filesystem_read_encoding_literal(options) {
             encoding = Some(options);
         }
-        let encoding = encoding.ok_or_else(|| self.refuse(options, &format!("{operation} requires literal utf8/utf-8 encoding; dynamic options are not ported")))?;
+        let encoding = encoding.ok_or_else(|| {
+            self.refuse(
+                options,
+                &format!(
+                    "{operation} requires a literal buffer encoding; dynamic options are not ported"
+                ),
+            )
+        })?;
         let encoding = self.expression(encoding)?;
         for extra in arguments.into_iter().skip(2) {
             stmts.push(Stmt::Expression {

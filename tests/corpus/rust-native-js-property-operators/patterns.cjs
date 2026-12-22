@@ -42,3 +42,12 @@ console.log(target.computed);
 function splitParts(sep, limit) { return "a,b,c".split(sep, limit); }
 console.log(splitParts(",", 2).join("-"), splitParts(/(,)/, 3).join("-"));
 console.log(splitParts(undefined, undefined).join("-"), splitParts(",", 0).length);
+
+function fallback() { console.log("default"); return { x: 9 }; }
+function unpack(value) {
+  const { inner: { x } = fallback() } = value;
+  console.log(x);
+}
+unpack({});
+unpack({ get inner() { console.log("get"); return { x: 3 }; } });
+try { unpack({ inner: null }); } catch (error) { console.log(error instanceof TypeError); }

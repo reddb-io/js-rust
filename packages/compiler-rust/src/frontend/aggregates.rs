@@ -5356,21 +5356,72 @@ impl Lowerer<'_> {
     }
 
     // A heterogeneous row may acquire fresh record/union ids through contextual
-    // typing. Select an array only when every element fits and the arm is unique.
+    // typing. Every arm that admits all elements is a valid representation of the
+    // literal, so take the first one in declared order.
     fn match_literal_array_arm(&mut self, node: Node, sequences: &[Type]) -> Option<Type> {
         let elements = node
             .elements()
             .into_iter()
             .map(|item| self.ty(item).ok())
             .collect::<Option<Vec<_>>>()?;
-        let mut matches = sequences.iter().filter(|arm| {
-            let Type::Array { elem } = arm else { return false };
-            elements.iter().all(|source| {
-                flow_shape_distance(source, elem, &self.records, &self.unions, 0) == 0
-            })
-        });
-        let first = matches.next()?;
-        matches.next().is_none().then(|| first.clone())
+        // Prefer exact layouts. The checker's subtype reduction drops an object
+        // type that differs in extra or optional keys, so a second pass lets a
+        // record arm admit it; the record keeps its identity and own properties.
+        [false, true].into_iter().find_map(|wider| {
+            let found = sequences.iter().find(|arm| {
+                let Type::Array { elem } = arm else {
+                    return false;
+                };
+                elements
+                    .iter()
+                    .all(|source| self.row_type_fits(source, elem, wider, 0))
+            });
+            found.cloned()
+        })
+    }
+
+    fn admits_undefined(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Dyn | Type::Undefined => true,
+            Type::Union { union_id } => self.unions[*union_id].arms.contains(&Type::Undefined),
+            _ => false,
+        }
+    }
+
+    // A nested union must fit in its entirety. A single shared element (for
+    // instance a record in both [record, bool] and [record, string]) is insufficient.
+    fn row_type_fits(&self, source: &Type, target: &Type, wider: bool, depth: usize) -> bool {
+        if source == target {
+            return true;
+        }
+        if depth >= 16 {
+            return false;
+        }
+        let fits = |a: &Type, b: &Type| self.row_type_fits(a, b, wider, depth + 1);
+        match (source, target) {
+            (Type::Union { union_id }, _) => self.unions[*union_id]
+                .arms
+                .iter()
+                .all(|arm| fits(arm, target)),
+            (_, Type::Union { union_id }) => self.unions[*union_id]
+                .arms
+                .iter()
+                .any(|arm| fits(source, arm)),
+            (Type::Array { elem: a }, Type::Array { elem: b }) => fits(a, b),
+            (Type::Record { shape_id: a }, Type::Record { shape_id: b }) if wider => {
+                let (a, b) = (&self.records[*a], &self.records[*b]);
+                !a.tuple
+                    && !b.tuple
+                    && b.index_value.is_none()
+                    && b.fields.iter().all(|field| {
+                        match a.fields.iter().find(|own| own.name == field.name) {
+                            Some(own) => fits(&own.r#type, &field.r#type),
+                            None => self.admits_undefined(&field.r#type),
+                        }
+                    })
+            }
+            _ => flow_shape_distance(source, target, &self.records, &self.unions, depth) == 0,
+        }
     }
 
     // An inferred array element type can merge unrelated object literals. A
