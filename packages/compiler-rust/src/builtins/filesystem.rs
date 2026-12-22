@@ -201,7 +201,7 @@ pub(super) fn apis() -> Vec<Api> {
                     "fs_read_fd_bytes"
                 ),
             ],
-            "One well-formed string path or numeric file descriptor, returning bytes when encoding is omitted, or text with literal utf8/utf-8 encoding/plain inline options containing that encoding and optional literal r flag. Full byte reads, UTF-8 decoding, argument effects and open/read error name/message/code represented. Buffer/URL paths, other encodings/flags, dynamic options, accessors and spreads refused; large-file limits and error path/syscall/errno pending",
+            "One well-formed string path or numeric file descriptor, returning bytes when encoding is omitted, or text with a literal buffer encoding/plain inline options containing that encoding and optional literal r flag. Full byte reads, buffer decoding, argument effects and open/read error name/message/code represented. Buffer/URL paths, other flags, dynamic encodings or options, accessors and spreads refused; large-file limits and error path/syscall/errno pending",
             &[
                 "tests/corpus/rust-native-platform/read-file.ts",
                 "tests/corpus/rust-native-platform/read-file-errors.ts",
@@ -554,7 +554,7 @@ pub(super) fn apis() -> Vec<Api> {
                     "fs_read_file_bytes_promise"
                 ),
             ],
-            "Represented string path returning bytes when encoding is omitted or text for literal utf8/utf-8 encoding, through a native Promise with filesystem rejection semantics",
+            "Represented string path returning bytes when encoding is omitted or text for a literal buffer encoding, through a native Promise with filesystem rejection semantics",
             &["packages/compiler-rust/tests/native.rs"],
         ),
         Api::native(

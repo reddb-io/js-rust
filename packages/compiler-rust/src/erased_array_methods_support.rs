@@ -20,6 +20,8 @@ fn native_array_dyn_method_index(key: &runtime::JsString) -> Option<u8> {
         "shift" => 14,
         "pop" => 15,
         "lastIndexOf" => 16,
+        "reverse" => NATIVE_ARRAY_REVERSE,
+        "sort" => NATIVE_ARRAY_SORT,
         _ => return None,
     })
 }
@@ -43,6 +45,8 @@ fn native_array_dyn_method_name(method: u8) -> &'static str {
         14 => "Array.prototype.shift",
         15 => "Array.prototype.pop",
         16 => "Array.prototype.lastIndexOf",
+        NATIVE_ARRAY_REVERSE => "Array.prototype.reverse",
+        NATIVE_ARRAY_SORT => "Array.prototype.sort",
         _ => "Array.prototype.at",
     }
 }
@@ -87,6 +91,8 @@ fn native_array_dyn_flatten_into(target: &runtime::JsArray<NativeValue>, value: 
 // through erased array property lookup.
 const NATIVE_TYPED_ARRAY_FILL: u8 = 13;
 const NATIVE_TYPED_ARRAY_SUBARRAY: u8 = 17;
+const NATIVE_ARRAY_REVERSE: u8 = 18;
+const NATIVE_ARRAY_SORT: u8 = 19;
 
 thread_local! {
     static NATIVE_TYPED_ARRAY_PROTOTYPES: std::cell::RefCell<Option<NativeValue>> = const { std::cell::RefCell::new(None) };
@@ -152,6 +158,33 @@ fn native_array_dyn_call(receiver: NativeValue, args: Vec<NativeValue>, method: 
     }
     if method == 14 || method == 15 {
         return native_array_shift_pop(&receiver, method == 14);
+    }
+    if method == NATIVE_ARRAY_REVERSE {
+        let Some(array) = native_array_to_dynamic(&receiver) else {
+            runtime::throw_type_error(
+                "Array.prototype.reverse called on unsupported receiver".into(),
+            )
+        };
+        runtime::array_reverse(&array);
+        return receiver;
+    }
+    if method == NATIVE_ARRAY_SORT {
+        let comparator = args.first().cloned().unwrap_or(NativeValue::Undefined);
+        if !matches!(comparator, NativeValue::Undefined) && !native_value_is_function(&comparator) {
+            runtime::throw_type_error(format!(
+                "The comparison function must be either a function or undefined: {}",
+                native_value_inspect(comparator)
+            ));
+        }
+        let Some(array) = native_array_to_dynamic(&receiver) else {
+            runtime::throw_type_error("Array.prototype.sort called on unsupported receiver".into())
+        };
+        if matches!(comparator, NativeValue::Undefined) {
+            native_value_sort_default(NativeValue::Array(array));
+        } else {
+            native_value_sort_with(NativeValue::Array(array), comparator);
+        }
+        return receiver;
     }
     let name = native_array_dyn_method_name(method);
     let length = native_array_map_length(&receiver);

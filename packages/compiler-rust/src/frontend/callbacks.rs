@@ -1279,7 +1279,8 @@ impl Lowerer<'_> {
             && !matches!(**ret, Type::Dyn | Type::Void | Type::Undefined)
             && (self.function_may_return_absent(node)
                 || self.function_absence_kinds(node).0
-                || (**ret == Type::Bool && self.returns_dynamic_operand(node)))
+                || (**ret == Type::Bool && self.returns_dynamic_operand(node))
+                || self.returns_rebound_collection(node))
         {
             // Unchecked JavaScript may install a callback into a narrower
             // JSDoc slot while still returning `undefined` by falling through.
@@ -2264,7 +2265,12 @@ impl Lowerer<'_> {
             } else {
                 canonical
             };
-            if let Some(mut signature) =
+            if !(self.functions.contains(symbol)
+                && self
+                    .module_bindings
+                    .get(&symbol)
+                    .is_some_and(|cell| cell.mutable && cell.r#type == Type::Dyn))
+                && let Some(mut signature) =
                 self.request_function(symbol, node, functions::UseKind::Call)?
             {
                 let mut changed = false;

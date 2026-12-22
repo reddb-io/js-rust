@@ -253,6 +253,28 @@ impl Lowerer<'_> {
         let has_rest = elements.last().is_some_and(|element| {
             !bindings::omitted(element) && !element.dot_dot_dot_token().is_nil()
         });
+        // For a local JS binding with no defaults or nested patterns there
+        // is no user code between iterator steps. Snapshot the Set once in
+        // insertion order and use the normal array binding and rest path.
+        if has_rest
+            && !module
+            && parameter_abi::is_javascript(pattern)
+            && let Type::Set { elem } = init.ty()
+            && elements.iter().all(|element| {
+                bindings::omitted(element)
+                    || (element.name().kind() == SyntaxKind::Identifier
+                        && element.initializer().is_nil())
+            })
+        {
+            let array = Expr::SetIntrinsic {
+                method: "toArray".into(),
+                receiver: Box::new(init),
+                args: vec![],
+                r#type: Type::Array { elem },
+                loc: self.loc(pattern),
+            };
+            return self.bind_sequence_pattern(pattern, array, mutable, module, spelling);
+        }
         let rest_array_source = match &source_type {
             Type::Array { .. } | Type::Dyn => true,
             Type::Union { union_id } => {

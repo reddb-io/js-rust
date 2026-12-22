@@ -26,10 +26,37 @@ impl runtime::ClearEdges for NativeStreamPipelineFrame {
     }
 }
 
+fn native_pipe_transform(stream: &runtime::JsWebStream<runtime::JsBytes<u8>>, transform: NativeValue) -> NativeValue {
+    let readable = native_value_get(transform.clone(), runtime::string("readable"));
+    let writable = native_value_get(transform, runtime::string("writable"));
+    let get_writer = native_value_get(writable.clone(), runtime::string("getWriter"));
+    let writer = native_value_call_with_this(get_writer, writable, vec![], "getWriter");
+    let frame = runtime::Gc::new(NativeStreamPipelineFrame {
+        reader: Some(runtime::web_stream_get_reader(stream)),
+        destination: Some(writer),
+        callback: None,
+    });
+    native_stream_pipeline_read(frame);
+    readable
+}
+
 fn native_stream_pipeline_finish(
     frame: runtime::Gc<NativeStreamPipelineFrame>,
     failure: Option<runtime::Caught>,
 ) {
+    if frame.with(|state| state.callback.is_none()) {
+        let (reader, writer) = frame.with_mut(|state| (state.reader.take(), state.destination.take()));
+        if let Some(reader) = reader { runtime::web_reader_release(&reader); }
+        if let Some(writer) = writer {
+            let (method, args) = match failure {
+                Some(reason) => ("abort", vec![native_caught(reason)]),
+                None => ("close", vec![]),
+            };
+            let callback = native_value_get(writer.clone(), runtime::string(method));
+            native_value_call_with_this(callback, writer, args, method);
+        }
+        return;
+    }
     let (reader, callback) = frame.with_mut(|state| {
         (
             state.reader.take(),
@@ -76,6 +103,18 @@ fn native_stream_pipeline_chunk(
             .expect("js-rust: cleared stream.pipeline destination")
             .clone()
     });
+    if frame.with(|state| state.callback.is_none()) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let write = native_value_get(destination.clone(), runtime::string("write"));
+            native_value_call_with_this(write, destination, vec![native_box_web_bytes(chunk)], "write")
+        }));
+        match result {
+            Ok(NativeValue::Promise(promise)) => runtime::promise_then_traced(&promise, frame, native_stream_pipeline_written),
+            Ok(_) => native_stream_pipeline_read(frame),
+            Err(payload) => native_stream_pipeline_finish(frame, Some(runtime::caught_from_panic(payload))),
+        }
+        return;
+    }
     let completion = runtime::promise_new();
     let callback = NativeValue::PromisifyCallback(completion.clone());
     let transformed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

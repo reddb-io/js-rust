@@ -15,22 +15,19 @@ impl Lowerer<'_> {
                 loc,
             });
         }
+        // Only the operand itself undergoes ToPrimitive. A record can
+        // have callable fields, including its own valueOf and toString.
+        let represented = |ty: &Type| matches!(ty,
+            Type::Bigint | Type::Record { .. } | Type::Object { .. }
+            | Type::F64 | Type::String | Type::Bool | Type::Null
+            | Type::Undefined | Type::Symbol | Type::Dyn | Type::Caught
+        );
         for ty in [left.ty(), right.ty()] {
-            if self.native_type_contains(&ty, |ty| {
-                !matches!(
-                    ty,
-                    Type::Bigint
-                        | Type::F64
-                        | Type::String
-                        | Type::Bool
-                        | Type::Null
-                        | Type::Undefined
-                        | Type::Symbol
-                        | Type::Dyn
-                        | Type::Caught
-                        | Type::Union { .. }
-                )
-            }) {
+            let supported = match &ty {
+                Type::Union { union_id } => self.unions[*union_id].arms.iter().all(represented),
+                _ => represented(&ty),
+            };
+            if !supported {
                 return Err(self.refuse(node, "relational object ToPrimitive is not ported"));
             }
         }

@@ -60,7 +60,25 @@ fn native_weak_map_invoke(recv: &NativeValue, method: &str, args: &[NativeValue]
         }
     })
 }
+fn native_weak_set_invoke(recv: &NativeValue, method: &str, args: &[NativeValue]) -> Option<NativeValue> {
+    let table = native_weak_set_table(recv)?;
+    match method {
+        "add" => {
+            let key = args.first().cloned().unwrap_or(NativeValue::Undefined);
+            if matches!(key, NativeValue::Undefined | NativeValue::Null | NativeValue::Number(_) | NativeValue::String(_) | NativeValue::Boolean(_)) {
+                runtime::throw_type_error("Invalid value used in weak set".into());
+            }
+            native_weak_map_invoke(&table, "set", &[key, NativeValue::Boolean(true)])?;
+            Some(recv.clone())
+        }
+        "has" | "delete" => native_weak_map_invoke(&table, method, args),
+        _ => None,
+    }
+}
 fn native_emitter_method(recv: &NativeValue, method: &str) -> bool {
+    if native_weak_set_table(recv).is_some() {
+        return matches!(method, "add" | "has" | "delete");
+    }
     if native_weak_map_owner(recv).is_some() {
         return matches!(method, "get" | "set" | "has" | "delete");
     }
@@ -82,6 +100,9 @@ fn native_emitter_invoke(recv: &NativeValue, method: &str, args: &[NativeValue])
     native_emitter_invoke_impl(recv, method, args, false)
 }
 fn native_emitter_invoke_impl(recv: &NativeValue, method: &str, args: &[NativeValue], borrowed: bool) -> Option<NativeValue> {
+    if let Some(value) = native_weak_set_invoke(recv, method, args) {
+        return Some(value);
+    }
     if let Some(value) = native_weak_map_invoke(recv, method, args) {
         return Some(value);
     }

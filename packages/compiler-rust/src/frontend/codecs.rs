@@ -6,72 +6,10 @@ pub(super) const TEXT_DECODER_FATAL: &str = "\0js-rust.textDecoder.fatal";
 pub(super) const TEXT_DECODER_HANDLE: &str = "\0js-rust.textDecoder.handle";
 pub(super) const TEXT_DECODER_ENCODING: &str = "\0js-rust.textDecoder.encoding";
 
-/// WHATWG encoding labels used by the native decoder table. `-1` is UTF-8;
-/// non-negative values are the stable ids consumed by `text_decode_legacy`.
+include!("../text_decoder_labels.rs");
+
 pub(super) fn text_decoder_encoding(label: &str) -> Option<f64> {
-    let label = label
-        .trim_matches(['\u{0009}', '\u{000a}', '\u{000c}', '\u{000d}', '\u{0020}'])
-        .to_ascii_lowercase();
-    let id = match label.as_str() {
-        "unicode-1-1-utf-8" | "unicode11utf8" | "unicode20utf8" | "utf-8" | "utf8"
-        | "x-unicode20utf8" => -1,
-        "866" | "cp866" | "csibm866" | "ibm866" => 0,
-        "csisolatin2" | "iso-8859-2" | "iso-ir-101" | "iso8859-2" | "iso88592" | "iso_8859-2"
-        | "iso_8859-2:1987" | "l2" | "latin2" => 1,
-        "csisolatin3" | "iso-8859-3" | "iso-ir-109" | "iso8859-3" | "iso88593" | "iso_8859-3"
-        | "iso_8859-3:1988" | "l3" | "latin3" => 2,
-        "csisolatin4" | "iso-8859-4" | "iso-ir-110" | "iso8859-4" | "iso88594" | "iso_8859-4"
-        | "iso_8859-4:1988" | "l4" | "latin4" => 3,
-        "csisolatincyrillic" | "cyrillic" | "iso-8859-5" | "iso-ir-144" | "iso8859-5"
-        | "iso88595" | "iso_8859-5" | "iso_8859-5:1988" => 4,
-        "arabic" | "asmo-708" | "csiso88596e" | "csiso88596i" | "csisolatinarabic" | "ecma-114"
-        | "iso-8859-6" | "iso-8859-6-e" | "iso-8859-6-i" | "iso-ir-127" | "iso8859-6"
-        | "iso88596" | "iso_8859-6" | "iso_8859-6:1987" => 5,
-        "csisolatingreek" | "ecma-118" | "elot_928" | "greek" | "greek8" | "iso-8859-7"
-        | "iso-ir-126" | "iso8859-7" | "iso88597" | "iso_8859-7" | "iso_8859-7:1987"
-        | "sun_eu_greek" => 6,
-        "csiso88598e" | "csiso88598i" | "csisolatinhebrew" | "hebrew" | "iso-8859-8"
-        | "iso-8859-8-e" | "iso-8859-8-i" | "iso-ir-138" | "iso8859-8" | "iso88598"
-        | "iso_8859-8" | "iso_8859-8:1988" | "logical" | "visual" => 7,
-        "csisolatin6" | "iso-8859-10" | "iso-ir-157" | "iso8859-10" | "iso885910" | "l6"
-        | "latin6" => 8,
-        "iso-8859-13" | "iso8859-13" | "iso885913" => 9,
-        "iso-8859-14" | "iso8859-14" | "iso885914" => 10,
-        "csisolatin9" | "iso-8859-15" | "iso8859-15" | "iso885915" | "iso_8859-15" | "l9" => 11,
-        "iso-8859-16" => 12,
-        "cskoi8r" | "koi" | "koi8" | "koi8-r" | "koi8_r" => 13,
-        "koi8-ru" | "koi8-u" => 14,
-        "csmacintosh" | "mac" | "macintosh" | "x-mac-roman" => 15,
-        "dos-874" | "iso-8859-11" | "iso8859-11" | "iso885911" | "tis-620" | "windows-874" => 16,
-        "cp1250" | "windows-1250" | "x-cp1250" => 17,
-        "cp1251" | "windows-1251" | "x-cp1251" => 18,
-        "ansi_x3.4-1968" | "ascii" | "cp1252" | "cp819" | "csisolatin1" | "ibm819"
-        | "iso-8859-1" | "iso-ir-100" | "iso8859-1" | "iso88591" | "iso_8859-1"
-        | "iso_8859-1:1987" | "l1" | "latin1" | "us-ascii" | "windows-1252" | "x-cp1252" => 19,
-        "cp1253" | "windows-1253" | "x-cp1253" => 20,
-        "cp1254" | "csisolatin5" | "iso-8859-9" | "iso-ir-148" | "iso8859-9" | "iso88599"
-        | "iso_8859-9" | "iso_8859-9:1989" | "l5" | "latin5" | "windows-1254" | "x-cp1254" => 21,
-        "cp1255" | "windows-1255" | "x-cp1255" => 22,
-        "cp1256" | "windows-1256" | "x-cp1256" => 23,
-        "cp1257" | "windows-1257" | "x-cp1257" => 24,
-        "cp1258" | "windows-1258" | "x-cp1258" => 25,
-        "x-mac-cyrillic" | "x-mac-ukrainian" => 26,
-        "x-user-defined" => 27,
-        "csunicode" | "iso-10646-ucs-2" | "ucs-2" | "unicode" | "unicodefeff" | "utf-16"
-        | "utf-16le" => 28,
-        "unicodefffe" | "utf-16be" => 29,
-        "chinese" | "csgb2312" | "csiso58gb231280" | "gb18030" | "gb2312" | "gb_2312"
-        | "gb_2312-80" | "gbk" | "iso-ir-58" | "x-gbk" => 30,
-        "big5" | "big5-hkscs" | "cn-big5" | "csbig5" | "x-x-big5" => 31,
-        "cseucpkdfmtjapanese" | "euc-jp" | "x-euc-jp" => 32,
-        "csiso2022jp" | "iso-2022-jp" => 33,
-        "csshiftjis" | "ms932" | "ms_kanji" | "shift-jis" | "shift_jis" | "sjis"
-        | "windows-31j" | "x-sjis" => 34,
-        "cseuckr" | "csksc56011987" | "euc-kr" | "iso-ir-149" | "korean" | "ks_c_5601-1987"
-        | "ks_c_5601-1989" | "ksc5601" | "ksc_5601" | "windows-949" => 35,
-        _ => return None,
-    };
-    Some(id as f64)
+    lookup_text_decoder_encoding(label)
 }
 impl Lowerer<'_> {
     pub(super) fn standard_name(&self, symbol: u32, names: &[&str]) -> Option<String> {
@@ -165,14 +103,18 @@ impl Lowerer<'_> {
     }
     pub(super) fn data_view_type(&mut self, id: TypeId) -> Option<Type> {
         self.standard_name(self.checker.ty(id).symbol().0, &["DataView"])?;
+        Some(Type::Record {
+            shape_id: self.data_view_record(),
+        })
+    }
+    /// The one record layout every DataView uses.
+    pub(super) fn data_view_record(&mut self) -> usize {
         if let Some(record) = self.records.iter().find(|record| {
             record.fields.len() == 1
                 && record.fields[0].name == DATA_VIEW_STORAGE
                 && record.fields[0].r#type == Type::bytes()
         }) {
-            return Some(Type::Record {
-                shape_id: record.id,
-            });
+            return record.id;
         }
         let shape_id = self.records.len();
         self.records.push(ir::Record {
@@ -185,7 +127,7 @@ impl Lowerer<'_> {
             tuple: false,
             index_value: None,
         });
-        Some(Type::Record { shape_id })
+        shape_id
     }
     pub(super) fn is_data_view(&self, ty: &Type) -> bool {
         matches!(ty, Type::Record { shape_id } if self.records.get(*shape_id).is_some_and(|record| {
@@ -218,27 +160,65 @@ impl Lowerer<'_> {
             ));
         }
         let buffer = args[0];
-        if buffer.kind() != SyntaxKind::PropertyAccessExpression || buffer.name().text() != "buffer"
-        {
+        let projected = buffer.kind() == SyntaxKind::PropertyAccessExpression
+            && buffer.name().text() == "buffer";
+        let owner = if projected {
+            buffer.expression()
+        } else {
+            buffer
+        };
+        let source = self.checker.get_type_at_location(owner);
+        let direct = !projected
+            && self
+                .standard_name(self.checker.ty(source).symbol().0, &["ArrayBuffer"])
+                .is_some();
+        if !projected && !direct {
             return Err(self.refuse(buffer, "DataView requires a represented typed array buffer"));
         }
-        let owner = buffer.expression();
-        let source = self.checker.get_type_at_location(owner);
         if self.standard_buffer_type(source) {
             return Err(self.refuse(owner, "Buffer pool and backing ArrayBuffer are not ported"));
         }
-        let Some(owner_type @ Type::Bytes { .. }) = self.standard_byte_type(source) else {
+        let view = if projected
+            && let Some(owner_type @ Type::Bytes { .. }) = self.standard_byte_type(source)
+        {
+            let receiver = self.expected_expression(owner, owner_type)?;
+            let offsets = args[1..]
+                .iter()
+                .map(|arg| self.expected_expression(*arg, Type::F64))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.bytes_operation(node, receiver, "dataViewNew", offsets, Type::bytes())
+        } else if direct || parameter_abi::is_javascript(node) {
+            // Evaluate the buffer expression exactly once and retain its
+            // backing store so the owner and all views share writes.
+            let backing = self.expected_expression(buffer, Type::Dyn)?;
+            let mut number = |index| match args.get(index) {
+                Some(arg) => self.expected_expression(*arg, Type::F64),
+                None => Ok(Expr::NumLit {
+                    value: 0.0,
+                    spelling: None,
+                    r#type: Type::F64,
+                    loc: self.loc(node),
+                }),
+            };
+            let offset = number(1)?;
+            let length = number(2)?;
+            let has_length = Expr::BoolLit {
+                value: args.len() == 3,
+                r#type: Type::Bool,
+                loc: self.loc(node),
+            };
+            Expr::LibCall {
+                r#fn: "arrayBuffer.u8View".into(),
+                args: vec![backing, offset, has_length, length],
+                r#type: Type::bytes(),
+                loc: self.loc(node),
+            }
+        } else {
             return Err(self.refuse(
                 owner,
                 "DataView buffer owner must be a supported typed array",
             ));
         };
-        let receiver = self.expected_expression(owner, owner_type)?;
-        let offsets = args[1..]
-            .iter()
-            .map(|arg| self.expected_expression(*arg, Type::F64))
-            .collect::<Result<Vec<_>, _>>()?;
-        let view = self.bytes_operation(node, receiver, "dataViewNew", offsets, Type::bytes());
         let id = self.checker.get_type_at_location(node);
         let target = self
             .data_view_type(id)
@@ -595,6 +575,31 @@ impl Lowerer<'_> {
             ));
         }
         let source = args.first().map(|arg| self.expression(*arg)).transpose()?;
+        if parameter_abi::is_javascript(node)
+            && let Some(value) = &source
+            && matches!(value.ty(), Type::Array { elem } if *elem == Type::Dyn)
+        {
+            // An initially empty array populated through indexed writes has
+            // erased elements. Reuse the array-like copy and numeric conversion.
+            let source = self.coerce(source.unwrap(), Type::Dyn, args[0])?;
+            let absent = Expr::BoolLit {
+                value: false,
+                r#type: Type::Bool,
+                loc: self.loc(node),
+            };
+            let zero = Expr::NumLit {
+                value: 0.0,
+                spelling: None,
+                r#type: Type::F64,
+                loc: self.loc(node),
+            };
+            return Ok(Some(Expr::LibCall {
+                r#fn: "bytes.typedFromDyn".into(),
+                args: vec![source, absent.clone(), zero.clone(), absent, zero],
+                r#type: ty,
+                loc: self.loc(node),
+            }));
+        }
         if name == "Uint8Array"
             && source
                 .as_ref()

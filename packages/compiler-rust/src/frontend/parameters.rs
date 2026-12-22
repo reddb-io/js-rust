@@ -271,8 +271,25 @@ impl Lowerer<'_> {
         Ok(body)
     }
 
+    pub(super) fn javascript_flag_parameter(&self, node: Node, ty: &Type) -> bool {
+        // JavaScript callers can interchange optional numeric masks and
+        // boolean flags regardless of a JSDoc annotation. Keep the original
+        // value for equality, typeof and forwarding to other functions.
+        parameter_abi::is_javascript(node)
+            && node.initializer().is_nil()
+            && node.dot_dot_dot_token().is_nil()
+            && ((*ty == Type::Bool && !node.type_().is_nil())
+                || matches!(*ty, Type::Union { union_id } if self.unions[union_id].arms.len() == 2
+                    && self.unions[union_id].arms.iter().any(|arm| matches!(arm, Type::Bool | Type::F64))
+                    && self.unions[union_id].arms.contains(&Type::Undefined)))
+    }
+
     pub(super) fn parameter_type(&mut self, node: Node, ty: Type) -> Result<Type, String> {
         let symbol = self.parameter_symbol(node);
+        if self.javascript_flag_parameter(node, &ty) {
+            self.flag_parameters.insert(symbol);
+            return Ok(Type::Dyn);
+        }
         // A JS callback that destructures an object or enumerates its own
         // keys can receive a class instance. Projecting it to a record at
         // entry loses prototype getters and can reject the instance outright.
@@ -281,6 +298,17 @@ impl Lowerer<'_> {
             && node.initializer().is_nil()
             && (node.name().kind() == SyntaxKind::ObjectBindingPattern
                 || (symbol != 0 && self.enumerates_argument(node.parent().body(), symbol)))
+        {
+            return Ok(Type::Dyn);
+        }
+        // `{ replacer = null } = {}` declares no null-only field: like a null
+        // parameter default, it accepts whatever the caller passes.
+        if parameter_abi::is_javascript(node)
+            && node.name().kind() == SyntaxKind::ObjectBindingPattern
+            && node.name().elements().into_iter().any(|element| {
+                !element.initializer().is_nil()
+                    && element.initializer().kind() == SyntaxKind::NullKeyword
+            })
         {
             return Ok(Type::Dyn);
         }

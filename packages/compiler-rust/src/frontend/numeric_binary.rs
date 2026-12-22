@@ -379,7 +379,7 @@ impl Lowerer<'_> {
         self.ty(node).ok()
     }
 
-    fn numeric_primitive(&mut self, value: Expr, node: Node) -> Result<Expr, String> {
+    pub(super) fn numeric_primitive(&mut self, value: Expr, node: Node) -> Result<Expr, String> {
         let mut helper = Helper::new(
             "to_numeric_primitive",
             vec![Type::Dyn],

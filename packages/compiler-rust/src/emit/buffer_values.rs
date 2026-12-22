@@ -21,6 +21,13 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
         // `buf.utf8Write(...)` through an erased receiver (ssh2's protocol).
         used |= matches!(expr, Expr::DynInvoke { method, .. } if BUFFER_INTERNAL_WRITES.contains(&method.as_str()));
     });
+    // The global object carries `Buffer` only when the constructor's storage is
+    // released at exit, which is what `buffer_objects` tracks.
+    out.push_str(if module.buffer_objects {
+        "fn native_install_buffer_global(global: &NativeValue) { native_install_global(global, \"Buffer\", native_buffer_constructor_value(), false); }\n"
+    } else {
+        "fn native_install_buffer_global(_global: &NativeValue) {}\n"
+    });
     if !used {
         // No Buffer value is ever materialized; the dispatch arms are inert.
         out.push_str("fn native_buffer_static_call(_index: u8, _args: Vec<NativeValue>) -> NativeValue { unreachable!(\"Buffer values are not materialized in this program\") }\nfn native_buffer_static_name(_index: u8) -> &'static str { \"\" }\nfn native_buffer_write_dynamic(_bytes: &runtime::JsBytes<u8>, _args: Vec<NativeValue>) -> f64 { unreachable!(\"no Buffer write is reachable in this program\") }\nfn native_buffer_species() -> NativeValue { unreachable!(\"Buffer values are not materialized in this program\") }\nfn native_buffer_is_species(_value: &NativeValue) -> bool { false }\nfn native_fast_buffer_construct(_args: Vec<NativeValue>) -> NativeValue { unreachable!(\"Buffer values are not materialized in this program\") }\n");

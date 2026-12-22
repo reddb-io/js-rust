@@ -45,7 +45,7 @@ impl<'a> Emission<'a> {
             cached_namespaces |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "dyn.cachedNamespace");
             capture_errors |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "error.stack");
             capture_frames |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "error.captureStackTrace");
-            buffer_objects |= matches!(value, Expr::Intrinsic { name, .. } if matches!(name.as_str(), "global.bufferConstructor" | "global.bufferModule"));
+            buffer_objects |= matches!(value, Expr::Intrinsic { name, .. } if matches!(name.as_str(), "global.bufferConstructor" | "global.bufferModule" | "global.object"));
             lookup |= matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "function.precompiled");
             if let Expr::Closure { fn_name, .. } = value {
                 callable_functions.insert(fn_name.clone());

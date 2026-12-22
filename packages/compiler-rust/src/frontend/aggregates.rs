@@ -1407,6 +1407,28 @@ impl Lowerer<'_> {
 
     #[track_caller]
     pub(super) fn coerce(&self, value: Expr, target: Type, node: Node) -> Result<Expr, String> {
+        // A rejected promise has no fulfillment payload. When a return
+        // union has a single promise arm, instantiate reject at that arm's
+        // payload type instead of projecting a Promise<void> into it.
+        if let Type::Union { union_id } = &target
+            && let Expr::Intrinsic { name, .. } = &value
+            && name == "promise.reject"
+        {
+            let mut promises = self.unions[*union_id]
+                .arms
+                .iter()
+                .filter(|arm| matches!(arm, Type::Promise { .. }));
+            if let Some(promise) = promises.next()
+                && promises.next().is_none()
+                && &value.ty() != promise
+            {
+                let mut rejected = value;
+                if let Expr::Intrinsic { r#type, .. } = &mut rejected {
+                    *r#type = promise.clone();
+                }
+                return self.coerce(rejected, target, node);
+            }
+        }
         // When a JS value flows straight back into an erased slot, a
         // transient nominal view must not force a borrowed prototype (or
         // an alias of it) to have instance storage.
@@ -1932,7 +1954,13 @@ impl Lowerer<'_> {
                     loc: self.loc(node),
                 });
             }
-            if let Some(reason) = self.dynamic_erasure_reason(&value.ty()) {
+            // JavaScript can store a WeakSet in an untyped property. Preserve
+            // the identity of its native instance and the private weak table.
+            // Keep TypeScript's explicit erasure boundary unchanged.
+            if let Some(reason) = self.dynamic_erasure_reason(&value.ty())
+                && !(parameter_abi::is_javascript(node)
+                    && classes::weak_sets::instance(&value.ty()))
+            {
                 if std::env::var_os("JS_RUST_TRACE_ERASURE").is_some() {
                     eprintln!(
                         "js-rust: refused erasure at {}:{}..{} requested by {}: {reason}",
@@ -3336,7 +3364,9 @@ impl Lowerer<'_> {
         if value.ty() == Type::Dyn {
             if node.kind() == SyntaxKind::Identifier {
                 let symbol = self.symbol(node);
-                if self.planned_local_storage.get(&symbol) == Some(&Type::Dyn) {
+                if self.planned_local_storage.get(&symbol) == Some(&Type::Dyn)
+                    || self.flag_parameters.contains(&symbol)
+                {
                     // The native cell was widened because a nested closure
                     // assigns an erased value. TypeScript's flow view still
                     // follows the initializer-only type in JavaScript files;
@@ -4686,6 +4716,12 @@ impl Lowerer<'_> {
                                 // literal's own planned sequence type is one
                                 // arm of the union it flows into.
                                 sequence.clone()
+                            } else if parameter_abi::is_javascript(node)
+                                && spread_source.is_none()
+                                && let Some(sequence) =
+                                    self.match_literal_array_arm(node, &sequences)
+                            {
+                                sequence
                             } else {
                                 return Err(self.refuse(
                                     node,
@@ -4730,7 +4766,7 @@ impl Lowerer<'_> {
                 if node
                     .elements()
                     .into_iter()
-                    .any(|element| element.kind() == SyntaxKind::SpreadElement)
+                    .any(|element| matches!(element.kind(), SyntaxKind::SpreadElement | SyntaxKind::OmittedExpression))
                 {
                     let value = self.array_spread_literal(node, array)?;
                     return self.coerce(value, target, node);
@@ -5319,6 +5355,75 @@ impl Lowerer<'_> {
             r#type: Type::Union { union_id },
             loc: self.loc(node),
         }))
+    }
+
+    // A heterogeneous row may acquire fresh record/union ids through contextual
+    // typing. Every arm that admits all elements is a valid representation of the
+    // literal, so take the first one in declared order.
+    fn match_literal_array_arm(&mut self, node: Node, sequences: &[Type]) -> Option<Type> {
+        let elements = node
+            .elements()
+            .into_iter()
+            .map(|item| self.ty(item).ok())
+            .collect::<Option<Vec<_>>>()?;
+        // Prefer exact layouts. The checker's subtype reduction drops an object
+        // type that differs in extra or optional keys, so a second pass lets a
+        // record arm admit it; the record keeps its identity and own properties.
+        [false, true].into_iter().find_map(|wider| {
+            let found = sequences.iter().find(|arm| {
+                let Type::Array { elem } = arm else {
+                    return false;
+                };
+                elements
+                    .iter()
+                    .all(|source| self.row_type_fits(source, elem, wider, 0))
+            });
+            found.cloned()
+        })
+    }
+
+    fn admits_undefined(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Dyn | Type::Undefined => true,
+            Type::Union { union_id } => self.unions[*union_id].arms.contains(&Type::Undefined),
+            _ => false,
+        }
+    }
+
+    // A nested union must fit in its entirety. A single shared element (for
+    // instance a record in both [record, bool] and [record, string]) is insufficient.
+    fn row_type_fits(&self, source: &Type, target: &Type, wider: bool, depth: usize) -> bool {
+        if source == target {
+            return true;
+        }
+        if depth >= 16 {
+            return false;
+        }
+        let fits = |a: &Type, b: &Type| self.row_type_fits(a, b, wider, depth + 1);
+        match (source, target) {
+            (Type::Union { union_id }, _) => self.unions[*union_id]
+                .arms
+                .iter()
+                .all(|arm| fits(arm, target)),
+            (_, Type::Union { union_id }) => self.unions[*union_id]
+                .arms
+                .iter()
+                .any(|arm| fits(source, arm)),
+            (Type::Array { elem: a }, Type::Array { elem: b }) => fits(a, b),
+            (Type::Record { shape_id: a }, Type::Record { shape_id: b }) if wider => {
+                let (a, b) = (&self.records[*a], &self.records[*b]);
+                !a.tuple
+                    && !b.tuple
+                    && b.index_value.is_none()
+                    && b.fields.iter().all(|field| {
+                        match a.fields.iter().find(|own| own.name == field.name) {
+                            Some(own) => fits(&own.r#type, &field.r#type),
+                            None => self.admits_undefined(&field.r#type),
+                        }
+                    })
+            }
+            _ => flow_shape_distance(source, target, &self.records, &self.unions, depth) == 0,
+        }
     }
 
     // An inferred array element type can merge unrelated object literals. A
@@ -6535,6 +6640,9 @@ impl Lowerer<'_> {
         }
         if matches!(obj.ty(), Type::Map { .. }) && node.name().text() == "size" {
             return self.map_intrinsic(node, obj, "size", vec![]);
+        }
+        if let Some(value) = self.byte_subclass_property(&obj, node)? {
+            return Ok(value);
         }
         if node.name().text() == "size" && self.map_subclass_member(&obj.ty(), "size") {
             let storage = self.map_subclass_storage(obj, node.expression())?;

@@ -31,6 +31,10 @@ impl runtime::NativeDeleteValue for NativeValue {
         );
     }
     out.push_str(r#"
+            Self::Regex(regex) => {
+                if *key == "lastIndex" { return D::NonConfigurable("[object RegExp]"); }
+                native_regex_properties(regex).delete_own_property(key)
+            }
             Self::Promise(promise) => {
                 runtime::promise_own_delete(promise, &native_promise_data_key(key));
                 D::Deleted

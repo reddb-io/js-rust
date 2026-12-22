@@ -493,6 +493,14 @@ impl Lowerer<'_> {
                 "nullish assignment currently requires a public dynamic property",
             ));
         }
+        self.short_circuit_property_assignment(node, operand)
+    }
+
+    fn short_circuit_property_assignment(
+        &mut self,
+        node: Node,
+        operand: Node,
+    ) -> Result<Expr, String> {
         let receiver = self.expression(operand.expression())?;
         let receiver = self.live_member_receiver(operand.expression(), receiver);
         let receiver = self.coerce(receiver, Type::Dyn, operand.expression())?;
@@ -522,21 +530,33 @@ impl Lowerer<'_> {
         let mut assigned = Vec::new();
         let right = self.update_temp(right, &mut assigned, node.right());
         assigned.push(self.checked_dynamic_property_set(node, receiver, key, right.clone())?);
-        let selected = Expr::Ternary {
-            cond: Box::new(Expr::DynTest {
+        let assign = match node.operator_token().kind() {
+            SyntaxKind::QuestionQuestionEqualsToken => Expr::DynTest {
                 value: Box::new(old.clone()),
                 test: "nullish".into(),
                 negated: false,
                 r#type: Type::Bool,
                 loc: self.loc(node.left()),
-            }),
-            then: Box::new(Expr::Sequence {
+            },
+            SyntaxKind::BarBarEqualsToken | SyntaxKind::AmpersandAmpersandEqualsToken =>
+                self.condition(old.clone(), operand)?,
+            _ => unreachable!(),
+        };
+        let write = Expr::Sequence {
                 stmts: assigned,
                 result: Box::new(right),
                 r#type: Type::Dyn,
                 loc: self.loc(node.right()),
-            }),
-            else_: Box::new(old),
+            };
+        let (then, else_) = if node.operator_token().kind() == SyntaxKind::BarBarEqualsToken {
+            (old, write)
+        } else {
+            (write, old)
+        };
+        let selected = Expr::Ternary {
+            cond: Box::new(assign),
+            then: Box::new(then),
+            else_: Box::new(else_),
             r#type: Type::Dyn,
             loc: self.loc(node),
         };
@@ -854,6 +874,15 @@ impl Lowerer<'_> {
 
     pub(super) fn logical_assignment_expression(&mut self, node: Node) -> Result<Expr, String> {
         let operand = primitives::primitive_source(node.left());
+        if matches!(
+            operand.kind(),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) && !operand.flags().intersects(NodeFlags::OPTIONAL_CHAIN)
+            && (operand.kind() != SyntaxKind::PropertyAccessExpression
+                || operand.name().kind() != SyntaxKind::PrivateIdentifier)
+        {
+            return self.short_circuit_property_assignment(node, operand);
+        }
         if operand.kind() != SyntaxKind::Identifier {
             return Err(self.refuse(
                 node,
@@ -1868,7 +1897,10 @@ impl Lowerer<'_> {
                     // `static getNextId() { return this.nextId++; }` (grpc-js's
                     // BackoffTimeout): a JavaScript class value keeps its
                     // static data in the constructor's own property store.
-                    let obj = if matches!(obj.ty(), Type::Classval { .. })
+                    let expando = matches!(obj.ty(), Type::Record { shape_id }
+                        if !self.enum_shape(shape_id) && !self.callables.contains_key(&shape_id)
+                            && !self.records[shape_id].fields.iter().any(|f| f.name == name));
+                    let obj = if (matches!(obj.ty(), Type::Classval { .. }) || expando)
                         && parameter_abi::is_javascript(node)
                         && operand.kind() == SyntaxKind::PropertyAccessExpression
                     {
@@ -1989,7 +2021,11 @@ impl Lowerer<'_> {
         let numeric = flow_number
             || storage == Type::F64
             || matches!(&storage, Type::Union { union_id } if self.unions[*union_id].arms.contains(&Type::F64) && self.unions[*union_id].arms.iter().all(|arm| matches!(arm, Type::F64 | Type::Undefined)));
-        if !numeric {
+        let mixed = matches!(&storage, Type::Union { union_id }
+            if self.unions[*union_id].arms.contains(&Type::Bigint)
+            && self.unions[*union_id].arms.contains(&Type::F64)
+            && self.unions[*union_id].arms.iter().all(|arm| matches!(arm, Type::F64 | Type::Bigint | Type::Undefined)));
+        if !numeric && !mixed {
             let storage = match &storage {
                 Type::Union { union_id } => {
                     format!("union u{union_id} {:?}", self.unions[*union_id].arms)
@@ -1998,25 +2034,78 @@ impl Lowerer<'_> {
             };
             return Err(self.refuse(node, &format!("updates require number or undefined-capable numeric storage; found {storage}; other ToNumeric domains are not ported")));
         }
-        let old = self.primitive_number(value, node)?;
-        let old = self.update_temp(old, &mut stmts, node);
-        let new = Expr::Bin {
-            op: if node.operator() == SyntaxKind::PlusPlusToken {
+        let (old, new) = if mixed {
+            // Keep the live numeric tag through the read, update and write.
+            // The old value of an undefined cell is NaN, even for postfix.
+            let raw = self.coerce(value, Type::Dyn, node)?;
+            let converted = self.numeric_primitive(raw, node)?;
+            let converted = self.update_temp(converted, &mut stmts, node);
+            let ty = self
+                .intern_union(vec![Type::F64, Type::Bigint])
+                .expect("number and bigint are distinct");
+            let old = self.coerce(converted.clone(), ty.clone(), node)?;
+            let old = self.update_temp(old, &mut stmts, node);
+            let one = self.bigint_operation(
+                "bigint.parse",
+                vec![Expr::StrLit {
+                    value: "1".into(),
+                    r#type: Type::String,
+                    loc: loc.clone(),
+                }],
+                node,
+            );
+            let unit = Expr::Ternary {
+                cond: Box::new(Expr::DynTest {
+                    value: Box::new(converted),
+                    test: "bigint".into(),
+                    negated: false,
+                    r#type: Type::Bool,
+                    loc: loc.clone(),
+                }),
+                then: Box::new(self.coerce(one, ty.clone(), node)?),
+                else_: Box::new(self.coerce(
+                    Expr::NumLit {
+                        value: 1.0,
+                        spelling: None,
+                        r#type: Type::F64,
+                        loc: loc.clone(),
+                    },
+                    ty.clone(),
+                    node,
+                )?),
+                r#type: ty,
+                loc: loc.clone(),
+            };
+            let op = if node.operator() == SyntaxKind::PlusPlusToken {
                 "+"
             } else {
                 "-"
-            }
-            .into(),
-            left: Box::new(old.clone()),
-            right: Box::new(Expr::NumLit {
-                value: 1.0,
-                spelling: None,
+            };
+            let new = self.numeric_binary_at(old.clone(), unit, op, node, [operand; 2])?;
+            (old, new)
+        } else {
+            let old = self.primitive_number(value, node)?;
+            let old = self.update_temp(old, &mut stmts, node);
+            let new = Expr::Bin {
+                op: if node.operator() == SyntaxKind::PlusPlusToken {
+                    "+"
+                } else {
+                    "-"
+                }
+                .into(),
+                left: Box::new(old.clone()),
+                right: Box::new(Expr::NumLit {
+                    value: 1.0,
+                    spelling: None,
+                    r#type: Type::F64,
+                    loc: loc.clone(),
+                }),
                 r#type: Type::F64,
                 loc: loc.clone(),
-            }),
-            r#type: Type::F64,
-            loc: loc.clone(),
+            };
+            (old, new)
         };
+        let result_type = new.ty();
         let new = self.update_temp(new, &mut stmts, node);
         let stored = self.coerce(new.clone(), storage, node)?;
         let write = match target {
@@ -2065,7 +2154,7 @@ impl Lowerer<'_> {
             } else {
                 new
             }),
-            r#type: Type::F64,
+            r#type: result_type,
             loc,
         })
     }

@@ -13,23 +13,93 @@ fn native_abort_controller_new() -> NativeValue {
     }))
 }
 
-fn native_transform_stream_new() -> NativeValue {
-    let readable = runtime::web_stream_empty(runtime::bytes_empty::<u8>());
-    let writable = NativeValue::Object(runtime::Gc::new(NativeMap {
-        null_prototype: false,
-        symbol_properties: None,
-        entries: Vec::new(),
+fn native_text_decoder_label(value: NativeValue) -> f64 {
+    if matches!(value, NativeValue::Undefined) { return -1.0; }
+    let text = native_value_string(value);
+    let label = text.to_utf8_lossy();
+    lookup_text_decoder_encoding(&label).unwrap_or_else(|| {
+        runtime::throw_range_error_code(
+            format!("The \"{label}\" encoding is not supported"),
+            "ERR_ENCODING_NOT_SUPPORTED",
+        )
+    })
+}
+
+fn native_transform_stream_new(source: NativeValue) -> NativeValue {
+    let readable = runtime::web_stream_manual();
+    let controller = NativeValue::WebBytesController(readable.clone());
+    let state = NativeValue::Object(runtime::Gc::new(NativeMap {
+        null_prototype: true, symbol_properties: None,
+        entries: vec![
+            (runtime::string("source"), source.clone()),
+            (runtime::string("controller"), controller.clone()),
+        ],
         hash_index: NativeHashIndex::default(),
     }));
+    let sink = NativeValue::Object(runtime::Gc::new(NativeMap {
+        null_prototype: true, symbol_properties: None,
+        entries: vec![
+            (runtime::string("write"), NativeValue::WritableMethod(Box::new(state.clone()), 4)),
+            (runtime::string("close"), NativeValue::WritableMethod(Box::new(state.clone()), 5)),
+            (runtime::string("abort"), NativeValue::WritableMethod(Box::new(state), 6)),
+        ],
+        hash_index: NativeHashIndex::default(),
+    }));
+    if !matches!(source, NativeValue::Undefined) {
+        let start = native_value_get(source.clone(), runtime::string("start"));
+        if !matches!(start, NativeValue::Undefined) {
+            let result = native_value_call_with_this(start, source, vec![controller], "TransformStream start");
+            if let NativeValue::Promise(promise) = result {
+                let started = runtime::promise_view_map(&promise, |_| runtime::bytes_empty());
+                runtime::web_stream_start(&readable, &started);
+            }
+        }
+    }
     NativeValue::Object(runtime::Gc::new(NativeMap {
         null_prototype: false,
         symbol_properties: None,
         entries: vec![
             (runtime::string("readable"), NativeValue::WebBytesStream(readable)),
-            (runtime::string("writable"), writable),
+            (runtime::string("writable"), native_writable_stream_new(sink)),
         ],
         hash_index: NativeHashIndex::default(),
     }))
+}
+
+fn native_transform_sink(state: NativeValue, method: u8, mut args: Vec<NativeValue>) -> NativeValue {
+    let source = native_value_get(state.clone(), runtime::string("source"));
+    let controller = native_value_get(state, runtime::string("controller"));
+    let NativeValue::WebBytesController(stream) = &controller else { unreachable!() };
+    if method == 6 {
+        runtime::web_stream_error(stream, runtime::caught_value(args.pop().unwrap_or(NativeValue::Undefined)));
+        return NativeValue::Undefined;
+    }
+    let name = if method == 4 { "transform" } else { "flush" };
+    let callback = if matches!(source, NativeValue::Undefined) { NativeValue::Undefined }
+        else { native_value_get(source.clone(), runtime::string(name)) };
+    let result = if matches!(callback, NativeValue::Undefined) {
+        if method == 4 {
+            let bytes = native_fetch_body_bytes(args.pop().unwrap_or(NativeValue::Undefined))
+                .unwrap_or_else(|| runtime::throw_type_error("Expected a byte chunk".into()));
+            runtime::web_stream_enqueue(stream, bytes);
+        }
+        NativeValue::Undefined
+    } else {
+        args.push(controller.clone());
+        native_value_call_with_this(callback, source, args, name)
+    };
+    if method == 5 {
+        if let NativeValue::Promise(promise) = &result {
+            runtime::promise_then_traced(promise, stream.clone(), |stream, outcome| match outcome {
+                Ok(_) if runtime::web_stream_readable(&stream) => runtime::web_stream_close(&stream),
+                Err(error) => runtime::web_stream_error(&stream, error),
+                _ => {}
+            });
+        } else if runtime::web_stream_readable(stream) {
+            runtime::web_stream_close(stream);
+        }
+    }
+    result
 }
 
 fn native_abort_signal_static(method: u8, args: Vec<NativeValue>) -> NativeValue {

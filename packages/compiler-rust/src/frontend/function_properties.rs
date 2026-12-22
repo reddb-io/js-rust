@@ -25,7 +25,44 @@ pub(super) fn metadata(node: Node) -> Option<ir::FunctionMetadata> {
         name: js_function_name(node)?,
         length: js_function_length(node),
         ordinary_prototype: ordinary_prototype(node),
+        source: js_function_source(node),
     })
+}
+
+/// The function's own spelling, without the declaration modifiers that are
+/// not part of it (`export default function f() {}` is `function f() {}`).
+fn js_function_source(node: Node) -> String {
+    if matches!(
+        node.kind(),
+        SyntaxKind::PropertyAssignment
+            | SyntaxKind::VariableDeclaration
+            | SyntaxKind::PropertyDeclaration
+    ) && !node.initializer().is_nil()
+    {
+        return js_function_source(primitives::primitive_source(node.initializer()));
+    }
+    let text = source_frontend::scanner_util::get_source_text_of_node_from_source_file(
+        get_source_file_of_node(node),
+        node,
+        false,
+    );
+    let mut text = &text[..];
+    while let Some(rest) = [
+        "export",
+        "default",
+        "static",
+        "public",
+        "private",
+        "protected",
+    ]
+    .iter()
+    .find_map(|modifier| {
+        text.strip_prefix(modifier)
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+    }) {
+        text = rest.trim_start();
+    }
+    text.to_string()
 }
 
 /// Count source parameters before the first initializer or rest parameter.
@@ -162,11 +199,11 @@ impl Lowerer<'_> {
 
     pub(super) fn function_data_key(&mut self, node: Node, key: &str) -> Result<(), String> {
         self.constructor_property_guard(node)?;
-        // `Codegen.toString = toString` (@protobufjs/codegen): a JavaScript
-        // function's own data property shadows Function.prototype.toString.
+        // Assignment can shadow writable Function.prototype members. Preserve
+        // the function's own property instead of treating the write as a call.
         let parent = node.parent();
         if parameter_abi::is_javascript(node)
-            && matches!(key, "toString" | "valueOf")
+            && matches!(key, "toString" | "valueOf" | "bind" | "call" | "apply")
             && parent.kind() == SyntaxKind::BinaryExpression
             && parent.operator_token().kind() == SyntaxKind::EqualsToken
             && parent.left() == node
@@ -202,7 +239,9 @@ impl Lowerer<'_> {
     // Only read sites may access the non-writable function metadata. A key
     // in Object.assign or a delete target must still use function_data_key.
     pub(super) fn function_read_key(&mut self, member: Node, key: &str) -> Result<(), String> {
-        if matches!(key, "name" | "length") {
+        if matches!(key, "name" | "length")
+            || (parameter_abi::is_javascript(member) && matches!(key, "bind" | "call" | "apply"))
+        {
             return self.constructor_property_guard(member);
         }
         self.function_data_key(member, key)

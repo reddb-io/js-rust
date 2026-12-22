@@ -247,7 +247,7 @@ fn native_value_method(recv: NativeValue, method: &str) -> NativeValue {
         return recv;
     }
     if matches!(&recv, NativeValue::WebBytesController(_))
-        && matches!(method, "enqueue" | "close" | "error")
+        && matches!(method, "enqueue" | "close" | "error" | "terminate")
     {
         return recv;
     }
@@ -461,6 +461,7 @@ fn native_value_invoke(
                 NativeValue::TextDecoderStream(decoder) => {
                     NativeValue::WebTextStream(runtime::web_text_decoder_stream(stream, *decoder))
                 }
+                NativeValue::Object(_) => native_pipe_transform(stream, args[0].clone()),
                 _ => runtime::throw_type_error(
                     "ReadableStream.pipeThrough requires a native TransformStream".into(),
                 ),
@@ -498,7 +499,7 @@ fn native_value_invoke(
                 runtime::web_stream_enqueue(stream, bytes);
                 NativeValue::Undefined
             }
-            "close" if args.is_empty() => {
+            "close" | "terminate" if args.is_empty() => {
                 runtime::web_stream_close(stream);
                 NativeValue::Undefined
             }

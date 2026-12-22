@@ -51,6 +51,22 @@ pub(super) fn apis() -> Vec<Api> {
     ];
     entries.push(Api::native(
         "process",
+        "geteuid",
+        Lowering::Direct,
+        vec![call!("process.geteuid", [], Type::F64, "process_geteuid")],
+        "Zero-argument native effective Unix user id call; the function property is undefined for Windows targets so ordinary presence guards retain Node semantics",
+        &["tests/corpus/rust-native-process/ids.cjs"],
+    ));
+    entries.push(Api::native(
+        "process",
+        "getegid",
+        Lowering::Direct,
+        vec![call!("process.getegid", [], Type::F64, "process_getegid")],
+        "Zero-argument native effective Unix group id call; the function property is undefined for Windows targets so ordinary presence guards retain Node semantics",
+        &["tests/corpus/rust-native-process/ids.cjs"],
+    ));
+    entries.push(Api::native(
+        "process",
         "getuid",
         Lowering::Direct,
         vec![call!("process.getuid", [], Type::F64, "process_getuid")],
@@ -185,6 +201,29 @@ pub(super) fn apis() -> Vec<Api> {
         entry.access = Access::Property;
         entries.push(entry);
     }
+    entries.push(Api::native(
+        "process",
+        "setSourceMapsEnabled",
+        Lowering::Direct,
+        vec![call!("process.setSourceMapsEnabled", [Type::Bool], Type::Void, "process_set_source_maps_enabled")],
+        "Stores the source-map preference for boolean arguments. Native frames have no JavaScript source maps to remap",
+        &["tests/corpus/rust-native-process/source-maps.cjs"],
+    ));
+    let mut source_maps = Api::native(
+        "process",
+        "sourceMapsEnabled",
+        Lowering::Property,
+        vec![call!(
+            "process.sourceMapsEnabled",
+            [],
+            Bool,
+            "process_source_maps_enabled"
+        )],
+        "Reads the current source-map preference",
+        &["tests/corpus/rust-native-process/source-maps.cjs"],
+    );
+    source_maps.access = Access::Property;
+    entries.push(source_maps);
     let mut pid = Api::native(
         "process",
         "pid",

@@ -90,6 +90,7 @@ impl Lowerer<'_> {
             Type::Dyn
                 | Type::Func { .. }
                 | Type::Classval { .. }
+                | Type::Regex
                 | Type::Object { .. }
                 | Type::String
                 | Type::F64
@@ -124,7 +125,11 @@ impl Lowerer<'_> {
         } else {
             let source = member.argument_expression();
             let value = self.primitive_operand(source)?;
-            if matches!(value.ty(), Type::Dyn | Type::Symbol) {
+            if matches!(value.ty(), Type::Dyn | Type::Symbol)
+                || (parameter_abi::is_javascript(node)
+                    && matches!(value.ty(), Type::Union { .. })
+                    && self.dynamic_erasure_reason(&value.ty()).is_none())
+            {
                 let key = self.coerce(value, Type::Dyn, source)?;
                 self.ensure_exception_classes(node)?;
                 return Ok(Expr::LibCall {

@@ -559,6 +559,7 @@ pub fn execution_view(mut options: ProgramOptions) -> &'static source_frontend::
                     }
                 }
             }
+            roots.extend(crate::frontend::commonjs::joined_json_inputs(file));
             // `const require = createRequire(import.meta.url)`: load each
             // literal request resolvable from this file.
             for name in crate::frontend::commonjs::created_require_requests(file) {

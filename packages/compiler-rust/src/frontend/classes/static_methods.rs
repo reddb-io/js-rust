@@ -105,9 +105,16 @@ impl Lowerer<'_> {
             return Ok(None);
         };
         let definition = self.classes.definitions[index].clone();
-        if definition.node.is_nil()
-            || definition.token.is_none()
-            || self.symbol(receiver) != self.symbol(definition.node.name())
+        if definition.node.is_nil() {
+            return Ok(None);
+        }
+        let expression_binding = parameter_abi::is_javascript(receiver)
+            && definition.node.kind() == SyntaxKind::ClassExpression
+            && definition.node.parent().kind() == SyntaxKind::VariableDeclaration
+            && self.symbol(receiver) == self.symbol(definition.node.parent().name());
+        if !expression_binding
+            && (definition.token.is_none()
+                || self.symbol(receiver) != self.symbol(definition.node.name()))
         {
             return Ok(None);
         }
@@ -140,7 +147,11 @@ impl Lowerer<'_> {
         let result = self.static_closure(index, owner, method, name, site)?;
         Ok(Some(Expr::Sequence {
             stmts: vec![Stmt::Expression {
-                expr: self.read_class_token(definition.token.as_ref().unwrap(), receiver),
+                expr: if expression_binding {
+                    self.expression(receiver)?
+                } else {
+                    self.read_class_token(definition.token.as_ref().unwrap(), receiver)
+                },
                 loc: self.loc(receiver),
             }],
             r#type: result.ty(),
@@ -237,6 +248,84 @@ impl Lowerer<'_> {
         else {
             return Ok(Vec::new());
         };
+        self.install_static_methods(index, node, Some(&names), None)
+    }
+
+    /// Whether a static method lowers as a standalone function: it reads no
+    /// `this` or `super`, and every binding it uses is its own or the module's.
+    pub(super) fn self_contained_static(&mut self, method: Node) -> bool {
+        fn own_or_module(declaration: Node, method: Node) -> bool {
+            let mut owner = declaration.parent();
+            while !owner.is_nil() && owner.kind() != SyntaxKind::SourceFile {
+                if owner == method {
+                    return true;
+                }
+                if matches!(
+                    owner.kind(),
+                    SyntaxKind::FunctionDeclaration
+                        | SyntaxKind::FunctionExpression
+                        | SyntaxKind::ArrowFunction
+                        | SyntaxKind::MethodDeclaration
+                        | SyntaxKind::Constructor
+                        | SyntaxKind::ClassExpression
+                ) && !method_descendant(owner, method)
+                {
+                    return false;
+                }
+                owner = owner.parent();
+            }
+            declaration.kind() != SyntaxKind::ClassExpression
+        }
+        fn method_descendant(node: Node, method: Node) -> bool {
+            let mut current = node.parent();
+            while !current.is_nil() {
+                if current == method {
+                    return true;
+                }
+                current = current.parent();
+            }
+            false
+        }
+        fn visit(lowerer: &mut Lowerer<'_>, node: Node, method: Node) -> bool {
+            if node.kind() == SyntaxKind::SuperKeyword {
+                return false;
+            }
+            let parent = node.parent();
+            let property_name = matches!(
+                parent.kind(),
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::PropertyAssignment
+            ) && parent.name() == node;
+            if node.kind() == SyntaxKind::Identifier && !property_name {
+                let symbol = lowerer.symbol(node);
+                if symbol != 0 {
+                    let declaration = lowerer
+                        .checker
+                        .sym(source_frontend::prelude::SymbolId(symbol))
+                        .value_declaration;
+                    if !declaration.is_nil() && !own_or_module(declaration, method) {
+                        return false;
+                    }
+                }
+            }
+            let mut contained = true;
+            node.for_each_child(&mut |child| {
+                contained = contained && visit(lowerer, child, method);
+                !contained
+            });
+            contained
+        }
+        !receivers::reads_this(method) && visit(self, method.body(), method)
+    }
+
+    /// Defines static methods as class properties for dynamic reads. `names`
+    /// limits the methods, `receiver` is a runtime class identity.
+    pub(super) fn install_static_methods(
+        &mut self,
+        index: usize,
+        node: Node,
+        names: Option<&HashSet<String>>,
+        receiver: Option<Expr>,
+    ) -> Result<Vec<Stmt>, String> {
         let mut body = Vec::new();
         for method in node.members() {
             if method.kind() != SyntaxKind::MethodDeclaration
@@ -245,14 +334,19 @@ impl Lowerer<'_> {
                     method.name().kind(),
                     SyntaxKind::Identifier | SyntaxKind::StringLiteral
                 )
-                || !names.contains(method.name().text())
+                || names.is_some_and(|names| !names.contains(method.name().text()))
                 || method.body().is_nil()
+                // Without a demanded name, install only what lowers alone.
+                || (names.is_none() && !self.self_contained_static(method))
             {
                 continue;
             }
             let name = method.name().text().to_string();
             let loc = self.loc(method);
-            let class = self.class_ref(index, method, None)?;
+            let class = match &receiver {
+                Some(receiver) => receiver.clone(),
+                None => self.class_ref(index, method, None)?,
+            };
             let callable = self.static_closure(index, index, method, name.clone(), method)?;
             let text = |value: String| Expr::StrLit {
                 value,
@@ -424,6 +518,11 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let receiver = member.expression();
+        // A new expression produces an instance even when there is also
+        // a static method with the same name as the instance method.
+        if receiver.kind() == SyntaxKind::NewExpression {
+            return Ok(None);
+        }
         let Some(index) = self.class_symbol(receiver) else {
             return Ok(None);
         };

@@ -3,6 +3,35 @@ use super::*;
 use helpers::Helper;
 
 impl Lowerer<'_> {
+    fn erased_array_callback(node: Node, values: &[Expr]) -> bool {
+        parameter_abi::is_javascript(node)
+            && values
+                .get(1)
+                .is_some_and(|callback| callback.ty() == Type::Dyn)
+    }
+
+    fn check_array_callback(helper: &mut Helper) {
+        // Bound callbacks can have erased signatures. Validate before
+        // iterating so even an empty or sparse array rejects a non-callable.
+        if helper.param(1).r#type == Type::Dyn {
+            helper.function.body.push(Stmt::If {
+                cond: Expr::DynTest {
+                    value: Box::new(helper.read(&helper.param(1))),
+                    test: "function".into(),
+                    negated: true,
+                    r#type: Type::Bool,
+                    loc: helper.loc(),
+                },
+                then: vec![numeric_binary::numeric_type_error(
+                    "callback is not a function",
+                    helper.loc(),
+                )],
+                else_: None,
+                loc: helper.loc(),
+            });
+        }
+    }
+
     pub(super) fn array_at(&mut self, node: Node) -> Result<Expr, String> {
         let member = node.expression();
         let symbol = self.symbol(member.name());
@@ -392,7 +421,10 @@ impl Lowerer<'_> {
     /// mutations of later indices. Its callback result is intentionally
     /// discarded and the standard declaration exposes a void result.
     fn array_for_each_values(&mut self, node: Node, values: Vec<Expr>) -> Result<Expr, String> {
-        if !(2..=3).contains(&values.len()) || !matches!(values[1].ty(), Type::Func { .. }) {
+        if !(2..=3).contains(&values.len())
+            || (!Self::erased_array_callback(node, &values)
+                && !matches!(values[1].ty(), Type::Func { .. }))
+        {
             return Err(self.refuse(
                 node,
                 "array.forEach requires a represented native callback and optional thisArg",
@@ -405,6 +437,7 @@ impl Lowerer<'_> {
             Type::Void,
             self.loc(node),
         );
+        Self::check_array_callback(&mut helper);
         let array = helper.param(0);
         let length = helper.local("initial length", Type::F64, false);
         let index = helper.local("index", Type::F64, true);
@@ -1141,7 +1174,8 @@ impl Lowerer<'_> {
         values: Vec<Expr>,
         method: &str,
     ) -> Result<Expr, String> {
-        if values.len() < 2 || !matches!(values[1].ty(), Type::Func { .. }) {
+        let erased = Self::erased_array_callback(node, &values);
+        if !erased && (values.len() < 2 || !matches!(values[1].ty(), Type::Func { .. })) {
             return Err(self.refuse(
                 node,
                 &format!("array.{method} requires a represented native callback"),
@@ -1158,6 +1192,7 @@ impl Lowerer<'_> {
         let array = helper.param(0);
         let length = helper.local("initial length", Type::F64, false);
         let index = helper.local("index", Type::F64, true);
+        Self::check_array_callback(&mut helper);
         helper.declare(&length, helper.length(&array));
         helper.declare(&index, helper.number(0.0));
         let array_value = self.coerce(helper.read(&array), Type::Dyn, node)?;

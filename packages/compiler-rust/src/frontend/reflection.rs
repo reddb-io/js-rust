@@ -575,19 +575,25 @@ impl Lowerer<'_> {
         }
         let has_getter = args[2].kind() == SyntaxKind::ObjectLiteralExpression
             && args[2].properties().into_iter().any(|property| {
-                property.name().text() == "get"
-                    && matches!(
-                        property.kind(),
-                        SyntaxKind::MethodDeclaration | SyntaxKind::PropertyAssignment
-                    )
+                matches!(
+                    property.kind(),
+                    SyntaxKind::MethodDeclaration
+                        | SyntaxKind::PropertyAssignment
+                        | SyntaxKind::ShorthandPropertyAssignment
+                ) && matches!(
+                    property.name().kind(),
+                    SyntaxKind::Identifier | SyntaxKind::StringLiteral
+                ) && property.name().text() == "get"
             });
         let has_setter = args[2].kind() == SyntaxKind::ObjectLiteralExpression
             && args[2].properties().into_iter().any(|property| {
-                property.name().text() == "set"
-                    && matches!(
-                        property.kind(),
-                        SyntaxKind::MethodDeclaration | SyntaxKind::PropertyAssignment
-                    )
+                matches!(
+                    property.kind(),
+                    SyntaxKind::MethodDeclaration | SyntaxKind::PropertyAssignment
+                ) && matches!(
+                    property.name().kind(),
+                    SyntaxKind::Identifier | SyntaxKind::StringLiteral
+                ) && property.name().text() == "set"
             });
         if has_getter && has_setter {
             return self.object_define_accessor(node, args).map(Some);
@@ -611,7 +617,35 @@ impl Lowerer<'_> {
                         "writable" | "enumerable" | "configurable"
                     )
             });
-        if args[2].kind() != SyntaxKind::ObjectLiteralExpression || attribute_only {
+        let computed_attributes = parameter_abi::is_javascript(node)
+            && args[2].kind() == SyntaxKind::ObjectLiteralExpression
+            && args[2].properties().into_iter().any(|property| {
+                matches!(
+                    property.kind(),
+                    SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment
+                ) && matches!(
+                    property.name().kind(),
+                    SyntaxKind::Identifier | SyntaxKind::StringLiteral
+                ) && matches!(
+                    property.name().text(),
+                    "writable" | "enumerable" | "configurable"
+                ) && (property.kind() == SyntaxKind::ShorthandPropertyAssignment
+                    || !matches!(
+                        property.initializer().kind(),
+                        SyntaxKind::TrueKeyword | SyntaxKind::FalseKeyword
+                    ))
+            });
+        let spread_descriptor = parameter_abi::is_javascript(node)
+            && args[2].kind() == SyntaxKind::ObjectLiteralExpression
+            && args[2]
+                .properties()
+                .into_iter()
+                .any(|p| p.kind() == SyntaxKind::SpreadAssignment);
+        if args[2].kind() != SyntaxKind::ObjectLiteralExpression
+            || attribute_only
+            || computed_attributes
+            || spread_descriptor
+        {
             let target = self.descriptor_target(args[0])?;
             let target = if target.ty() != Type::Dyn
                 && parameter_abi::is_javascript(node)
@@ -627,18 +661,22 @@ impl Lowerer<'_> {
                     "dynamic property descriptors require an erased ordinary object",
                 ));
             }
-            let key = self.expression(args[1])?;
-            if !matches!(key.ty(), Type::String | Type::Symbol | Type::Dyn) {
-                return Err(self.refuse(
-                    args[1],
-                    "dynamic property descriptor keys require a string or symbol",
-                ));
-            }
-            let key = self.coerce(key, Type::Dyn, args[1])?;
+            let key = if parameter_abi::is_javascript(node) {
+                self.lower_reflected_property_key(args[1])?
+            } else {
+                let key = self.expression(args[1])?;
+                if !matches!(key.ty(), Type::String | Type::Symbol | Type::Dyn) {
+                    return Err(self.refuse(
+                        args[1],
+                        "dynamic property descriptor keys require a string or symbol",
+                    ));
+                }
+                self.coerce(key, Type::Dyn, args[1])?
+            };
             let descriptor = self.expression(args[2])?;
             let descriptor = self.coerce(descriptor, Type::Dyn, args[2])?;
             return Ok(Some(Expr::LibCall {
-                r#fn: "dyn.defineOrdinaryData".into(),
+                r#fn: "dyn.defineOrdinaryProperty".into(),
                 args: vec![target, key, descriptor],
                 r#type: Type::Dyn,
                 loc: self.loc(node),
@@ -1000,6 +1038,13 @@ impl Lowerer<'_> {
                     }
                     getter = Some(property);
                 }
+                SyntaxKind::ShorthandPropertyAssignment
+                    if property.name().text() == "get"
+                        && getter.is_none()
+                        && parameter_abi::is_javascript(property) =>
+                {
+                    getter = Some(property);
+                }
                 SyntaxKind::PropertyAssignment
                     if property.name().text() == "get" && getter.is_none() =>
                 {
@@ -1065,10 +1110,14 @@ impl Lowerer<'_> {
             ));
         }
         let key = self.expression(args[1])?;
-        if !matches!(key.ty(), Type::String | Type::Dyn) {
+        // A key held in a `string | symbol` slot keeps its own kind.
+        if !matches!(
+            key.ty(),
+            Type::String | Type::Dyn | Type::Symbol | Type::Union { .. }
+        ) {
             return Err(self.refuse(
                 args[1],
-                "getter descriptor keys require represented strings",
+                "getter descriptor keys require represented property keys",
             ));
         }
         let key = self.coerce(key, Type::Dyn, args[1])?;
@@ -1595,10 +1644,9 @@ impl Lowerer<'_> {
         };
         let value = self.primitive_capture(value, node)?;
         if !(if matches!(name, "keys" | "values" | "entries") {
-            self.reflected_keys(&value.ty())
-                || (parameter_abi::is_javascript(node) && matches!(value.ty(), Type::Object { .. }))
+            self.reflected_keys_in_context(&value.ty(), parameter_abi::is_javascript(node))
         } else {
-            self.reflected_record(&value.ty())
+            self.reflected_record(&value.ty()) || value.ty() == Type::Regex
         }) {
             return Err(self.refuse(node, "own-key reflection requires a closed data record"));
         }
@@ -1785,7 +1833,12 @@ impl Lowerer<'_> {
     }
 
     fn reflected_keys(&self, ty: &Type) -> bool {
+        self.reflected_keys_in_context(ty, false)
+    }
+
+    fn reflected_keys_in_context(&self, ty: &Type, javascript: bool) -> bool {
         match ty {
+            Type::Object { .. } => javascript,
             Type::Dyn
             | Type::Classval { .. }
             | Type::F64
@@ -1799,12 +1852,14 @@ impl Lowerer<'_> {
             | Type::Promise { .. }
             | Type::Func { .. } => true,
             Type::Record { shape_id } => {
-                !self.enum_shape(*shape_id) && !self.callables.contains_key(shape_id)
+                // Emitted JavaScript enums populate an ordinary record in write order.
+                (javascript || !self.enum_shape(*shape_id))
+                    && !self.callables.contains_key(shape_id)
             }
             Type::Union { union_id } => self.unions[*union_id]
                 .arms
                 .iter()
-                .all(|arm| self.reflected_keys(arm)),
+                .all(|arm| self.reflected_keys_in_context(arm, javascript)),
             _ => false,
         }
     }

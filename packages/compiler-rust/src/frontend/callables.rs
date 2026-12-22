@@ -607,8 +607,31 @@ impl Lowerer<'_> {
     pub(super) fn object_prototype_value(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if node.kind() != SyntaxKind::PropertyAccessExpression
             || node.name().text() != "prototype"
-            || !self.standard_object(node.expression())
         {
+            return Ok(None);
+        }
+        let owner = node.expression();
+        if owner.kind() == SyntaxKind::Identifier
+            && parameter_abi::is_javascript(node)
+            && matches!(owner.text(), "Number" | "String" | "Array")
+            && {
+                let symbol = self.symbol(owner);
+                self.primitive_symbol(symbol, owner.text(), None)
+            }
+        {
+            return Ok(Some(Expr::LibCall {
+                r#fn: match owner.text() {
+                    "Number" => "dyn.numberPrototype",
+                    "String" => "dyn.stringPrototype",
+                    _ => "dyn.arrayPrototype",
+                }
+                .into(),
+                args: vec![],
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            }));
+        }
+        if !self.standard_object(owner) {
             return Ok(None);
         }
         let member = self.symbol(node.name());
@@ -1123,6 +1146,17 @@ impl Lowerer<'_> {
         }
         if arguments.len() == 2 {
             let target = self.expression(arguments[0])?;
+            // A catch binding wraps the thrown payload. Object.assign mutates
+            // the payload itself and returns the same object to the caller.
+            let target = if target.ty() == Type::Caught && parameter_abi::is_javascript(node) {
+                Expr::CaughtToDyn {
+                    value: Box::new(target),
+                    r#type: Type::Dyn,
+                    loc: self.loc(arguments[0]),
+                }
+            } else {
+                target
+            };
             if matches!(target.ty(), Type::Func { .. })
                 && arguments[1].kind() != SyntaxKind::ObjectLiteralExpression
             {

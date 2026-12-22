@@ -1003,6 +1003,29 @@ fn ordinary_emitter_and_tracing_refusals_throw_when_they_run() {
 }
 
 #[test]
+fn byte_subclass_does_not_drop_constructor_arguments() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("seeded.cjs");
+    std::fs::write(
+        &input,
+        "class Packet extends Uint8Array {} console.log(new Packet(4).length);",
+    )
+    .unwrap();
+    let rejected = Command::new(compiler())
+        .arg("build")
+        .arg(&input)
+        .args(["--no-engine", "--emit", "ir", "--out"])
+        .arg(temp.path().join("seeded.ir.json"))
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("Uint8Array subclass construction with arguments is not ported")
+    );
+}
+
+#[test]
 fn map_subclass_seeded_from_entries_is_refused() {
     let temp = tempfile::tempdir().unwrap();
     let input = root().join("tests/corpus/rust-native-js-map-subclass/seeded.cjs");
@@ -3744,6 +3767,35 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-array-length/aliases.ts",
         "rust-native-array-length/queries.ts",
         "rust-native-relational/contracts.ts",
+        "rust-native-js-property-operators/main.cjs",
+        "rust-native-js-property-operators/instance.cjs",
+        "rust-native-js-property-operators/startup.cjs",
+        "rust-native-js-property-operators/values.cjs",
+        "rust-native-js-property-operators/patterns.cjs",
+        "rust-native-js-property-operators/classes.cjs",
+        "rust-native-process/source-maps.cjs",
+        "rust-native-process/ids.cjs",
+        "rust-native-js-property-operators/weak.cjs",
+        "rust-native-js-property-operators/assets.cjs",
+        "rust-native-js-property-operators/host.cjs",
+        "rust-native-js-property-operators/transform.cjs",
+        "rust-native-js-property-operators/suppressed.cjs",
+        "rust-native-js-property-operators/byte-class.cjs",
+        "rust-native-js-property-operators/array-test.cjs",
+        "rust-native-js-property-operators/caught.cjs",
+        "rust-native-js-property-operators/rows.cjs",
+        "rust-native-js-property-operators/static-block.cjs",
+        "rust-native-js-property-operators/encodings.cjs",
+        "rust-native-js-property-operators/descriptors.ts",
+        "rust-native-js-property-operators/race.cjs",
+        "rust-native-js-property-operators/await-call.cjs",
+        "rust-native-js-property-operators/view.cjs",
+        "rust-native-js-property-operators/globals.cjs",
+        "rust-native-js-property-operators/reflection.cjs",
+        "rust-native-js-property-operators/lazy-classes.cjs",
+        "rust-native-js-property-operators/error-names.cjs",
+        "rust-native-js-property-operators/literal-prototypes.cjs",
+        "rust-native-js-property-operators/rebound.cjs",
         "rust-native-relational/effects.ts",
         "rust-native-relational/unions.ts",
         "rust-native-updates/contracts.ts",
@@ -12552,36 +12604,28 @@ fn read_file_boundaries_preserve_existing_artifacts() {
     );
     for (source, expected) in [
         (
-            "readFileSync('x');",
-            "readFileSync needs path and explicit UTF-8 encoding without spreads",
-        ),
-        (
-            "readFileSync(1, 'utf8');",
-            "readFileSync requires a represented string path",
-        ),
-        (
             "readFileSync('x', null);",
-            "readFileSync requires literal utf8/utf-8 encoding",
+            "readFileSync requires a literal buffer encoding",
         ),
         (
             "readFileSync('x', undefined);",
-            "readFileSync requires literal utf8/utf-8 encoding",
+            "readFileSync requires a literal buffer encoding",
         ),
         (
-            "readFileSync('x', 'hex');",
-            "readFileSync requires literal utf8/utf-8 encoding",
+            "readFileSync('x', 'utf7');",
+            "readFileSync requires a literal buffer encoding",
         ),
         (
             "const options={encoding:'utf8'}; readFileSync('x',options);",
-            "readFileSync requires literal utf8/utf-8 encoding",
+            "readFileSync requires a literal buffer encoding",
         ),
         (
             "readFileSync('x', {});",
-            "readFileSync requires literal utf8/utf-8 encoding",
+            "readFileSync requires a literal buffer encoding",
         ),
         (
             "readFileSync('x', {encoding:'utf8', flag:'w'});",
-            "readFileSync options require literal utf8/utf-8 encoding",
+            "readFileSync options require a literal buffer encoding",
         ),
         (
             "readFileSync('x', {get encoding(){return 'utf8';}});",
@@ -12593,11 +12637,11 @@ fn read_file_boundaries_preserve_existing_artifacts() {
         ),
         (
             "readFileSync(...['x','utf8']);",
-            "readFileSync needs path and explicit UTF-8 encoding without spreads",
+            "readFileSync needs a path without argument spreads",
         ),
         (
             "readFileSync('x',{encoding:'utf8', ['fl'+'ag']:'r'});",
-            "readFileSync options require literal utf8/utf-8 encoding",
+            "readFileSync options require a literal buffer encoding",
         ),
     ] {
         fs::write(

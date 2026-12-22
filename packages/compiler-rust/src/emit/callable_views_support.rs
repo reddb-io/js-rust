@@ -167,6 +167,11 @@ fn native_function_has_key(value: &NativeValue, key: &runtime::JsString) -> bool
 fn native_callable_get(function: runtime::Gc<NativeCallable>, key: runtime::JsString) -> NativeValue {
     let special = matches!(key.well_formed_utf8(), Some("name" | "length" | "prototype"));
     if !special {
+        if let Some(value) =
+            native_function_inherited(&NativeValue::Callable(function.clone()), &key)
+        {
+            return value;
+        }
         native_function_data_key(&key);
     }
     let own = function.with(|data| {
@@ -342,8 +347,23 @@ fn native_construct_callable(constructor: NativeValue, args: Vec<NativeValue>) -
         }
         return map;
     }
+    if matches!(constructor, NativeValue::WebConstructor(53)) {
+        let set = native_new_weak_set();
+        if let Some(source) = args
+            .first()
+            .filter(|v| !matches!(v, NativeValue::Null | NativeValue::Undefined))
+        {
+            for value in native_value_apply_arguments(source) {
+                native_weak_set_invoke(&set, "add", &[value]);
+            }
+        }
+        return set;
+    }
     if let Some(error) = native_builtin_error_call(&constructor, &args) {
         return error;
+    }
+    if let Some(value) = native_standard_construct(&constructor, &args) {
+        return value;
     }
     if matches!(constructor, NativeValue::ObjectConstructor) {
         return native_ordinary_object_construct(args);

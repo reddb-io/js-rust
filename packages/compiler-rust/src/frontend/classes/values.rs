@@ -395,6 +395,23 @@ impl Lowerer<'_> {
         .map(Some)
     }
 
+    pub(in crate::frontend) fn guarded_class_initializer(&mut self, decl: Node) -> bool {
+        if decl.is_nil()
+            || decl.kind() != SyntaxKind::VariableDeclaration
+            || !parameter_abi::is_javascript(decl)
+        {
+            return false;
+        }
+        let init = decl.initializer();
+        !init.is_nil()
+            && init.kind() == SyntaxKind::ConditionalExpression
+            && init.when_true().kind() == SyntaxKind::Identifier
+            && init.condition().kind() == SyntaxKind::BinaryExpression
+            && init.condition().left().kind() == SyntaxKind::TypeOfExpression
+            && self.symbol(init.condition().left().expression()) == self.symbol(init.when_true())
+            && self.class_symbol(init.when_true()).is_some()
+    }
+
     pub(in crate::frontend) fn dynamic_class_new(
         &mut self,
         node: Node,
@@ -406,12 +423,27 @@ impl Lowerer<'_> {
         while root.kind() == SyntaxKind::PropertyAccessExpression {
             root = root.expression();
         }
-        if root.kind() == SyntaxKind::Identifier
+        // The checker can see a union of incompatible signatures for an
+        // ambient constructor and its fallback. Construct the live value.
+        let guarded = node.expression().kind() == SyntaxKind::Identifier && {
+            let id = self.symbol(node.expression());
+            id != 0 && self.guarded_class_initializer(self.checker.sym(SymbolId(id)).value_declaration)
+        };
+        if guarded || root.kind() == SyntaxKind::Identifier
             && root.text() != "File"
             && (self.unavailable_ambient_typeof(root) || self.webassembly_global(root))
         {
             let callee = self.expression(node.expression())?;
-            let callee = self.coerce(callee, Type::Dyn, node.expression())?;
+            // Keep the live constructor instead of projecting it into the
+            // checker's structural union of callable records.
+            let callee = match callee {
+                Expr::DynCheck {
+                    value,
+                    r#type: Type::Union { .. },
+                    ..
+                } if guarded => *value,
+                other => self.coerce(other, Type::Dyn, node.expression())?,
+            };
             let arity = node.arguments().len();
             let mut args = vec![callee];
             args.extend(self.method_arguments(node, &vec![Type::Dyn; arity])?);
@@ -480,6 +512,11 @@ impl Lowerer<'_> {
             .any(|(existing, _, _)| *existing == name)
         {
             self.dynamic_constructors.push((name.clone(), arity, node));
+            // `new (context.WeakMap)()` and `new (context.WeakSet)()` reach
+            // the native collections through a value, so their storage
+            // layouts must exist.
+            self.private_table_constructor(node)?;
+            self.weak_set_class(node);
         }
         fn constructor_name(node: Node) -> String {
             match node.kind() {
@@ -581,36 +618,36 @@ impl Lowerer<'_> {
                     loc: helper.loc(),
                 });
             }
+            let marker = Expr::LibCall {
+                r#fn: "set.constructorValue".into(),
+                args: vec![],
+                r#type: Type::Dyn,
+                loc: helper.loc(),
+            };
+            let set = Expr::SetNew {
+                seed: (arity > 0).then(|| Box::new(helper.read(&helper.param(2)))),
+                r#type: Type::Set {
+                    elem: Box::new(Type::Dyn),
+                },
+                loc: helper.loc(),
+            };
+            let set = self.coerce(set, Type::Dyn, site)?;
+            helper.function.body.push(Stmt::If {
+                cond: Expr::DynScalarEq {
+                    left: Box::new(helper.read(&constructor)),
+                    right: Box::new(marker),
+                    negated: false,
+                    r#type: Type::Bool,
+                    loc: helper.loc(),
+                },
+                then: vec![Stmt::Return {
+                    value: Some(set),
+                    loc: helper.loc(),
+                }],
+                else_: None,
+                loc: helper.loc(),
+            });
             if arity == 0 {
-                let marker = Expr::LibCall {
-                    r#fn: "set.constructorValue".into(),
-                    args: vec![],
-                    r#type: Type::Dyn,
-                    loc: helper.loc(),
-                };
-                let set = Expr::SetNew {
-                    seed: None,
-                    r#type: Type::Set {
-                        elem: Box::new(Type::Dyn),
-                    },
-                    loc: helper.loc(),
-                };
-                let set = self.coerce(set, Type::Dyn, site)?;
-                helper.function.body.push(Stmt::If {
-                    cond: Expr::DynScalarEq {
-                        left: Box::new(helper.read(&constructor)),
-                        right: Box::new(marker),
-                        negated: false,
-                        r#type: Type::Bool,
-                        loc: helper.loc(),
-                    },
-                    then: vec![Stmt::Return {
-                        value: Some(set),
-                        loc: helper.loc(),
-                    }],
-                    else_: None,
-                    loc: helper.loc(),
-                });
                 let marker = Expr::LibCall {
                     r#fn: "map.constructorValue".into(),
                     args: vec![],
@@ -717,7 +754,12 @@ impl Lowerer<'_> {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, class)| {
-                    (!class.node.is_nil())
+                    // Runtime error constructors take their arguments through
+                    // the live callable below, which sets message and cause.
+                    let runtime = self.classes.layouts[index]
+                        .as_ref()
+                        .is_some_and(|layout| layout.runtime);
+                    (!class.node.is_nil() && !runtime)
                         .then(|| {
                             class
                                 .signature
@@ -998,6 +1040,28 @@ impl Lowerer<'_> {
             ancestor = ancestor.parent();
         }
         let Some(token) = self.classes.definitions[index].token.clone() else {
+            // An extracted static method can refer to the inner name of a
+            // named class expression. Read its stable outer binding, keeping
+            // the original class and captures rather than reallocating it.
+            let class = self.classes.definitions[index].node;
+            if !class.is_nil()
+                && class.kind() == SyntaxKind::ClassExpression
+                && self.lexical_class_index(node) == Some(index)
+                && class.parent().kind() == SyntaxKind::VariableDeclaration
+                && class.parent().name().kind() == SyntaxKind::Identifier
+                && regex::never_reassigned(class.parent())
+            {
+                let local = self.binding(class.parent().name())?;
+                let value = Expr::VarRef {
+                    local_id: local.id,
+                    r#type: local.r#type,
+                    loc: self.loc(node),
+                };
+                let ty = Type::Classval {
+                    class_name: self.classes.definitions[index].name.clone(),
+                };
+                return self.coerce(value, ty, node).map(Some);
+            }
             if self.classes.layouts[index]
                 .as_ref()
                 .is_some_and(|class| class.runtime)
@@ -1085,7 +1149,12 @@ impl Lowerer<'_> {
                     && !member.modifier_flags().intersects(ModifierFlags::AMBIENT))
                 || (!name.is_nil() && name.kind() == SyntaxKind::PrivateIdentifier)
         });
-        if !has_definition_effects {
+        let lazy_statics = self.lazily_assigned_class(node)
+            && node.members().into_iter().any(|member| {
+                member.kind() == SyntaxKind::MethodDeclaration
+                    && member.modifier_flags().intersects(ModifierFlags::STATIC)
+            });
+        if !has_definition_effects && !lazy_statics {
             return Ok(value);
         }
         // Allocate the runtime class identity first. Static field writes must
@@ -1101,6 +1170,10 @@ impl Lowerer<'_> {
             self.class_computed_symbol_keys(node, Some(self.construction_read(&class, node)))?,
         );
         stmts.extend(self.initialize_private_storage(index, node)?);
+        if lazy_statics {
+            let receiver = self.construction_read(&class, node);
+            stmts.extend(self.install_static_methods(index, node, None, Some(receiver))?);
+        }
         let receiver = self.construction_read(&class, node);
         stmts.extend(self.initialize_static_fields(index, node, Some(receiver))?);
         Ok(Expr::Sequence {
@@ -1151,6 +1224,41 @@ impl Lowerer<'_> {
             return false;
         };
         let statements = file.statements();
+        // A named export can be one of many sequential assignments. Only
+        // accept a unique direct write of the exact class declared here.
+        // The caller still checks the actual imported value at runtime.
+        if binding.kind() == SyntaxKind::BindingElement {
+            let wanted = binding.property_name_or_name().text();
+            let mut writes = statements.iter().filter_map(|statement| {
+                if statement.kind() != SyntaxKind::ExpressionStatement {
+                    return None;
+                }
+                let assignment = statement.expression();
+                if assignment.kind() != SyntaxKind::BinaryExpression
+                    || assignment.operator_token().kind() != SyntaxKind::EqualsToken
+                {
+                    return None;
+                }
+                let member = assignment.left();
+                (member.kind() == SyntaxKind::PropertyAccessExpression
+                    && member.name().text() == wanted
+                    && member.expression().kind() == SyntaxKind::Identifier
+                    && member.expression().text() == "exports")
+                    .then_some(assignment)
+            });
+            if let Some(write) = writes.next()
+                && writes.next().is_none()
+                && commonjs::ambient(self.checker, write.left().expression())
+                && write.right().kind() == SyntaxKind::Identifier
+                && self.class_symbol(write.right()) == Some(class_index)
+                && let source = self.classes.definitions[class_index].node
+                && !source.is_nil()
+                && source.parent() == file
+                && source.end() <= write.pos()
+            {
+                return true;
+            }
+        }
         let Some(last) = statements.last() else {
             return false;
         };
@@ -1243,8 +1351,9 @@ impl Lowerer<'_> {
                 }));
             }
             let index = self
-                .map_base_heritage(expression)
+                .collection_base_heritage(expression)
                 .or_else(|| self.class_symbol(expression))
+                .or_else(|| self.assigned_class_heritage(expression))
                 .or_else(|| self.commonjs_wrapped_default_class(expression))
                 .or_else(|| self.effectful_heritage_class(expression))
                 .or_else(|| self.guarded_optional_class_heritage(node, expression))
@@ -1286,7 +1395,9 @@ impl Lowerer<'_> {
                 }
                 let value = self.expression(expression)?;
                 if !matches!(value.ty(), Type::Classval { .. }) {
-                    if self.proven_commonjs_class_heritage(expression, index) {
+                    if self.proven_commonjs_class_heritage(expression, index)
+                        || self.assigned_class_heritage(expression) == Some(index)
+                    {
                         let target = Type::Classval {
                             class_name: self.classes.definitions[index].name.clone(),
                         };
@@ -1358,20 +1469,27 @@ impl Lowerer<'_> {
                     "text codec constructor arguments/options are not ported",
                 ));
             }
-            let encoding = if decoder {
-                if let Some(label) = args.first() {
-                    let label = primitives::primitive_source(*label);
-                    if label.kind() != SyntaxKind::StringLiteral {
-                        return Err(self.refuse(
-                            label,
-                            "native TextDecoder requires a represented literal encoding label",
-                        ));
-                    }
-                    codecs::text_decoder_encoding(&label.text()).ok_or_else(|| {
+            let mut dynamic_encoding = None;
+            let encoding = if decoder && let Some(label) = args.first() {
+                let label = primitives::primitive_source(*label);
+                if label.kind() == SyntaxKind::StringLiteral {
+                    codecs::text_decoder_encoding(label.text()).ok_or_else(|| {
                         self.refuse(label, "TextDecoder encoding label is not recognized")
                     })?
-                } else {
+                } else if parameter_abi::is_javascript(node) {
+                    let value = self.expected_expression(label, Type::Dyn)?;
+                    dynamic_encoding = Some(Expr::LibCall {
+                        r#fn: "web.textDecoderLabel".into(),
+                        args: vec![value],
+                        r#type: Type::F64,
+                        loc: self.loc(label),
+                    });
                     -1.0
+                } else {
+                    return Err(self.refuse(
+                        label,
+                        "native TextDecoder requires a represented literal encoding label",
+                    ));
                 }
             } else {
                 -1.0
@@ -1422,7 +1540,7 @@ impl Lowerer<'_> {
                     }
                 }
             }
-            if decoder && encoding >= 0.0 && fatal {
+            if decoder && (encoding >= 0.0 || dynamic_encoding.is_some()) && fatal {
                 return Err(self.refuse(node, "fatal legacy TextDecoder decoding is not ported"));
             }
             self.request_constructor(index)?;
@@ -1435,12 +1553,12 @@ impl Lowerer<'_> {
                             r#type: Type::Bool,
                             loc: self.loc(node),
                         },
-                        Expr::NumLit {
+                        dynamic_encoding.unwrap_or_else(|| Expr::NumLit {
                             value: encoding,
                             spelling: None,
                             r#type: Type::F64,
                             loc: self.loc(node),
-                        },
+                        }),
                     ]
                 } else {
                     vec![]
@@ -1504,6 +1622,24 @@ impl Lowerer<'_> {
             return Ok(Some(Expr::LibCall {
                 r#fn: "error.domException".into(),
                 args: vec![message, name],
+                r#type: self.classes.object(index),
+                loc: self.loc(node),
+            }));
+        }
+        if self.classes.definitions[index].name == "%SuppressedError" {
+            let mut args = Vec::new();
+            for arg in node.arguments() {
+                if arg.kind() == SyntaxKind::SpreadElement || args.len() >= 3 {
+                    return Err(self.refuse(
+                        node,
+                        "SuppressedError accepts two errors and an optional message",
+                    ));
+                }
+                args.push(self.expected_expression(arg, Type::Dyn)?);
+            }
+            return Ok(Some(Expr::LibCall {
+                r#fn: "error.suppressed".into(),
+                args,
                 r#type: self.classes.object(index),
                 loc: self.loc(node),
             }));
@@ -1708,10 +1844,47 @@ impl Lowerer<'_> {
             .members()
             .into_iter()
             .find(|member| member.kind() == SyntaxKind::Constructor);
-        let constructor_rest = constructor
+        if constructor.is_none()
+            && !node.arguments().is_empty()
+            && self.classes.subclass(&class_name, map_bases::UINT8)
+        {
+            return Err(self.refuse(
+                node,
+                "Uint8Array subclass construction with arguments is not ported",
+            ));
+        }
+        // A base JavaScript constructor may return any object, including
+        // a callable. Keep that result erased until its use site.
+        let result_type = if self.classes.definitions[index].base.is_none()
+            && constructor.is_some_and(|ctor| parameter_abi::is_javascript(ctor)
+                && constructors::has_value_return(ctor.body()))
+        {
+            Type::Dyn
+        } else {
+            self.classes.object(index)
+        };
+        // A derived class without an explicit constructor forwards its actual
+        // arguments. Match the inherited signature chosen by request_constructor.
+        let mut owner = self.classes.definitions[index].base;
+        let mut signature = constructor;
+        while signature.is_none()
+            && let Some(base) = owner
+        {
+            let definition = &self.classes.definitions[base];
+            if definition.node.is_nil() {
+                break;
+            }
+            signature = definition
+                .node
+                .members()
+                .into_iter()
+                .find(|member| member.kind() == SyntaxKind::Constructor);
+            owner = definition.base;
+        }
+        let constructor_rest = signature
             .and_then(|constructor| constructor.parameters().into_iter().last())
             .is_some_and(|parameter| !parameter.dot_dot_dot_token().is_nil())
-            || constructor.is_some_and(|constructor| {
+            || signature.is_some_and(|constructor| {
                 constructors::constructor_arguments_object(constructor).is_some()
             });
         let supplied = node.arguments().into_iter().collect::<Vec<_>>();
@@ -1750,7 +1923,7 @@ impl Lowerer<'_> {
                     loc: self.loc(*argument),
                 });
             }
-            let result = self.classes.object(index);
+            let result = result_type;
             return Ok(Some(Expr::Sequence {
                 stmts,
                 result: Box::new(Expr::NewValue {
@@ -1768,7 +1941,7 @@ impl Lowerer<'_> {
         } else {
             self.method_arguments(node, &types)?
         };
-        let result = self.classes.object(index);
+        let result = result_type;
         Ok(Some(Expr::NewValue {
             callee: Box::new(callee),
             args,
@@ -2812,6 +2985,9 @@ impl Lowerer<'_> {
             self.expression(node.expression())?
         };
         // `fields.size` on a Map subclass reads the backing Map.
+        if let Some(value) = self.byte_subclass_property(&obj, node)? {
+            return Ok(Some(value));
+        }
         if node.name().text() == "size" && self.map_subclass_member(&obj.ty(), "size") {
             let storage = self.map_subclass_storage(obj, node.expression())?;
             return self.map_intrinsic(node, storage, "size", vec![]).map(Some);
@@ -2820,7 +2996,7 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         if obj.ty() == Type::Dyn && parameter_abi::is_javascript(node)
-            && node.expression().kind() == SyntaxKind::PropertyAccessExpression
+            && matches!(node.expression().kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::NewExpression)
             && node.question_dot_token().is_nil()
             && matches!(&checker_ty, Type::Object { .. })
         {
@@ -3930,7 +4106,9 @@ impl Lowerer<'_> {
             }
         {
             return Ok(match value.ty() {
-                Type::Bytes { elem } if elem == element => Expr::Sequence {
+                ty if matches!(&ty, Type::Bytes { elem } if elem == element)
+                    || matches!(&ty, Type::Object { class_name } if element == "u8"
+                        && self.classes.subclass(class_name, map_bases::UINT8)) => Expr::Sequence {
                     stmts: vec![Stmt::Expression {
                         expr: value,
                         loc: self.loc(node.left()),
@@ -4205,7 +4383,27 @@ impl Lowerer<'_> {
                 },
             });
         }
-        let Some(index) = self.class_symbol(node.right()) else {
+        let index = self.class_symbol(node.right());
+        let mut current = index;
+        let mut override_hook = false;
+        while let Some(owner) = current {
+            let definition = &self.classes.definitions[owner];
+            let class = definition.node;
+            current = definition.base;
+            if !class.is_nil()
+                && class.members().into_iter().any(|method| {
+                    method.kind() == SyntaxKind::MethodDeclaration
+                        && method.modifier_flags().intersects(ModifierFlags::STATIC)
+                        && method.name().kind() == SyntaxKind::ComputedPropertyName
+                        && self.class_symbol_key(method.name().expression())
+                            == Some(ir::SymbolMethodKey::HasInstance)
+                })
+            {
+                override_hook = true;
+                break;
+            }
+        }
+        let Some(index) = index.filter(|_| !override_hook) else {
             let constructor = self.expression(node.right())?;
             let value = self.coerce(value, Type::Dyn, node.left())?;
             let constructor = self.coerce(constructor, Type::Dyn, node.right())?;
