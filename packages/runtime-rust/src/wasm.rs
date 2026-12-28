@@ -11,14 +11,58 @@ pub enum WasmType {
     I64,
     F32,
     F64,
+    ExternRef,
 }
 
-#[derive(Clone, Copy, Debug)]
+// An external reference is a live host value. Each clone owns and traces its
+// own reference, including when the host object points back at this instance.
+trait WasmHostValue: Any {
+    fn duplicate(&self) -> WasmExternRef;
+    fn trace_host(&self, tracer: &mut Tracer<'_>);
+}
+
+impl<T: HeapValue> WasmHostValue for T {
+    fn duplicate(&self) -> WasmExternRef {
+        WasmExternRef::new(self.clone())
+    }
+
+    fn trace_host(&self, tracer: &mut Tracer<'_>) {
+        self.trace_value(tracer);
+    }
+}
+
+pub struct WasmExternRef(Box<dyn WasmHostValue>);
+
+impl WasmExternRef {
+    pub fn new<T: HeapValue>(value: T) -> Self {
+        Self(Box::new(value))
+    }
+
+    pub fn get<T: HeapValue>(&self) -> Option<&T> {
+        (&*self.0 as &dyn Any).downcast_ref()
+    }
+}
+
+impl Clone for WasmExternRef {
+    fn clone(&self) -> Self {
+        self.0.duplicate()
+    }
+}
+
+impl std::fmt::Debug for WasmExternRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("externref")
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum WasmValue {
     I32(i32),
     I64(i64),
     F32(f32),
     F64(f64),
+    ExternRef(Option<WasmExternRef>),
+    FuncRef(Option<u32>),
 }
 
 impl WasmValue {
@@ -28,6 +72,7 @@ impl WasmValue {
             WasmType::I64 => WasmValue::I64(0),
             WasmType::F32 => WasmValue::F32(0.0),
             WasmType::F64 => WasmValue::F64(0.0),
+            WasmType::ExternRef => WasmValue::ExternRef(None),
         }
     }
     fn i32(self) -> i32 {
@@ -126,7 +171,7 @@ pub struct WasmModule {
     imported_functions: usize,
     imported_globals: usize,
     codes: Vec<WasmCode>,
-    table: Option<WasmLimits>,
+    tables: Vec<(WasmTableKind, WasmLimits)>,
     memory: Option<WasmLimits>,
     globals: Vec<(WasmType, bool, WasmInit)>,
     global_types: Vec<(WasmType, bool)>,
@@ -233,7 +278,15 @@ impl WasmReader<'_> {
             0x7e => WasmType::I64,
             0x7d => WasmType::F32,
             0x7c => WasmType::F64,
+            0x6f => WasmType::ExternRef,
             other => wasm_compile_error(&format!("unsupported value type 0x{other:02x}")),
+        }
+    }
+    fn table_kind(&mut self) -> WasmTableKind {
+        match self.byte() {
+            0x70 => WasmTableKind::Function,
+            0x6f => WasmTableKind::External,
+            other => wasm_compile_error(&format!("unsupported reference type 0x{other:02x}")),
         }
     }
     fn limits(&mut self) -> WasmLimits {
@@ -255,6 +308,8 @@ impl WasmReader<'_> {
                 WasmInit::Value(WasmValue::F64(f64::from_le_bytes(bytes)))
             }
             0x23 => WasmInit::Global(self.u32()),
+            0xd0 => WasmInit::Value(self.table_kind().null()),
+            0xd2 => WasmInit::Value(WasmValue::FuncRef(Some(self.u32()))),
             other => wasm_compile_error(&format!("unsupported constant expression 0x{other:02x}")),
         };
         if self.byte() != 0x0b {
@@ -275,7 +330,7 @@ fn wasm_skip_immediates(reader: &mut WasmReader<'_>, opcode: u8) {
                 reader.sleb();
             }
         }
-        0x0c | 0x0d | 0x10 | 0x20..=0x24 => {
+        0x0c | 0x0d | 0x10 | 0x20..=0x26 | 0xd0 | 0xd2 => {
             reader.u32();
         }
         0x0e => {
@@ -319,7 +374,7 @@ fn wasm_skip_immediates(reader: &mut WasmReader<'_>, opcode: u8) {
                 reader.u32();
                 reader.byte();
             }
-            9 => {
+            9 | 15..=17 => {
                 reader.u32();
             }
             10 => {
@@ -331,7 +386,7 @@ fn wasm_skip_immediates(reader: &mut WasmReader<'_>, opcode: u8) {
             }
             other => wasm_compile_error(&format!("unsupported instruction 0xfc {other}")),
         },
-        0x00 | 0x01 | 0x05 | 0x0b | 0x0f | 0x1a | 0x1b | 0x45..=0xc4 => {}
+        0x00 | 0x01 | 0x05 | 0x0b | 0x0f | 0x1a | 0x1b | 0x45..=0xc4 | 0xd1 => {}
         other => wasm_compile_error(&format!("unsupported instruction 0x{other:02x}")),
     }
 }
@@ -388,7 +443,7 @@ pub fn wasm_compile(bytes: &[u8]) -> Rc<WasmModule> {
         imported_functions: 0,
         imported_globals: 0,
         codes: Vec::new(),
-        table: None,
+        tables: Vec::new(),
         memory: None,
         globals: Vec::new(),
         global_types: Vec::new(),
@@ -459,8 +514,8 @@ pub fn wasm_compile(bytes: &[u8]) -> Rc<WasmModule> {
             }
             4 => {
                 for _ in 0..section.u32() {
-                    section.byte();
-                    module.table = Some(section.limits());
+                    let kind = section.table_kind();
+                    module.tables.push((kind, section.limits()));
                 }
             }
             5 => {
@@ -583,7 +638,7 @@ pub struct WasmInstanceData {
     memory: Option<Rc<RefCell<Vec<u8>>>>,
     memory_max: u32,
     globals: Vec<WasmValue>,
-    table: Vec<Option<u32>>,
+    tables: Vec<WasmTable>,
     hosts: Vec<WasmHostFn>,
     trace: Option<WasmTrace>,
     buffer: Option<JsBytes<u8>>,
@@ -592,6 +647,11 @@ pub struct WasmInstanceData {
 
 impl Trace for WasmInstanceData {
     fn trace(&self, tracer: &mut Tracer<'_>) {
+        for value in self.globals.iter().chain(self.tables.iter().flat_map(|table| &table.entries)) {
+            if let WasmValue::ExternRef(Some(value)) = value {
+                value.0.trace_host(tracer);
+            }
+        }
         if let Some(trace) = &self.trace {
             trace(tracer);
         }
@@ -604,6 +664,8 @@ impl Trace for WasmInstanceData {
 impl ClearEdges for WasmInstanceData {
     fn clear_edges(&mut self) {
         self.hosts.clear();
+        self.globals.clear();
+        self.tables.clear();
         self.trace = None;
         self.buffer = None;
     }
@@ -645,14 +707,19 @@ pub fn wasm_instantiate(
         }
         Rc::new(RefCell::new(vec![0u8; limits.min as usize * WASM_PAGE]))
     });
-    let mut table = vec![None; module.table.map(|limits| limits.min as usize).unwrap_or(0)];
+    let mut tables: Vec<_> = module.tables.iter()
+        .map(|&(kind, limits)| WasmTable::new(kind, limits))
+        .collect();
     for element in &module.elements {
+        let table = &mut tables.first_mut()
+            .filter(|table| table.kind == WasmTableKind::Function)
+            .unwrap_or_else(|| wasm_compile_error("missing function table")).entries;
         let offset = wasm_init_value(&element.offset, &globals).i32() as u32 as usize;
         if offset + element.functions.len() > table.len() {
             wasm_error("LinkError", "WebAssembly.Instance(): table initializer is out of bounds".into());
         }
         for (index, function) in element.functions.iter().enumerate() {
-            table[offset + index] = Some(*function);
+            table[offset + index] = WasmValue::FuncRef(Some(*function));
         }
     }
     if let Some(memory) = &memory {
@@ -674,7 +741,7 @@ pub fn wasm_instantiate(
         memory,
         memory_max,
         globals,
-        table,
+        tables,
         hosts,
         trace,
         buffer: None,
@@ -688,9 +755,10 @@ pub fn wasm_instantiate(
 
 fn wasm_init_value(init: &WasmInit, globals: &[WasmValue]) -> WasmValue {
     match init {
-        WasmInit::Value(value) => *value,
-        WasmInit::Global(index) => *globals
+        WasmInit::Value(value) => value.clone(),
+        WasmInit::Global(index) => globals
             .get(*index as usize)
+            .cloned()
             .unwrap_or_else(|| wasm_compile_error("global index out of bounds")),
     }
 }
@@ -748,7 +816,7 @@ pub fn wasm_memory_pages(instance: &JsWasmInstance) -> u32 {
 }
 
 pub fn wasm_global_get(instance: &JsWasmInstance, index: usize) -> WasmValue {
-    instance.with(|data| data.globals[index])
+    instance.with(|data| data.globals[index].clone())
 }
 
 pub fn wasm_global_type(instance: &JsWasmInstance, index: usize) -> (WasmType, bool) {
@@ -759,13 +827,92 @@ pub fn wasm_global_set(instance: &JsWasmInstance, index: usize, value: WasmValue
     instance.with_mut(|data| data.globals[index] = value);
 }
 
-pub fn wasm_table_length(instance: &JsWasmInstance) -> usize {
-    instance.with(|data| data.table.len())
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WasmTableKind {
+    Function,
+    External,
 }
 
-/// The function index stored in a table slot; Some(None) for a null entry.
+impl WasmTableKind {
+    fn null(self) -> WasmValue {
+        match self {
+            Self::Function => WasmValue::FuncRef(None),
+            Self::External => WasmValue::ExternRef(None),
+        }
+    }
+
+    fn accepts(self, value: &WasmValue) -> bool {
+        matches!((self, value),
+            (Self::Function, WasmValue::FuncRef(_)) | (Self::External, WasmValue::ExternRef(_)))
+    }
+}
+
+struct WasmTable {
+    kind: WasmTableKind,
+    max: usize,
+    entries: Vec<WasmValue>,
+}
+
+impl WasmTable {
+    fn new(kind: WasmTableKind, limits: WasmLimits) -> Self {
+        const MAX_ENTRIES: u32 = 10_000_000;
+        let max = limits.max.unwrap_or(MAX_ENTRIES).min(MAX_ENTRIES);
+        if limits.min > max {
+            wasm_error("RangeError", "WebAssembly.Instance(): table exceeds maximum size".into());
+        }
+        Self {
+            kind,
+            max: max as usize,
+            entries: vec![kind.null(); limits.min as usize],
+        }
+    }
+}
+
+pub fn wasm_table_is_external(instance: &JsWasmInstance, table: u32) -> bool {
+    instance.with(|data| data.tables.get(table as usize)
+        .is_some_and(|t| t.kind == WasmTableKind::External))
+}
+
+pub fn wasm_table_size(instance: &JsWasmInstance, table: u32) -> usize {
+    instance.with(|data| data.tables.get(table as usize).map_or(0, |t| t.entries.len()))
+}
+
+pub fn wasm_table_read(instance: &JsWasmInstance, table: u32, index: usize) -> Option<WasmValue> {
+    instance.with(|data| data.tables.get(table as usize)?.entries.get(index).cloned())
+}
+
+pub fn wasm_table_write(instance: &JsWasmInstance, table: u32, index: usize, value: WasmValue) -> bool {
+    instance.with_mut(|data| {
+        let Some(table) = data.tables.get_mut(table as usize) else { return false };
+        if !table.kind.accepts(&value) { return false; }
+        let Some(slot) = table.entries.get_mut(index) else { return false };
+        *slot = value;
+        true
+    })
+}
+
+pub fn wasm_table_grow(instance: &JsWasmInstance, table: u32, delta: u32, value: WasmValue) -> Option<usize> {
+    instance.with_mut(|data| {
+        let table = data.tables.get_mut(table as usize)?;
+        let previous = table.entries.len();
+        let next = previous.checked_add(delta as usize)?;
+        if next > table.max || !table.kind.accepts(&value) { return None; }
+        table.entries.try_reserve(delta as usize).ok()?;
+        table.entries.resize(next, value);
+        Some(previous)
+    })
+}
+
+// Preserve the table-zero API used by earlier generated programs.
+pub fn wasm_table_length(instance: &JsWasmInstance) -> usize {
+    wasm_table_size(instance, 0)
+}
+
 pub fn wasm_table_get(instance: &JsWasmInstance, index: usize) -> Option<Option<u32>> {
-    instance.with(|data| data.table.get(index).copied())
+    match wasm_table_read(instance, 0, index)? {
+        WasmValue::FuncRef(function) => Some(function),
+        _ => None,
+    }
 }
 
 struct WasmLabel {
@@ -782,7 +929,7 @@ fn wasm_block_type(module: &WasmModule, reader: &mut WasmReader<'_>) -> (usize, 
         reader.pos += 1;
         return (0, 0);
     }
-    if (0x7c..=0x7f).contains(&byte) {
+    if matches!(byte, 0x6f | 0x70 | 0x7c..=0x7f) {
         reader.pos += 1;
         return (0, 1);
     }
@@ -951,13 +1098,12 @@ fn wasm_invoke(instance: &JsWasmInstance, function: usize, args: Vec<WasmValue>,
             }
             0x11 => {
                 let type_index = reader.u32() as usize;
-                reader.u32();
+                let table = reader.u32();
                 let slot = pop!().i32() as u32 as usize;
-                let entry = instance.with(|data| data.table.get(slot).copied());
-                let callee = match entry {
+                let callee = match wasm_table_read(instance, table, slot) {
                     None => wasm_trap("table index is out of bounds"),
-                    Some(None) => wasm_trap("null function or function signature mismatch"),
-                    Some(Some(callee)) => callee as usize,
+                    Some(WasmValue::FuncRef(Some(callee))) if (callee as usize) < module.functions.len() => callee as usize,
+                    _ => wasm_trap("null function or function signature mismatch"),
                 };
                 if module.types[module.functions[callee]] != module.types[type_index] {
                     wasm_trap("null function or function signature mismatch");
@@ -982,7 +1128,7 @@ fn wasm_invoke(instance: &JsWasmInstance, function: usize, args: Vec<WasmValue>,
             }
             0x20 => {
                 let index = reader.u32() as usize;
-                stack.push(locals[index]);
+                stack.push(locals[index].clone());
             }
             0x21 => {
                 let index = reader.u32() as usize;
@@ -990,16 +1136,30 @@ fn wasm_invoke(instance: &JsWasmInstance, function: usize, args: Vec<WasmValue>,
             }
             0x22 => {
                 let index = reader.u32() as usize;
-                locals[index] = *stack.last().unwrap_or_else(|| wasm_trap("stack underflow"));
+                locals[index] = stack.last().cloned().unwrap_or_else(|| wasm_trap("stack underflow"));
             }
             0x23 => {
                 let index = reader.u32() as usize;
-                stack.push(instance.with(|data| data.globals[index]));
+                stack.push(instance.with(|data| data.globals[index].clone()));
             }
             0x24 => {
                 let index = reader.u32() as usize;
                 let value = pop!();
                 instance.with_mut(|data| data.globals[index] = value);
+            }
+            0x25 => {
+                let table = reader.u32();
+                let index = pop!().i32() as u32 as usize;
+                stack.push(wasm_table_read(instance, table, index)
+                    .unwrap_or_else(|| wasm_trap("table index is out of bounds")));
+            }
+            0x26 => {
+                let table = reader.u32();
+                let value = pop!();
+                let index = pop!().i32() as u32 as usize;
+                if !wasm_table_write(instance, table, index, value) {
+                    wasm_trap("table index is out of bounds");
+                }
             }
             0x28..=0x35 => {
                 reader.u32();
@@ -1258,6 +1418,12 @@ fn wasm_invoke(instance: &JsWasmInstance, function: usize, args: Vec<WasmValue>,
             0xc2 => unary!(i64, I64, |a| i64::from(a as i8)),
             0xc3 => unary!(i64, I64, |a| i64::from(a as i16)),
             0xc4 => unary!(i64, I64, |a| i64::from(a as i32)),
+            0xd0 => stack.push(reader.table_kind().null()),
+            0xd1 => {
+                let value = pop!();
+                stack.push(WasmValue::I32(i32::from(matches!(value, WasmValue::FuncRef(None) | WasmValue::ExternRef(None)))));
+            }
+            0xd2 => stack.push(WasmValue::FuncRef(Some(reader.u32()))),
             0xfc => match reader.u32() {
                 // Saturating truncation: Rust's `as` casts saturate and map
                 // NaN to zero, which is exactly the wasm semantics.
@@ -1321,6 +1487,27 @@ fn wasm_invoke(instance: &JsWasmInstance, function: usize, args: Vec<WasmValue>,
                         wasm_trap("memory access out of bounds");
                     }
                     memory[target..target + length].fill(value);
+                }
+                15 => {
+                    let table = reader.u32();
+                    let delta = pop!().i32() as u32;
+                    let value = pop!();
+                    let previous = wasm_table_grow(instance, table, delta, value);
+                    stack.push(WasmValue::I32(previous.map_or(-1, |n| n as i32)));
+                }
+                16 => stack.push(WasmValue::I32(wasm_table_size(instance, reader.u32()) as i32)),
+                17 => {
+                    let table = reader.u32() as usize;
+                    let count = pop!().i32() as u32 as usize;
+                    let value = pop!();
+                    let start = pop!().i32() as u32 as usize;
+                    instance.with_mut(|data| {
+                        let entries = data.tables.get_mut(table)
+                            .filter(|t| t.kind.accepts(&value))
+                            .and_then(|t| t.entries.get_mut(start..start.saturating_add(count)))
+                            .unwrap_or_else(|| wasm_trap("table index is out of bounds"));
+                        entries.fill(value);
+                    });
                 }
                 other => wasm_compile_error(&format!("unsupported instruction 0xfc {other}")),
             },

@@ -3184,6 +3184,7 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-require-destructure-shared/main.cjs",
         "rust-native-fast-buffer/main.cjs",
         "rust-native-webassembly/main.cjs",
+        "rust-native-webassembly/externref.cjs",
         "rust-native-webassembly/emscripten.cjs",
         "rust-native-webassembly/typed-methods.cjs",
         "rust-native-perf-hooks-import/main.ts",
