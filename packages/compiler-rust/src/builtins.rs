@@ -285,7 +285,9 @@ pub fn node_values(module: &str) -> std::string::String {
 /// Whether a module member is a constant with a natively known value.
 pub fn node_constant(module: &str, member: &str) -> bool {
     match (module, member) {
-        ("os", "EOL" | "devNull") | ("zlib" | "fs/promises", "constants") => true,
+        ("events", "errorMonitor" | "captureRejectionSymbol")
+        | ("os", "EOL" | "devNull")
+        | ("zlib" | "fs/promises", "constants") => true,
         ("fs/promises", _) => false,
         ("zlib", _) if member.starts_with("Z_") => node_exports(module).is_some_and(|members| {
             members.split(' ').any(|name| name.trim_matches(['-', '=']) == member)

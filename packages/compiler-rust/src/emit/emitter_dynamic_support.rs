@@ -73,6 +73,20 @@ fn native_emitter_method(recv: &NativeValue, method: &str) -> bool {
         .is_some_and(|owner| !native_class_has_method(owner.with(|object| object.class), method))
         && NATIVE_EMITTER_METHODS.contains(&method)
 }
+fn native_emitter_key(value: &NativeValue) -> runtime::EmitterKey {
+    match value {
+        NativeValue::Symbol(symbol) => runtime::EmitterKey::Symbol(symbol.clone()),
+        other => runtime::EmitterKey::String(native_value_string(other.clone())),
+    }
+}
+
+fn native_emitter_key_value(key: &runtime::EmitterKey) -> NativeValue {
+    match key {
+        runtime::EmitterKey::String(name) => NativeValue::String(name.clone()),
+        runtime::EmitterKey::Symbol(symbol) => NativeValue::Symbol(symbol.clone()),
+    }
+}
+
 fn native_emitter_invoke(recv: &NativeValue, method: &str, args: &[NativeValue]) -> Option<NativeValue> {
     native_emitter_invoke_impl(recv, method, args, false)
 }
@@ -110,11 +124,7 @@ fn native_emitter_invoke_impl(recv: &NativeValue, method: &str, args: &[NativeVa
     } else {
         return None;
     };
-    let event = || match args.first() {
-        Some(NativeValue::String(event)) => event.clone(),
-        Some(other) => native_value_string(other.clone()),
-        None => runtime::string("undefined"),
-    };
+    let event = || native_emitter_key(args.first().unwrap_or(&NativeValue::Undefined));
     let list = |values: Vec<NativeValue>| NativeValue::Array(runtime::array_new(values));
     Some(match method {
         "on" | "addListener" | "once" | "prependListener" | "prependOnceListener" => {
@@ -133,7 +143,11 @@ fn native_emitter_invoke_impl(recv: &NativeValue, method: &str, args: &[NativeVa
             let every = matches!(args.first(), None | Some(NativeValue::Undefined));
             let event = event();
             runtime::emitter_remove_all(&emitter, &event, every);
-            node_stream_listeners_cleared(recv, (!every).then_some(&event));
+            if every {
+                node_stream_listeners_cleared(recv, None);
+            } else if let runtime::EmitterKey::String(name) = &event {
+                node_stream_listeners_cleared(recv, Some(name));
+            }
             recv.clone()
         }
         "listenerCount" => NativeValue::Number(runtime::emitter_listener_count(&emitter, &event())),
@@ -155,7 +169,7 @@ fn native_emitter_invoke_impl(recv: &NativeValue, method: &str, args: &[NativeVa
                 .collect(),
         ),
         "eventNames" => {
-            list(runtime::emitter_event_names_snapshot(&emitter).into_iter().map(NativeValue::String).collect())
+            list(runtime::emitter_event_keys(&emitter).iter().map(native_emitter_key_value).collect())
         }
         "getMaxListeners" => NativeValue::Number(runtime::emitter_get_max(&emitter)),
         "setMaxListeners" => {
@@ -194,7 +208,7 @@ fn native_emitter_listener(callback: &NativeValue) {
 fn native_emitter_add(
     recv: &NativeValue,
     emitter: &runtime::JsEventEmitter<NativeValue>,
-    event: runtime::JsString,
+    event: runtime::EmitterKey,
     callback: NativeValue,
     once: bool,
     prepend: bool,
@@ -202,15 +216,15 @@ fn native_emitter_add(
     native_emitter_listener(&callback);
     let observed = runtime::string("newListener");
     if runtime::emitter_listener_count(emitter, &observed) > 0.0 {
-        native_emitter_emit(recv, emitter, observed, vec![NativeValue::String(event.clone()), callback.clone()]);
+        native_emitter_emit(recv, emitter, observed.into(), vec![native_emitter_key_value(&event), callback.clone()]);
     }
     runtime::emitter_on(emitter, event.clone(), callback, 0, once, prepend);
-    node_stream_listener_added(recv, &event);
+    if let runtime::EmitterKey::String(name) = &event { node_stream_listener_added(recv, name); }
 }
 fn native_emitter_off(
     recv: &NativeValue,
     emitter: &runtime::JsEventEmitter<NativeValue>,
-    event: runtime::JsString,
+    event: runtime::EmitterKey,
     callback: NativeValue,
 ) {
     native_emitter_listener(&callback);
@@ -218,28 +232,35 @@ fn native_emitter_off(
     if removed {
         native_emitter_removed(recv, emitter, &event, callback);
     }
-    node_stream_listener_removed(recv, &event);
+    if let runtime::EmitterKey::String(name) = &event { node_stream_listener_removed(recv, name); }
 }
 fn native_emitter_removed(
     recv: &NativeValue,
     emitter: &runtime::JsEventEmitter<NativeValue>,
-    event: &runtime::JsString,
+    event: &runtime::EmitterKey,
     callback: NativeValue,
 ) {
     let observed = runtime::string("removeListener");
     if runtime::emitter_listener_count(emitter, &observed) > 0.0 {
-        native_emitter_emit(recv, emitter, observed, vec![NativeValue::String(event.clone()), callback]);
+        native_emitter_emit(recv, emitter, observed.into(), vec![native_emitter_key_value(event), callback]);
     }
 }
 fn native_emitter_emit(
     recv: &NativeValue,
     emitter: &runtime::JsEventEmitter<NativeValue>,
-    event: runtime::JsString,
+    event: runtime::EmitterKey,
     payloads: Vec<NativeValue>,
 ) -> bool {
+    let error = matches!(&event, runtime::EmitterKey::String(name) if name == "error");
+    if error {
+        let monitor = runtime::EmitterKey::Symbol(native_error_monitor());
+        if runtime::emitter_listener_count(emitter, &monitor) > 0.0 {
+            native_emitter_emit(recv, emitter, monitor, payloads.clone());
+        }
+    }
     let listeners = runtime::emitter_snapshot(emitter, &event);
     if listeners.is_empty() {
-        if event == "error" {
+        if error {
             native_emitter_unhandled(payloads.into_iter().next().unwrap_or(NativeValue::Undefined));
         }
         return false;
@@ -251,7 +272,7 @@ fn native_emitter_emit(
         if listener.once {
             runtime::emitter_remove_registration(emitter, &event, listener.registration);
             native_emitter_removed(recv, emitter, &event, listener.callback.clone());
-            node_stream_listener_removed(recv, &event);
+            if let runtime::EmitterKey::String(name) = &event { node_stream_listener_removed(recv, name); }
         }
         native_value_call_with_this(listener.callback, recv.clone(), payloads.clone(), "EventEmitter listener");
     }

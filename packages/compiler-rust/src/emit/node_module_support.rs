@@ -48,8 +48,17 @@ fn native_node_constant(text: &str, path: &str, name: &str, value: &str) -> Opti
     }
 }
 
+fn native_error_monitor() -> runtime::JsSymbol {
+    thread_local! {
+        static MONITOR: runtime::JsSymbol = runtime::symbol_new(&runtime::string("events.errorMonitor"));
+    }
+    MONITOR.with(Clone::clone)
+}
+
 fn native_node_module_constant(module: &str, member: &str) -> Option<NativeValue> {
     match (module, member) {
+        ("events", "errorMonitor") => return Some(NativeValue::Symbol(native_error_monitor())),
+        ("events", "captureRejectionSymbol") => return Some(NativeValue::Symbol(runtime::symbol_for(&runtime::string("nodejs.rejection")))),
         ("fs", _) if native_fs_function(member).is_some() => return native_fs_function(member),
         _ if native_node_function(module, member).is_some() => return native_node_function(module, member),
         ("util", "inspect") => return Some(NativeValue::Host("util", "inspect")),

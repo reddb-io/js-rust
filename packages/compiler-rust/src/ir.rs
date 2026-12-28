@@ -4550,7 +4550,7 @@ fn validate_function(
                     }
                     let owner = matches!(args.first().map(Expr::ty), Some(Type::Object { class_name })
                         if module.subclass(&class_name, "native_builtin_EventEmitter"));
-                    let event = args.get(1).is_some_and(|arg| arg.ty() == Type::String);
+                    let event = args.get(1).is_some_and(|arg| matches!(arg.ty(), Type::String | Type::Dyn));
                     let valid = match operation {
                         "On" | "Prepend" | "Once" | "PrependOnce" | "Off" => {
                             args.len() == 3 && args[2].ty() == Type::Dyn && *r#type == args[0].ty()

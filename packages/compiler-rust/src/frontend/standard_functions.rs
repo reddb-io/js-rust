@@ -168,8 +168,7 @@ impl Lowerer<'_> {
         if self.host_callable(&name, symbol) {
             return false;
         }
-        // The Web Crypto global exists even without ambient types.
-        if name == "crypto" {
+        if matches!(name.as_str(), "crypto" | "navigator" | "process") {
             return false;
         }
         if name == "Buffer" && self.standard_buffer_value(node) {

@@ -117,7 +117,7 @@ impl Lowerer<'_> {
                             arguments[0],
                         )?,
                     };
-                    let event = self.expected_expression(arguments[1], Type::String)?;
+                    let event = self.expected_expression(arguments[1], Type::Dyn)?;
                     let callback = self.expression(arguments[2])?;
                     let callback = self.coerce(callback, Type::Dyn, arguments[2])?;
                     return Ok(Some(Expr::LibCall {
@@ -227,7 +227,7 @@ impl Lowerer<'_> {
         } else {
             owner
         };
-        let event = self.expected_expression(arguments[0], Type::String)?;
+        let event = self.expected_expression(arguments[0], Type::Dyn)?;
         if spread_emit {
             let payloads = self.array_spread_elements(
                 node,

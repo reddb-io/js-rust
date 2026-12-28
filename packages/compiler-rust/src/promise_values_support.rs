@@ -16,6 +16,35 @@ fn native_promise_resolved(value: NativeValue) -> runtime::JsPromise<NativeValue
     runtime::promise_run_segment(&promise, move || native_promise_settle(&target, value));
     promise
 }
+// An erased constructor (e.g. globalThis.Promise) uses the same ordered
+// promise handles as the statically lowered Promise.all operation.
+fn native_promise_all(receiver: NativeValue, args: Vec<NativeValue>) -> NativeValue {
+    if !matches!(receiver, NativeValue::PromiseConstructor) {
+        runtime::throw_type_error("Promise.all called on non-object".into());
+    }
+    let input = args.into_iter().next().unwrap_or(NativeValue::Undefined);
+    let entries = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let values = if native_value_test(&input, "array") {
+            native_array_from_dynamic(input)
+        } else {
+            native_value_iterable_drained(input)
+        };
+        runtime::array_values(&values)
+            .into_iter()
+            .map(|value| runtime::promise_to_handle(&native_promise_resolved(value)))
+            .collect()
+    }));
+    NativeValue::Promise(match entries {
+        Ok(entries) => runtime::promise_all_tuple(entries, |values| {
+            NativeValue::Array(runtime::array_new(
+                values.into_iter()
+                    .map(|v| *v.downcast::<NativeValue>().expect("js-rust: erased Promise.all payload ABI"))
+                    .collect(),
+            ))
+        }),
+        Err(payload) => runtime::promise_rejected(runtime::caught_from_panic(payload)),
+    })
+}
 fn native_promise_primitive(value: &NativeValue) -> bool {
     matches!(
         value,

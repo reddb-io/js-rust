@@ -18,8 +18,42 @@ impl<L: Clone> Clone for EventListener<L> {
     }
 }
 
+#[derive(Clone)]
+pub enum EmitterKey {
+    String(JsString),
+    Symbol(JsSymbol),
+}
+
+impl PartialEq for EmitterKey {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::String(left), Self::String(right)) => left == right,
+            (Self::Symbol(left), Self::Symbol(right)) => symbol_ptr_eq(left, right),
+            _ => false,
+        }
+    }
+}
+
+impl From<JsString> for EmitterKey {
+    fn from(name: JsString) -> Self {
+        Self::String(name)
+    }
+}
+
+impl From<&JsString> for EmitterKey {
+    fn from(name: &JsString) -> Self {
+        Self::String(name.clone())
+    }
+}
+
+impl From<&EmitterKey> for EmitterKey {
+    fn from(name: &EmitterKey) -> Self {
+        name.clone()
+    }
+}
+
 struct EventBucket<L> {
-    name: JsString,
+    name: EmitterKey,
     listeners: Vec<EventListener<L>>,
     preserve_when_empty: bool,
 }
@@ -67,7 +101,7 @@ where
         events: names
             .iter()
             .map(|name| EventBucket {
-                name: string(name),
+                name: EmitterKey::String(string(name)),
                 listeners: Vec::new(),
                 preserve_when_empty: true,
             })
@@ -79,7 +113,7 @@ where
 
 pub fn emitter_on<L>(
     emitter: &JsEventEmitter<L>,
-    name: JsString,
+    name: impl Into<EmitterKey>,
     callback: L,
     identity: usize,
     once: bool,
@@ -87,6 +121,7 @@ pub fn emitter_on<L>(
 ) where
     L: Clone + Trace + 'static,
 {
+    let name = name.into();
     emitter.with_mut(|emitter| {
         let registration = emitter.next_registration;
         emitter.next_registration = emitter
@@ -103,7 +138,7 @@ pub fn emitter_on<L>(
         if let Some(event) = emitter
             .events
             .iter_mut()
-            .find(|event| event.name.as_ref() == name.as_ref())
+            .find(|event| event.name == name)
         {
             if prepend {
                 event.listeners.insert(0, listener);
@@ -126,33 +161,35 @@ pub fn emitter_listener_should_invoke<L>(listener: &EventListener<L>) -> bool {
 
 pub fn emitter_snapshot<L>(
     emitter: &JsEventEmitter<L>,
-    name: &JsString,
+    name: impl Into<EmitterKey>,
 ) -> Vec<EventListener<L>>
 where
     L: Clone + Trace + 'static,
 {
+    let name = name.into();
     emitter.with(|emitter| {
         emitter
             .events
             .iter()
-            .find(|event| event.name.as_ref() == name)
+            .find(|event| event.name == name)
             .map_or_else(Vec::new, |event| event.listeners.clone())
     })
 }
 
 pub fn emitter_remove_registration<L>(
     emitter: &JsEventEmitter<L>,
-    name: &JsString,
+    name: impl Into<EmitterKey>,
     registration: usize,
 ) -> bool
 where
     L: Clone + Trace + 'static,
 {
+    let name = name.into();
     emitter.with_mut(|emitter| {
         let Some(event_index) = emitter
             .events
             .iter()
-            .position(|event| event.name.as_ref() == name)
+            .position(|event| event.name == name)
         else {
             return false;
         };
@@ -174,15 +211,16 @@ where
     })
 }
 
-pub fn emitter_off<L>(emitter: &JsEventEmitter<L>, name: &JsString, identity: usize) -> bool
+pub fn emitter_off<L>(emitter: &JsEventEmitter<L>, name: impl Into<EmitterKey>, identity: usize) -> bool
 where
     L: Clone + Trace + 'static,
 {
+    let name = name.into();
     emitter.with_mut(|emitter| {
         let Some(event_index) = emitter
             .events
             .iter()
-            .position(|event| event.name.as_ref() == name)
+            .position(|event| event.name == name)
         else {
             return false;
         };
@@ -206,17 +244,18 @@ where
 
 pub fn emitter_off_matching<L>(
     emitter: &JsEventEmitter<L>,
-    name: &JsString,
+    name: impl Into<EmitterKey>,
     matches: impl Fn(&L) -> bool,
 ) -> bool
 where
     L: Clone + Trace + 'static,
 {
+    let name = name.into();
     emitter.with_mut(|emitter| {
         let Some(event_index) = emitter
             .events
             .iter()
-            .position(|event| event.name == *name)
+            .position(|event| event.name == name)
         else {
             return false;
         };
@@ -238,15 +277,16 @@ where
     })
 }
 
-pub fn emitter_remove_last<L>(emitter: &JsEventEmitter<L>, name: &JsString) -> bool
+pub fn emitter_remove_last<L>(emitter: &JsEventEmitter<L>, name: impl Into<EmitterKey>) -> bool
 where
     L: Clone + Trace + 'static,
 {
+    let name = name.into();
     emitter.with_mut(|emitter| {
         let Some(event_index) = emitter
             .events
             .iter()
-            .position(|event| event.name.as_ref() == name)
+            .position(|event| event.name == name)
         else {
             return false;
         };
@@ -262,50 +302,53 @@ where
 
 pub fn emitter_remove_all<L>(
     emitter: &JsEventEmitter<L>,
-    name: &JsString,
+    name: impl Into<EmitterKey>,
     every_event: bool,
 ) where
     L: Clone + Trace + 'static,
 {
+    let name = name.into();
     emitter.with_mut(|emitter| {
         if every_event {
             emitter.events.clear();
         } else if let Some(index) = emitter
             .events
             .iter()
-            .position(|event| event.name.as_ref() == name)
+            .position(|event| event.name == name)
         {
             emitter.events.remove(index);
         }
     });
 }
 
-pub fn emitter_listener_count<L>(emitter: &JsEventEmitter<L>, name: &JsString) -> f64
+pub fn emitter_listener_count<L>(emitter: &JsEventEmitter<L>, name: impl Into<EmitterKey>) -> f64
 where
     L: Clone + Trace + 'static,
 {
+    let name = name.into();
     emitter.with(|emitter| {
         emitter
             .events
             .iter()
-            .find(|event| event.name.as_ref() == name)
+            .find(|event| event.name == name)
             .map_or(0.0, |event| event.listeners.len() as f64)
     })
 }
 
 pub fn emitter_listener_count_identity<L>(
     emitter: &JsEventEmitter<L>,
-    name: &JsString,
+    name: impl Into<EmitterKey>,
     identity: usize,
 ) -> f64
 where
     L: Clone + Trace + 'static,
 {
+    let name = name.into();
     emitter.with(|emitter| {
         emitter
             .events
             .iter()
-            .find(|event| event.name.as_ref() == name)
+            .find(|event| event.name == name)
             .map_or(0.0, |event| {
                 event
                     .listeners
@@ -320,14 +363,7 @@ pub fn emitter_event_names<L>(emitter: &JsEventEmitter<L>) -> JsArray<JsString>
 where
     L: Clone + Trace + 'static,
 {
-    array_new(emitter.with(|emitter| {
-        emitter
-            .events
-            .iter()
-            .filter(|event| !event.listeners.is_empty())
-            .map(|event| event.name.clone())
-            .collect()
-    }))
+    array_new(emitter_event_names_snapshot(emitter))
 }
 
 pub fn emitter_event_names_snapshot<L>(emitter: &JsEventEmitter<L>) -> Vec<JsString>
@@ -335,12 +371,24 @@ where
     L: Clone + Trace + 'static,
 {
     emitter.with(|emitter| {
-        emitter
-            .events
-            .iter()
-            .filter(|event| !event.listeners.is_empty())
+        emitter.events.iter().filter_map(|event| match &event.name {
+            EmitterKey::String(name) if !event.listeners.is_empty() => Some(name.clone()),
+            _ => None,
+        }).collect()
+    })
+}
+
+pub fn emitter_event_keys<L>(emitter: &JsEventEmitter<L>) -> Vec<EmitterKey>
+where
+    L: Clone + Trace + 'static,
+{
+    emitter.with(|emitter| {
+        let live = emitter.events.iter().filter(|event| !event.listeners.is_empty());
+        let (mut strings, symbols): (Vec<_>, Vec<_>) = live
             .map(|event| event.name.clone())
-            .collect()
+            .partition(|name| matches!(name, EmitterKey::String(_)));
+        strings.extend(symbols);
+        strings
     })
 }
 

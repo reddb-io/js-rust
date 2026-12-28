@@ -4,6 +4,7 @@
     "moduleResolution": "NodeNext",
     "target": "ES2024",
     "strict": true,
+    "allowJs": true,
     "types": ["node"],
     "typeRoots": ["../../../node_modules/@types"]
   },

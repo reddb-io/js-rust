@@ -1094,6 +1094,11 @@ pub(super) fn expression(
         Expr::LibCall { r#fn, args, .. } if r#fn.starts_with("events.instance") => {
             let owner = expr(&args[0], function, module);
             let event = expr(&args[1], function, module);
+            let event = if args[1].ty() == Type::String {
+                format!("runtime::EmitterKey::String({event})")
+            } else {
+                format!("native_emitter_key(&{event})")
+            };
             match r#fn.as_str() {
                 "events.instanceOn"
                 | "events.instancePrepend"

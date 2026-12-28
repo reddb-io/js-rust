@@ -9,6 +9,9 @@ thread_local! {
 fn clear_native_host_values() {
     native_clear_stream_prototypes();
     clear_native_modules();
+    // Both namespace singletons own a traced object until program shutdown.
+    NATIVE_HTTP2_CONSTANTS_VALUE.with(|slot| slot.borrow_mut().take());
+    NATIVE_WEBASSEMBLY.with(|slot| slot.borrow_mut().take());
     NATIVE_DIRENT.with(|slot| *slot.borrow_mut() = None);
     NATIVE_DIR.with(|slot| *slot.borrow_mut() = None);
     NATIVE_HOST_PROPERTIES.with(|slots| slots.borrow_mut().clear());
