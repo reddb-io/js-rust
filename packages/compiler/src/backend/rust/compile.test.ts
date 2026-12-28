@@ -42,6 +42,17 @@ describe("Rust runtime cache identity", () => {
     expect(rustNativeSearchPaths(output)).toEqual(["dependency=" + first, "dependency=" + second]);
   });
 
+  test.each(["so", "dylib", "dll"])("keeps transitive proc macro directories for %s artifacts", (extension) => {
+    const macros = join(tmpdir(), "deps", "derive", "abc");
+    const output = [
+      { reason: "compiler-artifact", target: { kind: ["proc-macro"] }, filenames: [
+        join(macros, "derive." + extension), join(tmpdir(), "metadata", "derive.rmeta"),
+      ] },
+      { reason: "compiler-artifact", target: { kind: ["cdylib"] }, filenames: [join(tmpdir(), "other." + extension)] },
+    ].map((message) => JSON.stringify(message)).join("\n");
+    expect(rustNativeSearchPaths(output)).toEqual(["dependency=" + macros]);
+  });
+
   test("isolates worktrees and runtime feature sets", () => {
     const plain = rustRuntimeTargetDir("/cache", "/worktree/a/runtime", [], false);
     const island = rustRuntimeTargetDir(

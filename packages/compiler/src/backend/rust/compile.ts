@@ -348,16 +348,24 @@ function rustcBaseArgs(
 }
 
 /** Cargo may put each dependency in a separate artifact directory.
- * Use its reported rlib paths and native build-script paths for direct rustc links. */
+ * Direct rustc links need the runtime's transitive crates, including proc macros. */
 export function rustNativeSearchPaths(output: string): string[] {
   const paths = new Set<string>();
   for (const line of output.split("\n")) {
-    let message: { reason?: unknown; linked_paths?: unknown; target?: { name?: unknown }; filenames?: unknown };
+    let message: {
+      reason?: unknown;
+      linked_paths?: unknown;
+      target?: { name?: unknown; kind?: unknown };
+      filenames?: unknown;
+    };
     try { message = JSON.parse(line) as typeof message; }
     catch { continue; }
     if (message?.reason === "compiler-artifact" && message.target?.name !== "js_rust_runtime" && Array.isArray(message.filenames)) {
+      const kinds = message.target?.kind;
+      const procMacro = Array.isArray(kinds) && kinds.includes("proc-macro");
       for (const file of message.filenames) {
-        if (typeof file === "string" && isAbsolute(file) && file.endsWith(".rlib")) {
+        if (typeof file !== "string" || !isAbsolute(file)) continue;
+        if (file.endsWith(".rlib") || (procMacro && /\.(?:so|dylib|dll)$/.test(file))) {
           paths.add(`dependency=${dirname(file)}`);
         }
       }
