@@ -142,7 +142,10 @@ test("the differential oracle is the matrix primary, not the host", () => {
   // comparing against the one Node whose behavior the native runtime
   // reproduces.
   const [primary] = compatTargetList(NODE_COMPAT_MATRIX);
-  expect(interpreterVersion(primaryOracleExecutable(NODE_COMPAT_MATRIX, {}))).toBe(
+  // Keep the per-target executable paths supplied by CI. Clear only the
+  // explicit oracle override so the primary selection itself is exercised.
+  const env = { ...process.env, JS_RUST_NODE_ORACLE: undefined };
+  expect(interpreterVersion(primaryOracleExecutable(NODE_COMPAT_MATRIX, env))).toBe(
     primary!.node,
   );
   // An explicit override still wins: that is how you go looking for a

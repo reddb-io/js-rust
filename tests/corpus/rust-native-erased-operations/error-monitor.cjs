@@ -6,11 +6,16 @@ console.log(typeof errorMonitor, errorMonitor === alias, other === alias, Symbol
 console.log(rejection === Symbol.for('nodejs.rejection'));
 const emitter = new EventEmitter();
 emitter.once(alias, err => console.log('monitor', err.message));
-emitter.on(other, () => console.log('other'));
+const onOther = () => console.log('other');
+emitter.on(other, onOther);
 emitter.on('error', err => console.log('handler', err.message));
+const names = emitter.eventNames();
+console.log(names[0] === 'error', names[1] === alias, names[2] === other);
 console.log(emitter.emit('error', new Error('one')));
 console.log(emitter.emit('error', new Error('two')));
 emitter.emit(other);
+emitter.off(other, onOther);
+console.log(emitter.listenerCount(alias), emitter.listenerCount(other), emitter.emit(other));
 const unhandled = new EventEmitter();
 unhandled.on(errorMonitor, err => console.log('observed', err.message));
 try {

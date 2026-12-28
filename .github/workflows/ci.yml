@@ -219,7 +219,7 @@ jobs:
           docker run --rm --volume "$GITHUB_WORKSPACE:/work:ro" --workdir /work node:24-bookworm-slim sh -ec '
             apt-get update
             apt-get install --yes --no-install-recommends clang
-            JS_RUST_NO_CACHE=1 JS_RUST_LEGACY_C_PIPELINE=0 node packages/cli/dist/main.js build tests/corpus/001-hello.ts -o /tmp/hello
+            JS_RUST_NO_CACHE=1 JS_RUST_LEGACY_C_PIPELINE=0 node packages/cli/dist/main.js build tests/corpus/001-hello.ts --backend llvm -o /tmp/hello
             test "$(/tmp/hello)" = "hello world"
           '
       - name: WASI helper object/runtime-pack smoke

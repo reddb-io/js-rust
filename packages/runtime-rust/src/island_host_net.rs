@@ -378,16 +378,24 @@ fn island_host_net_option(
 /// directly rather than growing a second one.
 #[cfg(all(not(windows), not(target_os = "wasi")))]
 fn island_net_set_keep_alive(socket: &JsNetSocket, enabled: bool) -> bool {
-    socket.with(|socket| {
-        socket.stream.as_ref().is_some_and(|stream| {
+    socket.with(|socket| match socket.stream.as_ref() {
+        Some(NetStream::Tcp(stream)) => {
             rustix::net::sockopt::set_socket_keepalive(stream, enabled).is_ok()
-        })
+        }
+        _ => false,
     })
 }
 
 #[cfg(any(windows, target_os = "wasi"))]
 fn island_net_set_keep_alive(_socket: &JsNetSocket, _enabled: bool) -> bool {
     false
+}
+
+fn island_socket_peer(socket: &JsNetSocket) -> Option<std::net::SocketAddr> {
+    socket.with(|socket| match socket.stream.as_ref() {
+        Some(NetStream::Tcp(stream)) => stream.peer_addr().ok(),
+        _ => None,
+    })
 }
 
 /// `host.netPeer(id)` → `[address, family, port]`, or `undefined` before
@@ -401,12 +409,7 @@ fn island_host_net_peer(
     let Some(socket) = island_net_socket(island_net_arg_id(arguments, 0)) else {
         return Ok(JsValue::undefined());
     };
-    let peer = socket.with(|socket| {
-        socket
-            .stream
-            .as_ref()
-            .and_then(|stream| stream.peer_addr().ok())
-    });
+    let peer = island_socket_peer(&socket);
     Ok(island_net_address_row(peer, context))
 }
 
@@ -419,11 +422,9 @@ fn island_host_net_local(
     let Some(socket) = island_net_socket(island_net_arg_id(arguments, 0)) else {
         return Ok(JsValue::undefined());
     };
-    let local = socket.with(|socket| {
-        socket
-            .stream
-            .as_ref()
-            .and_then(|stream| stream.local_addr().ok())
+    let local = socket.with(|socket| match socket.stream.as_ref() {
+        Some(NetStream::Tcp(stream)) => stream.local_addr().ok(),
+        _ => None,
     });
     Ok(island_net_address_row(local, context))
 }
@@ -479,12 +480,7 @@ fn island_host_net_server_create(
                     },
                 );
             });
-            let peer = connection.with(|socket| {
-                socket
-                    .stream
-                    .as_ref()
-                    .and_then(|stream| stream.peer_addr().ok())
-            });
+            let peer = island_socket_peer(&connection);
             let answer = island_net_call(&connection_callbacks, "onConnection", |context| {
                 vec![
                     JsValue::from(socket_id as f64),
@@ -590,12 +586,7 @@ fn island_host_net_server_address(
     let Some(server) = island_net_server(island_net_arg_id(arguments, 0)) else {
         return Ok(JsValue::undefined());
     };
-    let address = server.with(|server| {
-        server
-            .listener
-            .as_ref()
-            .and_then(|listener| listener.local_addr().ok())
-    });
+    let address = net_server_local_address(&server);
     Ok(island_net_address_row(address, context))
 }
 

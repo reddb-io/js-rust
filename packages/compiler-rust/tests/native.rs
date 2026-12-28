@@ -1085,29 +1085,6 @@ watch JSR1031
 }
 
 #[test]
-fn date_constructor_values_refuse_construct_and_call() {
-    let temp = tempfile::tempdir().unwrap();
-    let input = root().join("tests/corpus/rust-native-js-date-constructor-value/refusal.cjs");
-    let target = binary(temp.path(), "date-constructor-value-refusal");
-    let built = Command::new(compiler())
-        .arg("build")
-        .arg(&input)
-        .args(["--no-engine", "--out"])
-        .arg(&target)
-        .output()
-        .unwrap();
-    success(&built);
-    let run = Command::new(&target).output().unwrap();
-    success(&run);
-    assert_eq!(
-        String::from_utf8_lossy(&run.stdout),
-        "construct JSR1031
-call JSR1031
-"
-    );
-}
-
-#[test]
 fn oversized_lazy_commonjs_dependencies_reject_when_imported() {
     let temp = tempfile::tempdir().unwrap();
     let input = root().join("tests/corpus/rust-native-lazy-oversized-commonjs/main.mjs");
@@ -3600,6 +3577,7 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-branded-primitive/main.ts",
         "rust-native-js-error-call-this/main.cjs",
         "rust-native-js-date-constructor-value/main.cjs",
+        "rust-native-js-date-constructor-value/call.cjs",
         "rust-native-fs-watch-refusal/main.ts",
         "rust-native-dictionary-parameter-pattern/main.ts",
         "rust-native-void-callback-reject-ternary/main.ts",

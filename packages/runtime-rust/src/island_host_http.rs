@@ -157,16 +157,7 @@ fn island_http_exchange_begin(
     });
     let method = http_request_method(&request);
     let url = http_request_url(&request);
-    let peer = request.with(|request| {
-        request.socket.as_ref().and_then(|socket| {
-            socket.with(|socket| {
-                socket
-                    .stream
-                    .as_ref()
-                    .and_then(|stream| stream.peer_addr().ok())
-            })
-        })
-    });
+    let peer = request.with(|request| request.socket.as_ref().and_then(island_socket_peer));
     let header_request = request.clone();
     let answer = island_net_call(callbacks, "onRequest", |context| {
         let peer = peer.map_or_else(JsValue::undefined, |peer| {
