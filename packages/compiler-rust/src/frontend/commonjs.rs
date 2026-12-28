@@ -296,7 +296,7 @@ pub(crate) fn joined_json_inputs(file: Node) -> Vec<String> {
     paths
 }
 
-fn function_local(mut node: Node) -> bool {
+pub(super) fn function_local(mut node: Node) -> bool {
     while !node.is_nil() {
         if matches!(
             node.kind(),
@@ -448,6 +448,7 @@ pub(super) struct Graph {
     // Only materialize static functions that escape through a named export.
     pub(super) static_reads: HashMap<declarations::Key, HashSet<String>>,
     all_exports_demanded: HashSet<usize>,
+    pub(super) observed: module_values::Observed,
     pruned_export_functions: HashSet<u32>,
 }
 
@@ -504,22 +505,10 @@ impl Lowerer<'_> {
     ) -> Option<source_frontend::prelude::SymbolId> {
         let mut scope = node.parent();
         while !scope.is_nil() {
-            if scope.kind() == SyntaxKind::Block {
-                for statement in scope.statements() {
-                    if statement.kind() != SyntaxKind::VariableStatement {
-                        continue;
-                    }
-                    let list = statement.declaration_list();
-                    if !list.flags().intersects(NodeFlags::LET | NodeFlags::CONST) {
-                        continue;
-                    }
-                    for declaration in list.declarations().nodes() {
-                        let name = declaration.name();
-                        if name.kind() == SyntaxKind::Identifier && name.text() == node.text() {
-                            return Some(self.checker.get_symbol_at_location(name, false));
-                        }
-                    }
-                }
+            if scope.kind() == SyntaxKind::Block
+                && let Some(name) = self.syntax.lexical_declaration(scope, &node.text())
+            {
+                return Some(self.checker.get_symbol_at_location(name, false));
             }
             let symbol = self.checker.symbols.get(scope.locals(), node.text());
             if symbol.0 != 0
@@ -530,6 +519,17 @@ impl Lowerer<'_> {
                     .intersects(SymbolFlags::VALUE)
             {
                 return Some(symbol);
+            }
+            // A class or function expression's own name lives on the
+            // expression, not in a scope table. The checker already resolved
+            // it; an outer binding of the same name must not replace it.
+            if matches!(
+                scope.kind(),
+                SyntaxKind::ClassExpression | SyntaxKind::FunctionExpression
+            ) && !scope.name().is_nil()
+                && scope.name().text() == node.text()
+            {
+                return None;
             }
             scope = scope.parent();
         }
@@ -564,6 +564,7 @@ impl Lowerer<'_> {
         _allow_unsupported: bool,
     ) -> Result<Vec<String>, String> {
         let diagnostics = Vec::new();
+        self.commonjs.observed = module_values::Observed::of(self.checker, &plan.modules);
         self.commonjs.esm_requires = plan
             .esm_requires
             .iter()
@@ -931,6 +932,9 @@ impl Lowerer<'_> {
         graph
             .all_exports_demanded
             .extend(graph.dynamic_imports.values().copied());
+        if graph.observed.exports {
+            graph.all_exports_demanded.extend(0..graph.instances.len());
+        }
 
         fn export_assignment(statement: Node) -> Option<(String, Node)> {
             if statement.kind() != SyntaxKind::ExpressionStatement {
@@ -1754,9 +1758,17 @@ impl Lowerer<'_> {
                 }
                 return self.dispatch_named_require(node, specifier, names);
             }
+            let mut args = vec![self.expected_expression(specifier, Type::String)?];
+            if self.commonjs.observed.records {
+                args.push(Expr::StrLit {
+                    value: self.file.clone(),
+                    r#type: Type::String,
+                    loc: self.loc(node),
+                });
+            }
             return Ok(Some(Expr::Intrinsic {
                 name: "module.require.missing".into(),
-                args: vec![self.expected_expression(specifier, Type::String)?],
+                args,
                 r#type: Type::Dyn,
                 loc: self.loc(node),
             }));
@@ -1834,7 +1846,54 @@ impl Lowerer<'_> {
             .collect()
     }
 
+    pub(super) fn commonjs_observed(&self) -> module_values::Observed {
+        self.commonjs.observed
+    }
+
+    /// The file of each CommonJS module instance, by index.
+    pub(super) fn commonjs_paths(&self) -> Vec<String> {
+        self.commonjs
+            .instances
+            .iter()
+            .map(|instance| source_file_info(instance.file).file_name.to_string())
+            .collect()
+    }
+
+    /// Make the next `require` of a module run it again.
+    pub(super) fn commonjs_restart(&self, index: usize, node: Node) -> Stmt {
+        Stmt::Assign {
+            local_id: self.commonjs.instances[index].started.id.clone(),
+            initializes_global: false,
+            value: Expr::BoolLit {
+                value: false,
+                r#type: Type::Bool,
+                loc: self.loc(node),
+            },
+            loc: self.loc(node),
+        }
+    }
+
     pub(super) fn commonjs_call(&self, index: usize, node: Node) -> Expr {
+        let call = self.commonjs_call_unrecorded(index, node);
+        if !self.commonjs.observed.records {
+            return call;
+        }
+        // The entry module and imports of ES modules have no parent module.
+        let parent = if node.kind() == SyntaxKind::SourceFile {
+            None
+        } else {
+            self.commonjs_file_index(&self.file)
+        };
+        let parent = Expr::NumLit {
+            value: parent.map_or(-1.0, |parent| parent as f64),
+            spelling: None,
+            r#type: Type::F64,
+            loc: self.loc(node),
+        };
+        self.module_requested(index, parent, call, node)
+    }
+
+    pub(super) fn commonjs_call_unrecorded(&self, index: usize, node: Node) -> Expr {
         Expr::Call {
             callee: self.commonjs.instances[index].name.clone(),
             args: vec![],
@@ -1964,6 +2023,10 @@ impl Lowerer<'_> {
                 else_: None,
                 loc: loc.clone(),
             }];
+            let observed = self.commonjs.observed;
+            if observed.records || observed.retries {
+                body.push(self.module_reset(index, instance.file));
+            }
             let initial_exports = if let Some(value) = &instance.json {
                 self.json_module_value(instance.file, value)?
             } else {
@@ -2005,12 +2068,38 @@ impl Lowerer<'_> {
                 },
                 loc: loc.clone(),
             });
+            if observed.records {
+                let module = self.commonjs_read(&instance.module, instance.file);
+                body.push(self.module_register(index, module, &self.file.clone(), instance.file));
+            }
             if instance.json.is_none() {
+                let mut statements = Vec::new();
                 for statement in instance.file.statements() {
                     if !self.commonjs_skip_export(index, statement) {
-                        body.extend(self.statement(statement)?);
+                        statements.extend(self.statement(statement)?);
                     }
                 }
+                if observed.retries && !statements.is_empty() {
+                    functions.push(Function {
+                        is_async: false,
+                        generator: None,
+                        adopts: None,
+                        rest: false,
+                        name: format!("{}_body", instance.name),
+                        params: vec![],
+                        captures: None,
+                        return_type: Type::Void,
+                        locals: std::mem::take(&mut self.locals),
+                        body: statements,
+                        loc: loc.clone(),
+                    });
+                    body.push(self.commonjs_attempt(index, instance.file));
+                } else {
+                    body.extend(statements);
+                }
+            }
+            if observed.records {
+                body.push(self.module_finish(index, true, instance.file));
             }
             body.push(Stmt::Return {
                 value: Some(self.commonjs_exports(index, instance.file)),
@@ -2019,6 +2108,7 @@ impl Lowerer<'_> {
             functions.push(Function {
                 is_async: false,
                 generator: None,
+                adopts: None,
                 rest: false,
                 name: instance.name,
                 params: vec![],
@@ -2030,6 +2120,57 @@ impl Lowerer<'_> {
             });
         }
         Ok(functions)
+    }
+
+    /// Run the statements of a module. One that throws has not been loaded: the
+    /// next `require` runs it again.
+    fn commonjs_attempt(&mut self, index: usize, node: Node) -> Stmt {
+        let loc = self.loc(node);
+        let [caught, thrown] = [("caught", Type::Caught), ("thrown", Type::Dyn)].map(
+            |(name, r#type)| {
+                let local = Local {
+                    id: format!("v{}", self.locals.len()),
+                    name: name.into(),
+                    r#type,
+                    mutable: false,
+                    boxed: false,
+                };
+                self.locals.push(local.clone());
+                local
+            },
+        );
+        let mut catch_body = vec![Stmt::VarDecl {
+            local_id: thrown.id.clone(),
+            init: Expr::CaughtToDyn {
+                value: Box::new(self.commonjs_read(&caught, node)),
+                r#type: Type::Dyn,
+                loc: loc.clone(),
+            },
+            loc: loc.clone(),
+        }];
+        catch_body.push(self.commonjs_restart(index, node));
+        if self.commonjs.observed.records {
+            catch_body.push(self.module_finish(index, false, node));
+        }
+        catch_body.push(Stmt::Throw {
+            value: self.commonjs_read(&thrown, node),
+            loc: loc.clone(),
+        });
+        Stmt::TryCatch {
+            try_body: vec![Stmt::Expression {
+                expr: Expr::Call {
+                    callee: format!("{}_body", self.commonjs.instances[index].name),
+                    args: vec![],
+                    r#type: Type::Void,
+                    loc: loc.clone(),
+                },
+                loc: loc.clone(),
+            }],
+            catch_body: Some(catch_body),
+            catch_local_id: Some(caught.id),
+            finally_body: None,
+            loc,
+        }
     }
 
     /// `module.createRequire(base)` evaluates its base location and returns a

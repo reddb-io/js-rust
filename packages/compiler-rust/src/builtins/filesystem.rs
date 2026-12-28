@@ -35,30 +35,90 @@ pub(super) fn internal() -> Vec<Builtin> {
     internal
 }
 
+/// The `fs` functions that work as ordinary values, with their `length`.
+pub const FS_FUNCTIONS: &[(&str, f64)] = &[
+    ("access", 3.0),
+    ("accessSync", 2.0),
+    ("appendFile", 4.0),
+    ("appendFileSync", 3.0),
+    ("chmod", 3.0),
+    ("chmodSync", 2.0),
+    ("chown", 4.0),
+    ("chownSync", 3.0),
+    ("close", 1.0),
+    ("closeSync", 1.0),
+    ("copyFile", 4.0),
+    ("copyFileSync", 3.0),
+    ("createReadStream", 2.0),
+    ("createWriteStream", 2.0),
+    ("exists", 2.0),
+    ("existsSync", 1.0),
+    ("fstat", 1.0),
+    ("fstatSync", 1.0),
+    ("fsync", 2.0),
+    ("fsyncSync", 1.0),
+    ("link", 3.0),
+    ("linkSync", 2.0),
+    ("lstat", 1.0),
+    ("lstatSync", 1.0),
+    ("mkdir", 3.0),
+    ("mkdirSync", 2.0),
+    ("mkdtemp", 3.0),
+    ("mkdtempSync", 2.0),
+    ("open", 4.0),
+    ("openSync", 3.0),
+    ("opendir", 3.0),
+    ("opendirSync", 2.0),
+    ("read", 6.0),
+    ("readFile", 3.0),
+    ("readFileSync", 2.0),
+    ("readSync", 5.0),
+    ("readdir", 3.0),
+    ("readdirSync", 2.0),
+    ("readlink", 3.0),
+    ("readlinkSync", 2.0),
+    ("realpath", 3.0),
+    ("realpathSync", 2.0),
+    ("rename", 3.0),
+    ("renameSync", 2.0),
+    ("rm", 3.0),
+    ("rmSync", 2.0),
+    ("rmdir", 3.0),
+    ("rmdirSync", 2.0),
+    ("stat", 1.0),
+    ("statSync", 1.0),
+    ("symlink", 4.0),
+    ("symlinkSync", 3.0),
+    ("truncate", 3.0),
+    ("truncateSync", 2.0),
+    ("unlink", 2.0),
+    ("unlinkSync", 1.0),
+    ("write", 6.0),
+    ("writeFile", 4.0),
+    ("writeFileSync", 3.0),
+    ("writeSync", 5.0),
+    ("writev", 4.0),
+    ("writevSync", 3.0),
+];
+
+/// Whether `fs.member` read as a value is a complete function.
+pub fn fs_function(member: &str) -> bool {
+    FS_FUNCTIONS.iter().any(|(name, _)| *name == member)
+}
+
 pub(super) fn apis() -> Vec<Api> {
     vec![
-        Api::native(
+        Api::special(
             "fs",
             "createWriteStream",
-            Lowering::Direct,
-            vec![
-                Builtin {
-                    ir: "fs.createWriteStream",
-                    args: vec![String, Type::Dyn],
-                    result: Type::Dyn,
-                    implementation: Implementation::Emitter("values"),
-                },
-                Builtin {
-                    ir: "fs.createWriteStreamPath",
-                    args: vec![String],
-                    result: Type::Dyn,
-                    implementation: Implementation::Emitter("values"),
-                },
-            ],
-            "String path with omitted options, an encoding string, or represented options with flags: 'w' (the default); native queued writes, drain, error and end callbacks",
+            Access::Call,
+            "dyn.moduleConstant",
+            "native_fs_value_call",
+            "A native fs.WriteStream over a string path, file URL or numeric descriptor with Node's options, events and custom fs operations; a FileHandle descriptor throws JSR1031",
             &[
                 "tests/corpus/rust-native-platform/write-stream.ts",
                 "tests/corpus/rust-native-write-stream-default/main.cjs",
+                "tests/corpus/rust-native-fs-streams/main.cjs",
             ],
         ),
         Api::native(
@@ -112,20 +172,17 @@ pub(super) fn apis() -> Vec<Api> {
             "One represented string path returning the symbolic link target as written; Buffer/URL paths, encodings and extra arguments are refused",
             &["tests/corpus/5167-fs-readlink-sync.ts"],
         ),
-        Api::native(
+        Api::special(
             "fs",
             "createReadStream",
-            Lowering::Direct,
-            vec![call!(
-                "fs.createReadStreamChunks",
-                [String],
-                Type::Array {
-                    elem: Box::new(Type::bytes())
-                },
-                "fs_read_stream_chunks"
-            )],
-            "One represented string path snapshotted into ordered 64 KiB native byte chunks for direct for-await consumption; options, events and independently exposed stream objects are not ported",
-            &["tests/corpus/rust-native-platform/read-stream.ts"],
+            Access::Call,
+            "dyn.moduleConstant",
+            "native_fs_value_call",
+            "A native fs.ReadStream over a string path, file URL or numeric descriptor with Node's options, events and custom fs operations; a FileHandle descriptor throws JSR1031",
+            &[
+                "tests/corpus/rust-native-platform/read-stream.ts",
+                "tests/corpus/rust-native-fs-streams/main.cjs",
+            ],
         ),
         Api::native(
             "fs",
@@ -861,6 +918,18 @@ fn stat_api(member: &'static str, ir: &'static str, runtime: &'static str) -> Ap
             call!("stats.gid", [Type::Stats], Type::F64, "stats_gid"),
             call!("stats.mtimeMs", [Type::Stats], Type::F64, "stats_mtime_ms"),
             call!("stats.atimeMs", [Type::Stats], Type::F64, "stats_atime_ms"),
+            Builtin {
+                ir: "stats.mtimeDate",
+                args: vec![Type::Stats],
+                result: Type::Dyn,
+                implementation: Implementation::Emitter("values"),
+            },
+            Builtin {
+                ir: "stats.atimeDate",
+                args: vec![Type::Stats],
+                result: Type::Dyn,
+                implementation: Implementation::Emitter("values"),
+            },
             call!("stats.dev", [Type::Stats], Type::F64, "stats_dev"),
             call!("stats.ino", [Type::Stats], Type::F64, "stats_ino"),
             call!("stats.blocks", [Type::Stats], Type::F64, "stats_blocks"),

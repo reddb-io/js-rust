@@ -345,6 +345,14 @@ pub(super) fn partition(
     // Group zero holds generated support functions shared across modules.
     let mut support_units = 1;
     for (group, members) in &groups {
+        // Shared conversion helpers instantiate many generic bodies, so their
+        // LLVM input grows far faster than their source. Compact builds give
+        // them half the budget to keep each rustc process within memory.
+        let budget = if compact && *group == 0 {
+            limit / 2
+        } else {
+            limit
+        };
         let mut current: Option<usize> = None;
         for &id in members {
             if !live[id] {
@@ -372,7 +380,7 @@ pub(super) fn partition(
             let index = match current {
                 Some(i)
                     if !dense
-                        && units[i].src.len() + body.frames.len() + body.source.len() <= limit =>
+                        && units[i].src.len() + body.frames.len() + body.source.len() <= budget =>
                 {
                     i
                 }
@@ -499,6 +507,20 @@ mod tests {
         assert!(plan.libs[1].contains("pub fn before("));
         assert!(plan.libs[2].contains("pub fn load("));
         assert!(plan.libs[3].contains("pub fn after("));
+    }
+
+    #[test]
+    fn compact_support_functions_use_half_the_library_budget() {
+        let src = "fn a() { work(); } fn b() { work(); } fn m() { work(); } fn n() { work(); } fn main() { a(); b(); m(); n(); }";
+        let owners = [super::super::Owner {
+            body: src.find("fn m()").unwrap()..src.find("fn main()").unwrap(),
+            frames: None,
+            group: 0,
+        }];
+        let plan = partition(src, 50, &owners, true).unwrap();
+        assert_eq!(plan.support_units, 3);
+        assert_eq!(plan.libs.len(), 4);
+        assert!(plan.libs[3].contains("pub fn m(") && plan.libs[3].contains("pub fn n("));
     }
 
     #[test]

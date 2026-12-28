@@ -3,7 +3,7 @@ use super::*;
 use std::fmt::Write;
 
 /// Buffer.prototype's per-encoding write internals.
-const BUFFER_INTERNAL_WRITES: [&str; 7] = [
+const BUFFER_INTERNAL_WRITES: [&str; 8] = [
     "utf8Write",
     "ucs2Write",
     "latin1Write",
@@ -11,6 +11,7 @@ const BUFFER_INTERNAL_WRITES: [&str; 7] = [
     "hexWrite",
     "base64Write",
     "base64urlWrite",
+    "write",
 ];
 
 pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
@@ -34,7 +35,10 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
         return;
     }
     out.push_str("fn native_buffer_write_dynamic(bytes: &runtime::JsBytes<u8>, args: Vec<NativeValue>) -> f64 { native_buffer_write(bytes, args) }\n");
-    out.push_str(include_str!("../buffer_values_support.rs"));
+    out.push_str(&values::byte_subclass_guards(
+        module,
+        include_str!("../buffer_values_support.rs"),
+    ));
     out.push_str(include_str!("buffer_constructor_support.rs"));
     out.push_str("fn native_buffer_array_length(value: &NativeValue) -> Option<f64> { match value { NativeValue::Array(array) => Some(runtime::array_len(array)),\n");
     for (index, ty) in values::types(module).iter().enumerate() {

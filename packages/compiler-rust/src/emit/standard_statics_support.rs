@@ -7,12 +7,15 @@ const NATIVE_STANDARD_DATE: u8 = 2;
 const NATIVE_STANDARD_NUMBER: u8 = 3;
 const NATIVE_STANDARD_STRING: u8 = 4;
 const NATIVE_STANDARD_GLOBAL: u8 = 5;
+const NATIVE_STANDARD_CRYPTO: u8 = 6;
+const NATIVE_STANDARD_REFLECT: u8 = 7;
 // `WebConstructor` kinds: table functions from 120, then constructor values.
 const NATIVE_STANDARD_FIRST: u8 = 120;
 const NATIVE_FUNCTION_CONSTRUCTOR: u8 = 200;
 const NATIVE_NUMBER_CONSTRUCTOR: u8 = 201;
 const NATIVE_BOOLEAN_CONSTRUCTOR: u8 = 202;
 const NATIVE_FUNCTION_PROTOTYPE: u8 = 203;
+const NATIVE_UNPORTED_VERSION: u8 = 204;
 
 const NATIVE_STANDARD_FUNCTIONS: &[(u8, &str, u8)] = &[
     (NATIVE_STANDARD_OBJECT, "keys", 1),
@@ -51,7 +54,86 @@ const NATIVE_STANDARD_FUNCTIONS: &[(u8, &str, u8)] = &[
     (NATIVE_STANDARD_GLOBAL, "decodeURIComponent", 1),
     (NATIVE_STANDARD_GLOBAL, "encodeURI", 1),
     (NATIVE_STANDARD_GLOBAL, "decodeURI", 1),
+    (NATIVE_STANDARD_GLOBAL, "atob", 1),
+    (NATIVE_STANDARD_GLOBAL, "btoa", 1),
+    (NATIVE_STANDARD_CRYPTO, "getRandomValues", 1),
+    (NATIVE_STANDARD_CRYPTO, "randomUUID", 0),
+    (NATIVE_STANDARD_REFLECT, "defineProperty", 3),
+    (NATIVE_STANDARD_REFLECT, "deleteProperty", 2),
+    (NATIVE_STANDARD_REFLECT, "construct", 2),
+    (NATIVE_STANDARD_REFLECT, "get", 2),
+    (NATIVE_STANDARD_REFLECT, "getOwnPropertyDescriptor", 2),
+    (NATIVE_STANDARD_REFLECT, "has", 2),
+    (NATIVE_STANDARD_REFLECT, "isExtensible", 1),
+    (NATIVE_STANDARD_REFLECT, "ownKeys", 1),
+    (NATIVE_STANDARD_REFLECT, "preventExtensions", 1),
+    (NATIVE_STANDARD_REFLECT, "set", 3),
+    (NATIVE_STANDARD_REFLECT, "setPrototypeOf", 2),
 ];
+
+thread_local! {
+    static NATIVE_REFLECT: std::cell::RefCell<Option<NativeValue>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The `Reflect` namespace object. Its functions have their own identities,
+/// apart from the `Object` functions with the same names.
+fn native_reflect_value() -> NativeValue {
+    NATIVE_REFLECT.with(|slot| {
+        slot.borrow_mut()
+            .get_or_insert_with(|| {
+                let object = native_ordinary_object_construct(vec![]);
+                let define = |name: &str, value: NativeValue| {
+                    native_define_ordinary_data_descriptor(
+                        &object,
+                        &runtime::string(name),
+                        runtime::DataDescriptor {
+                            value: Some(value),
+                            writable: Some(true),
+                            enumerable: Some(false),
+                            configurable: Some(true),
+                        },
+                    );
+                };
+                for (index, (owner, name, _)) in NATIVE_STANDARD_FUNCTIONS.iter().enumerate() {
+                    if *owner == NATIVE_STANDARD_REFLECT {
+                        let op = NATIVE_STANDARD_FIRST + index as u8;
+                        define(name, NativeValue::WebConstructor(op));
+                    }
+                }
+                define("apply", NativeValue::WebConstructor(57));
+                define("getPrototypeOf", NativeValue::WebConstructor(15));
+                object
+            })
+            .clone()
+    })
+}
+
+/// `Reflect.defineProperty` reports a rejected definition as `false`. Errors
+/// from the descriptor or a trap still propagate.
+fn native_reflect_define_property(
+    target: NativeValue,
+    key: NativeValue,
+    descriptor: NativeValue,
+) -> bool {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        native_define_ordinary_property(target, key, descriptor)
+    }));
+    let Err(payload) = result else {
+        return true;
+    };
+    let caught = runtime::caught_from_panic(payload);
+    let rejected = runtime::caught_is_error(&caught) && {
+        let message = runtime::error_message(&runtime::caught_error_value(&caught));
+        ["Cannot redefine property: ", "Cannot define property "]
+            .iter()
+            .any(|prefix| message.to_utf8_lossy().starts_with(prefix))
+    };
+    if !rejected {
+        runtime::rethrow_caught(caught);
+    }
+    false
+}
 
 fn native_standard_function(owner: u8, key: &runtime::JsString) -> Option<NativeValue> {
     let name = key.well_formed_utf8()?;
@@ -135,6 +217,18 @@ fn native_standard_property(value: &NativeValue, key: &runtime::JsString) -> Opt
                         _ => None,
                     };
                 }
+                // `Reflect.apply` and the `getPrototypeOf` functions.
+                kind @ (15 | 16 | 57) => {
+                    return match name {
+                        "name" => Some(NativeValue::String(runtime::string(if kind == 57 {
+                            "apply"
+                        } else {
+                            "getPrototypeOf"
+                        }))),
+                        "length" => Some(NativeValue::Number(if kind == 57 { 3.0 } else { 1.0 })),
+                        _ => None,
+                    };
+                }
                 80..=106 => {
                     return (name == "name").then(|| {
                         NativeValue::String(runtime::string(
@@ -205,11 +299,13 @@ fn native_builtin_function_name(value: &NativeValue) -> Option<&'static str> {
             10 => "Array",
             11 => "Request",
             12 => "Symbol",
+            15 | 16 => "getPrototypeOf",
             28 => "BigInt",
             37 => "toString",
             38 => "bind",
             39 => "apply",
             40..=56 | 110 => native_reflected_constructor_name(*kind),
+            57 => "apply",
             58 => "isArray",
             80..=106 => NATIVE_MATH_NAMES[usize::from(*kind - 80)],
             111..=117 => NATIVE_SCHEDULERS[usize::from(*kind - 111)],
@@ -284,6 +380,37 @@ fn native_map_from_entries(source: NativeValue) -> NativeValue {
     NativeValue::Map(map)
 }
 
+/// `super(entries)` of a class that extends Map: every entry goes through the
+/// `set` method of the instance.
+fn native_map_subclass_seed(instance: NativeValue, source: NativeValue) -> NativeValue {
+    if !matches!(source, NativeValue::Undefined | NativeValue::Null) {
+        let adder = match native_map_subclass_storage(&instance, "set") {
+            Some(map) => NativeValue::Map(map),
+            None => native_value_get(instance.clone(), runtime::string("set")),
+        };
+        let entries = native_array_from_dynamic(source);
+        for index in 0..runtime::array_len(&entries) as usize {
+            let entry = runtime::array_get(&entries, index as f64);
+            if !native_value_test(&entry, "objectInstance") {
+                runtime::throw_type_error(format!(
+                    "Iterator value {} is not an entry object",
+                    native_value_string(entry)
+                ));
+            }
+            let key = native_value_get(entry.clone(), runtime::string("0"));
+            let value = native_value_get(entry, runtime::string("1"));
+            if let NativeValue::Map(map) = &adder {
+                let key = native_map_key(key);
+                let hash = native_value_key_hash(&key);
+                js_map_set(map, key, value, hash, native_value_same_key);
+            } else {
+                native_value_call_with_this(adder.clone(), instance.clone(), vec![key, value], "set");
+            }
+        }
+    }
+    NativeValue::Undefined
+}
+
 /// `new value(...)` where `value` is a standard constructor reached through a
 /// property or alias (`new (context.Map)(entries)`).
 fn native_standard_construct(
@@ -302,6 +429,24 @@ fn native_standard_construct(
             NativeValue::ArrayBuffer(runtime::bytes_alloc::<u8>(length))
         }
         NativeValue::WebConstructor(41) => native_new_data_view(args),
+        NativeValue::WebConstructor(kind @ (42..=51 | 110)) => native_typed_construct(*kind, args),
+        NativeValue::WebConstructor(1) => native_blob_new(argument(0), argument(1)),
+        NativeValue::WebConstructor(2) => native_search_params_from(argument(0)),
+        NativeValue::WebConstructor(4) => {
+            let input = native_value_string(argument(0));
+            NativeValue::Url(match argument(1) {
+                NativeValue::Undefined => runtime::url_new(&input),
+                base => runtime::url_new_base(&input, &native_value_string(base)),
+            })
+        }
+        NativeValue::WebConstructor(6) => native_response_new(argument(0), argument(1)),
+        NativeValue::WebConstructor(7) => native_headers_new(argument(0)),
+        NativeValue::WebConstructor(8) if args.is_empty() => {
+            NativeValue::FormData(runtime::array_new(Vec::new()))
+        }
+        NativeValue::WebConstructor(11) if !args.is_empty() => {
+            native_request_new(argument(0), argument(1))
+        }
         NativeValue::WebConstructor(54) => native_weak_ref_new(argument(0)),
         NativeValue::WebConstructor(55) => native_finalization_registry_new(argument(0)),
         _ => return None,
@@ -321,6 +466,10 @@ fn native_standard_call(op: u8, args: Vec<NativeValue>) -> NativeValue {
             return NativeValue::Boolean(native_value_test(&argument(0), "truthy"));
         }
         NATIVE_FUNCTION_PROTOTYPE => return NativeValue::Undefined,
+        NATIVE_UNPORTED_VERSION => runtime::throw_error_code(
+            "js-rust: process.versions other than process.versions.node is not ported".into(),
+            "JSR1031",
+        ),
         NATIVE_FUNCTION_CONSTRUCTOR => runtime::throw_error_code(
             "js-rust JSR1031: Function from source text requires evaluation".into(),
             "JSR1031",
@@ -328,7 +477,73 @@ fn native_standard_call(op: u8, args: Vec<NativeValue>) -> NativeValue {
         _ => {}
     }
     let (owner, name, _) = native_standard_entry(op);
+    if owner == NATIVE_STANDARD_REFLECT
+        && name != "construct"
+        && !native_value_test(&argument(0), "objectInstance")
+    {
+        runtime::throw_type_error(format!("Reflect.{name} called on non-object"));
+    }
     match (owner, name) {
+        (NATIVE_STANDARD_REFLECT, "defineProperty") => NativeValue::Boolean(
+            native_reflect_define_property(argument(0), argument(1), argument(2)),
+        ),
+        (NATIVE_STANDARD_REFLECT, "deleteProperty") => {
+            NativeValue::Boolean(native_delete_computed(argument(0), argument(1), false))
+        }
+        (NATIVE_STANDARD_REFLECT, "construct") => {
+            let target = argument(0);
+            if !native_value_is_constructor(&target) {
+                runtime::throw_type_error(format!(
+                    "{} is not a constructor",
+                    native_value_string(target)
+                ));
+            }
+            if args.get(2).is_some_and(|new_target| !native_value_eq(new_target, &target)) {
+                runtime::throw_error_code(
+                    "js-rust JSR1031: Reflect.construct with another new.target is not ported"
+                        .into(),
+                    "JSR1031",
+                );
+            }
+            if matches!(argument(1), NativeValue::Null | NativeValue::Undefined) {
+                runtime::throw_type_error("CreateListFromArrayLike called on non-object".into());
+            }
+            native_construct_callable(target, native_value_apply_arguments(&argument(1)))
+        }
+        (NATIVE_STANDARD_REFLECT, "get") => {
+            let receiver = args.get(2).cloned().unwrap_or_else(|| argument(0));
+            native_reflect_get(argument(0), argument(1), receiver)
+        }
+        (NATIVE_STANDARD_REFLECT, "set") => {
+            let receiver = args.get(3).cloned().unwrap_or_else(|| argument(0));
+            NativeValue::Boolean(native_reflect_set(
+                argument(0),
+                argument(1),
+                argument(2),
+                receiver,
+            ))
+        }
+        (NATIVE_STANDARD_REFLECT, "has") => {
+            NativeValue::Boolean(native_reflect_has(argument(0), argument(1)))
+        }
+        (NATIVE_STANDARD_REFLECT, "ownKeys") => {
+            NativeValue::Array(native_reflect_own_keys(argument(0)))
+        }
+        (NATIVE_STANDARD_REFLECT, "getOwnPropertyDescriptor") => {
+            native_own_property_descriptor(argument(0), argument(1))
+        }
+        (NATIVE_STANDARD_REFLECT, "setPrototypeOf") => {
+            native_set_object_prototype(argument(0), argument(1));
+            NativeValue::Boolean(true)
+        }
+        // Only freezing makes a represented object non-extensible.
+        (NATIVE_STANDARD_REFLECT, "isExtensible") => {
+            NativeValue::Boolean(!native_object_frozen(&argument(0)))
+        }
+        (NATIVE_STANDARD_REFLECT, "preventExtensions") => runtime::throw_error_code(
+            "js-rust JSR1031: Reflect.preventExtensions is not ported".into(),
+            "JSR1031",
+        ),
         (NATIVE_STANDARD_OBJECT, "keys") => native_value_keys(argument(0)),
         (NATIVE_STANDARD_OBJECT, "values") => native_standard_array(
             native_object_enumerable_entries(argument(0))
@@ -406,24 +621,7 @@ fn native_standard_call(op: u8, args: Vec<NativeValue>) -> NativeValue {
         (NATIVE_STANDARD_OBJECT, "hasOwn") => {
             NativeValue::Boolean(native_value_has_own_key(argument(0), argument(1)))
         }
-        (NATIVE_STANDARD_OBJECT, "fromEntries") => {
-            let entries = native_array_from_dynamic(argument(0));
-            let object = native_ordinary_object_construct(Vec::new());
-            for index in 0..runtime::array_len(&entries) as usize {
-                let entry = runtime::array_get(&entries, index as f64);
-                let key = native_value_get(entry.clone(), runtime::string("0"));
-                if matches!(key, NativeValue::Symbol(_)) {
-                    runtime::throw_error_code(
-                        "js-rust: Object.fromEntries with symbol keys through a value is not ported"
-                            .into(),
-                        "JSR1031",
-                    );
-                }
-                let value = native_value_get(entry, runtime::string("1"));
-                native_value_set(object.clone(), native_value_string(key), value);
-            }
-            object
-        }
+        (NATIVE_STANDARD_OBJECT, "fromEntries") => native_object_from_entries(argument(0)),
         (NATIVE_STANDARD_ARRAY, "from") => {
             let map = argument(1);
             if !matches!(map, NativeValue::Undefined) && !native_value_is_function(&map) {
@@ -524,6 +722,18 @@ fn native_standard_call(op: u8, args: Vec<NativeValue>) -> NativeValue {
         (NATIVE_STANDARD_GLOBAL, "decodeURI") => NativeValue::String(runtime::string_decode_uri(
             &native_value_string(argument(0)),
         )),
+        (NATIVE_STANDARD_GLOBAL, "atob") => {
+            NativeValue::String(runtime::string_atob(&native_value_string(argument(0))))
+        }
+        (NATIVE_STANDARD_GLOBAL, "btoa") => {
+            NativeValue::String(runtime::string_btoa(&native_value_string(argument(0))))
+        }
+        (NATIVE_STANDARD_CRYPTO, "getRandomValues") => {
+            native_crypto_get_random_values(argument(0))
+        }
+        (NATIVE_STANDARD_CRYPTO, "randomUUID") => {
+            NativeValue::String(runtime::crypto_random_uuid())
+        }
         _ => unreachable!("validated standard function"),
     }
 }
@@ -536,13 +746,14 @@ fn native_function_to_string(value: &NativeValue) -> Option<runtime::JsString> {
     }
     match value {
         NativeValue::Bound(_) => Some(runtime::string("function () { [native code] }")),
+        NativeValue::InstanceMethod(slot, _) => native_instance_method_source(*slot).map(runtime::string),
         NativeValue::Callable(function) => match function.with(native_callable_target_index) {
             Some(index) => native_function_source(index).map(runtime::string),
             None => function
                 .with(native_callable_original)
                 .and_then(|original| native_function_to_string(&original)),
         },
-        _ => None,
+        value => native_class_source(value).map(runtime::string),
     }
 }
 
@@ -558,6 +769,20 @@ fn native_builtin_tag(value: &NativeValue) -> Option<&'static str> {
         _ if native_value_is_set(value) => Some("Set"),
         _ if native_value_is_data_view(value) => Some("DataView"),
         _ => native_typed_array_tag(value).or_else(|| native_instance_builtin_tag(value)),
+    }
+}
+
+/// `Symbol.toStringTag` of the prototypes of iterators and signals.
+fn native_iterator_tag(value: &NativeValue) -> Option<&'static str> {
+    match value {
+        NativeValue::ArrayIterator(_) => Some("Array Iterator"),
+        NativeValue::MapValuesIterator(iterator) => {
+            Some(iterator.with(|iterator| native_collection_iterator_tag(iterator.kind)))
+        }
+        NativeValue::AbortSignal(_) => Some("AbortSignal"),
+        _ if native_value_is_sync_generator(value) => Some("Generator"),
+        _ if native_value_is_async_generator(value) => Some("AsyncGenerator"),
+        _ => None,
     }
 }
 
@@ -603,4 +828,65 @@ fn native_builtin_has_symbol(value: &NativeValue, key: &runtime::JsSymbol) -> Op
         }
     }
     Some(false)
+}
+
+/// The function that iterates over a value, or the TypeError for a value that
+/// is not iterable.
+fn native_value_iterator_factory(value: &NativeValue, message: Option<&str>) -> NativeValue {
+    let primitive = matches!(
+        value,
+        NativeValue::Boolean(_) | NativeValue::Number(_) | NativeValue::BigInt(_) | NativeValue::Symbol(_)
+    );
+    let factory = if primitive || native_value_test(value, "nullish") {
+        NativeValue::Undefined
+    } else {
+        native_value_symbol_get(value.clone(), runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator))
+    };
+    if !native_value_is_function(&factory) {
+        if let Some(message) = message {
+            runtime::throw_type_error(message.into());
+        }
+        let description = match value {
+            NativeValue::Undefined => "undefined".into(),
+            NativeValue::Null => "object null".into(),
+            NativeValue::Boolean(value) => format!("boolean {value}"),
+            NativeValue::Number(value) => format!("number {}", runtime::display_number(*value)),
+            NativeValue::BigInt(_) => "bigint".into(),
+            NativeValue::Symbol(_) => "symbol".into(),
+            _ if native_value_test(value, "function") => "function".into(),
+            _ => "object".into(),
+        };
+        runtime::throw_type_error(format!("{description} is not iterable (cannot read property Symbol(Symbol.iterator))"));
+    }
+    factory
+}
+/// `Object.fromEntries` over any iterable.
+fn native_object_from_entries(entries: NativeValue) -> NativeValue {
+    if native_value_test(&entries, "nullish") {
+        runtime::throw_type_error("undefined is not iterable".into());
+    }
+    let entries = native_array_to_dynamic(&entries).unwrap_or_else(|| {
+        if !(native_value_test(&entries, "map") || native_value_test(&entries, "set")) {
+            native_value_iterator_factory(&entries, None);
+        }
+        native_value_iterable_drained(entries)
+    });
+    let object = native_ordinary_object_construct(Vec::new());
+    for index in 0..runtime::array_len(&entries) as usize {
+        let entry = runtime::array_get(&entries, index as f64);
+        if !native_value_test(&entry, "objectInstance") {
+            runtime::throw_type_error(format!(
+                "Iterator value {} is not an entry object",
+                native_value_string(entry)
+            ));
+        }
+        let key = native_value_get(entry.clone(), runtime::string("0"));
+        let value = native_value_get(entry, runtime::string("1"));
+        if let NativeValue::Symbol(key) = key {
+            native_value_symbol_set(object.clone(), key, value);
+        } else {
+            native_value_set(object.clone(), native_value_string(key), value);
+        }
+    }
+    object
 }

@@ -4,8 +4,7 @@ use super::*;
 #[derive(PartialEq)]
 enum KeyContext {
     StringOnly,
-    Literal,
-    DynamicRead,
+    Dynamic,
 }
 
 impl Lowerer<'_> {
@@ -55,13 +54,13 @@ impl Lowerer<'_> {
         self.represented_property_key(node, KeyContext::StringOnly)
     }
 
-    /// Literals and writes require an already represented string or symbol key.
+    /// The key of a literal's own property or of a write.
     pub(super) fn dynamic_property_key_expression(&mut self, node: Node) -> Result<Expr, String> {
-        self.represented_property_key(node, KeyContext::Literal)
+        self.represented_property_key(node, KeyContext::Dynamic)
     }
 
     pub(super) fn dynamic_read_key_expression(&mut self, node: Node) -> Result<Expr, String> {
-        self.represented_property_key(node, KeyContext::DynamicRead)
+        self.represented_property_key(node, KeyContext::Dynamic)
     }
 
     fn represented_property_key(
@@ -110,10 +109,8 @@ impl Lowerer<'_> {
                     loc: self.loc(node),
                 });
             }
-            if (context != KeyContext::StringOnly && value.ty() == Type::Symbol)
-                || (context == KeyContext::DynamicRead && value.ty() == Type::Dyn)
-            {
-                // DynKeyGet owns primitive ToPropertyKey conversion and
+            if context == KeyContext::Dynamic && matches!(value.ty(), Type::Symbol | Type::Dyn) {
+                // The operation owns primitive ToPropertyKey conversion and
                 // symbol dispatch. A checked string cast would reject numeric
                 // loop indices carried by JavaScript/any local storage.
                 Ok(value)

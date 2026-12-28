@@ -1110,7 +1110,10 @@ impl Lowerer<'_> {
         if present.ty() == Type::F64 && standard_number {
             return self.number_string_call_value(node, present);
         }
-        if present.ty() == Type::Dyn {
+        if present.ty() == Type::Dyn
+            || (parameter_abi::is_javascript(node)
+                && matches!(present.ty(), Type::Record { shape_id } if !self.records[shape_id].tuple))
+        {
             let receiver = if nullable && !optional {
                 original
             } else {
@@ -1250,6 +1253,12 @@ impl Lowerer<'_> {
             values.push(self.primitive_capture(value, argument)?);
         }
         self.ensure_exception_classes(node)?;
+        if matches!(name, "replace" | "replaceAll")
+            && values.len() == 3
+            && (self.open_search(&values[1].ty()) || self.open_replacement(&values[2].ty()))
+        {
+            return self.dynamic_replace(node, name, values);
+        }
         let mut helper = helpers::Helper::new(
             &format!("optional_string_{name}"),
             values.iter().map(Expr::ty).collect(),
@@ -1507,16 +1516,11 @@ impl Lowerer<'_> {
                     "optional class access requires a literal public data key",
                 )
             })?;
-            if field == "destroyed"
-                && matches!(
-                    class_name.as_str(),
-                    "native_builtin_Transform"
-                        | "native_builtin_Duplex"
-                        | "native_builtin_Readable"
-                        | "native_builtin_Writable"
-                )
+            if self.classes.stream_accessor(class_name, &field)
+                && self.field_type(class_name, &field).is_none()
+                && self.classes.getter_candidate(class_name, &field).is_none()
             {
-                return Ok(Type::Bool);
+                return Ok(if field == "destroyed" { Type::Bool } else { Type::Dyn });
             }
             if let Some(ty) = self.ensure_contract_field(class_name, &field, node)? {
                 return Ok(ty);
@@ -1622,16 +1626,23 @@ impl Lowerer<'_> {
                 Some("gid") => "stats.gid",
                 Some("atimeMs") => "stats.atimeMs",
                 Some("mtimeMs") => "stats.mtimeMs",
+                Some("atime") => "stats.atimeDate",
+                Some("mtime") => "stats.mtimeDate",
                 Some("dev") => "stats.dev",
                 Some("ino") => "stats.ino",
                 Some("blocks") => "stats.blocks",
                 Some("nlink") => "stats.nlink",
                 _ => return Err(self.refuse(node, "optional Stats property is not ported")),
             };
+            let result = if matches!(name.as_deref(), Some("atime" | "mtime")) {
+                Type::Dyn
+            } else {
+                Type::F64
+            };
             return Ok(Expr::LibCall {
                 r#fn: operation.into(),
                 args: vec![receiver],
-                r#type: Type::F64,
+                r#type: result,
                 loc: self.loc(node),
             });
         }
@@ -1674,21 +1685,13 @@ impl Lowerer<'_> {
                 self.literal_property_key(node.argument_expression())
             }
             .expect("optional class field type validated the literal key");
-            if field == "destroyed"
-                && matches!(
-                    class_name.as_str(),
-                    "native_builtin_Transform"
-                        | "native_builtin_Duplex"
-                        | "native_builtin_Readable"
-                        | "native_builtin_Writable"
-                )
+            if self.classes.stream_accessor(&class_name, &field)
+                && self.field_type(&class_name, &field).is_none()
+                && self.classes.getter_candidate(&class_name, &field).is_none()
             {
-                return Ok(Expr::LibCall {
-                    r#fn: "nodeStream.destroyed".into(),
-                    args: vec![receiver],
-                    r#type: Type::Bool,
-                    loc: self.loc(node),
-                });
+                let receiver = self.coerce(receiver, Type::Dyn, node)?;
+                let value = self.dynamic_get(node, receiver, key);
+                return self.coerce(value, result_type, node);
             }
             if self.field_type(&class_name, &field).is_none() {
                 // Evaluate the getter once, inside the non-null branch.

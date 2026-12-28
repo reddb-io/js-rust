@@ -42,6 +42,12 @@ fn native_join_property(
     let object = match &current {
         NativeValue::Object(object) | NativeValue::Record(_, object) => object.clone(),
         NativeValue::Null => return None,
+        value if native_value_is_instance(value) => {
+            return match native_prototype_get(current, key, receiver.clone()) {
+                NativeValue::Undefined => None,
+                value => Some(value),
+            };
+        }
         _ => runtime::throw_type_error(
             "js-rust: object string conversion prototype is not supported yet".into(),
         ),
@@ -81,6 +87,12 @@ fn native_join_symbol(
     let object = match &current {
         NativeValue::Object(object) | NativeValue::Record(_, object) => object.clone(),
         NativeValue::Null => return None,
+        value if native_value_is_instance(value) => {
+            return match native_value_symbol_get(current, key.clone()) {
+                NativeValue::Undefined => None,
+                value => Some(value),
+            };
+        }
         _ => runtime::throw_type_error(
             "js-rust: object string conversion prototype is not supported yet".into(),
         ),

@@ -4,6 +4,8 @@
 trait ArrayView<T: ArrayElement>: Trace {
     fn source(&self) -> &dyn std::any::Any;
     fn identity(&self) -> usize;
+    fn weak_key(&self) -> WeakKey;
+    fn was_weak_key(&self) -> bool;
     fn raw(&self) -> Option<JsArray<T>>;
     fn is_template_frozen(&self) -> bool;
     fn regex_metadata(&self) -> Option<(f64, JsString)>;
@@ -17,6 +19,8 @@ trait ArrayView<T: ArrayElement>: Trace {
     fn property_has(&self, key: &JsString) -> bool;
     fn property_keys(&self) -> Vec<JsString>;
     fn property_set(&self, key: JsString, value: T);
+    fn symbol_get(&self, key: &JsSymbol) -> Option<Rc<dyn std::any::Any>>;
+    fn symbol_set(&self, key: JsSymbol, value: Rc<dyn std::any::Any>);
     fn get(&self, index: f64) -> T;
     fn set(&self, index: f64, value: T);
     fn set_undefined(&self, index: f64);
@@ -44,6 +48,8 @@ impl<S: ArrayElement, T: ArrayElement> Trace for MappedArray<S, T> {
 impl<S: ArrayElement, T: ArrayElement> ArrayView<T> for MappedArray<S, T> {
     fn source(&self) -> &dyn std::any::Any { &self.source }
     fn identity(&self) -> usize { array_identity(&self.source) }
+    fn weak_key(&self) -> WeakKey { array_weak_key(&self.source) }
+    fn was_weak_key(&self) -> bool { array_was_weak_key(&self.source) }
     fn raw(&self) -> Option<JsArray<T>> {
         array_raw(&self.source).map(|source| array_mapped(source, self.read, self.write))
     }
@@ -59,6 +65,8 @@ impl<S: ArrayElement, T: ArrayElement> ArrayView<T> for MappedArray<S, T> {
     fn property_has(&self, key: &JsString) -> bool { array_property_has(&self.source, key) }
     fn property_keys(&self) -> Vec<JsString> { array_property_keys(&self.source) }
     fn property_set(&self, key: JsString, value: T) { array_property_set(&self.source, key, (self.write)(value)); }
+    fn symbol_get(&self, key: &JsSymbol) -> Option<Rc<dyn std::any::Any>> { array_symbol_get(&self.source, key) }
+    fn symbol_set(&self, key: JsSymbol, value: Rc<dyn std::any::Any>) { array_symbol_set(&self.source, key, value); }
     fn get(&self, index: f64) -> T { (self.read)(array_get(&self.source, index)) }
     fn set(&self, index: f64, value: T) { array_set(&self.source, index, (self.write)(value)); }
     fn set_undefined(&self, index: f64) { array_set_undefined(&self.source, index); }
@@ -105,11 +113,26 @@ pub fn array_identity<T: ArrayElement>(array: &JsArray<T>) -> usize {
     array.with(|data| data.view.as_ref().map_or_else(|| array.identity(), |view| view.identity()))
 }
 
+/// The key every projection of one array shares in weak collections.
+pub fn array_weak_key<T: ArrayElement>(array: &JsArray<T>) -> WeakKey {
+    match array_view(array) {
+        Some(view) => view.weak_key(),
+        None => WeakKey::new(array),
+    }
+}
+
+pub fn array_was_weak_key<T: ArrayElement>(array: &JsArray<T>) -> bool {
+    match array_view(array) {
+        Some(view) => view.was_weak_key(),
+        None => array.was_weak_key(),
+    }
+}
+
 pub fn array_mapped<S: ArrayElement, T: ArrayElement>(
     source: JsArray<S>, read: fn(S) -> T, write: fn(T) -> S,
 ) -> JsArray<T> {
     Gc::new(ArrayData {
-        elements: Vec::new(), auxiliary: None, properties: None, sparse: None,
+        elements: Vec::new(), auxiliary: None, properties: None, symbols: None, sparse: None,
         view: Some(Rc::new(MappedArray { source, read, write })),
     })
 }

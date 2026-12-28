@@ -49,10 +49,12 @@ fn native_typed_set_invoke<T: 'static>(
             }
             NativeValue::Undefined
         }
+        "values" | "keys" => native_collection_iterator(receiver.clone(), SET_VALUES),
+        "entries" => native_collection_iterator(receiver.clone(), SET_ENTRIES),
         _ => return None,
     })
 }
 
 fn native_set_method_name(method: &str) -> bool {
-    matches!(method, "add" | "has" | "delete" | "clear" | "forEach")
+    matches!(method, "add" | "has" | "delete" | "clear" | "forEach" | "values" | "keys" | "entries")
 }

@@ -114,14 +114,21 @@ pub(super) fn js_function_name(node: Node) -> Option<String> {
     }
     if !matches!(
         node.kind(),
-        SyntaxKind::FunctionDeclaration | SyntaxKind::FunctionExpression | SyntaxKind::ArrowFunction
+        SyntaxKind::FunctionDeclaration
+            | SyntaxKind::FunctionExpression
+            | SyntaxKind::ArrowFunction
+            | SyntaxKind::ClassDeclaration
+            | SyntaxKind::ClassExpression
     ) {
         return None;
     }
     if !node.name().is_nil() && node.name().kind() == SyntaxKind::Identifier {
         return Some(node.name().text().to_string());
     }
-    if node.kind() == SyntaxKind::FunctionDeclaration {
+    if matches!(
+        node.kind(),
+        SyntaxKind::FunctionDeclaration | SyntaxKind::ClassDeclaration
+    ) {
         // `export default function () {}`
         return Some("default".into());
     }

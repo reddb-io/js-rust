@@ -40,21 +40,14 @@ fn source_stack_guards_unwind_and_constructor_cut_uses_identity() {
 }
 
 #[test]
-fn source_stack_gc_cache_is_weak_and_formats_outside_its_borrow() {
+fn source_stack_gc_captures_are_weak() {
     error_stacks_finish();
     let target = array_new::<JsString>(vec![]);
     let other = array_new::<JsString>(vec![]);
     let weak = target.downgrade();
     error_capture_stack_gc(&target, None);
-    let reads = Cell::new(0);
-    let stack = error_stack_gc(&target, || {
-        reads.set(reads.get() + 1);
-        error_capture_stack_gc(&other, None);
-        string("header")
-    });
-    assert_eq!(stack.as_ref(), "header");
-    assert_eq!(error_stack_gc(&target, || panic!("cached header must not run")).as_ref(), "header");
-    assert_eq!(reads.get(), 1);
+    assert_eq!(error_captured_frames(&target).map(|frames| frames.len()), Some(0));
+    assert!(error_captured_frames(&other).is_none());
     drop((target, other));
     collect_cycles();
     assert!(weak.upgrade().is_none());

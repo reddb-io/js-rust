@@ -8,7 +8,7 @@ impl Lowerer<'_> {
         }
         let symbol = self.checker.ty(id).symbol();
         let iterable_only = symbol.0 != 0 && self.checker.sym(symbol).name.as_ref() == "Iterable";
-        let arguments = self.checker.get_type_arguments(id).to_vec();
+        let arguments = self.generic_arguments(id);
         let yielded = *arguments.first()?;
         let channel = |lowerer: &mut Lowerer<'_>, source: TypeId, unit: Type| {
             let flags = lowerer.checker.ty(source).flags;
@@ -18,9 +18,13 @@ impl Lowerer<'_> {
                 lowerer.type_id(source)
             }
         };
+        let Some(yield_type) = channel(self, yielded, Type::Void) else {
+            // The protocol of an iterator is not a record of its methods.
+            return Some(Type::Dyn);
+        };
         Some(Type::Generator {
             r#async: false,
-            yield_type: Box::new(channel(self, yielded, Type::Void)?),
+            yield_type: Box::new(yield_type),
             // A plain Iterable exposes only values consumed by for-of; its
             // iterator's terminal return payload is not part of that contract.
             // Keep the channel unit-valued even when newer lib.d.ts revisions
@@ -152,6 +156,153 @@ impl Lowerer<'_> {
         self.standard_async_iterator_type(owner)
     }
 
+    /// The channels of a generator whose type the checker does not know.
+    pub(super) fn unknown_generator(node: Node) -> Type {
+        let asynchronous = node.modifier_flags().intersects(ModifierFlags::ASYNC);
+        Type::Generator {
+            r#async: asynchronous,
+            yield_type: Box::new(Type::Dyn),
+            return_type: Box::new(if asynchronous { Type::Dyn } else { Type::Void }),
+            next_type: Box::new(Type::Dyn),
+        }
+    }
+
+    /// `yield` and `yield*` in an async generator. A yielded value is awaited
+    /// before it is handed out, and a delegate answers the requests itself.
+    pub(super) fn async_generator_yield(
+        &mut self,
+        node: Node,
+        channels: ir::GeneratorChannels,
+    ) -> Result<Expr, String> {
+        let loc = self.loc(node);
+        let operand = node.expression();
+        if !node.asterisk_token().is_nil() {
+            let source = self.expression(operand)?;
+            let source = self.coerce(source, Type::Dyn, operand)?;
+            let delegated = Expr::Await {
+                value: Box::new(Expr::LibCall {
+                    r#fn: "asyncGenerator.delegate".into(),
+                    args: vec![source],
+                    r#type: Type::Promise {
+                        inner: Box::new(Type::Dyn),
+                    },
+                    loc: loc.clone(),
+                }),
+                r#type: Type::Dyn,
+                loc,
+            };
+            let mut consumer = node.parent();
+            while matches!(
+                consumer.kind(),
+                SyntaxKind::ParenthesizedExpression
+                    | SyntaxKind::AsExpression
+                    | SyntaxKind::TypeAssertionExpression
+                    | SyntaxKind::SatisfiesExpression
+                    | SyntaxKind::NonNullExpression
+            ) {
+                consumer = consumer.parent();
+            }
+            if consumer.kind() == SyntaxKind::ExpressionStatement {
+                return Ok(delegated);
+            }
+            let target = self.ty(node)?;
+            return self.coerce(delegated, target, node);
+        }
+        let yielded = channels.yield_type;
+        let promised = !operand.is_nil()
+            && match self.ty(operand) {
+                Ok(Type::Promise { .. }) => true,
+                Ok(Type::Union { union_id }) => self.unions[union_id]
+                    .arms
+                    .iter()
+                    .any(|arm| matches!(arm, Type::Promise { .. })),
+                _ => false,
+            };
+        let (value, awaited) = if operand.is_nil() {
+            let undefined = Expr::UnitLit {
+                unit: "undefined",
+                r#type: Type::Undefined,
+                loc: loc.clone(),
+            };
+            (self.coerce(undefined, yielded, node)?, false)
+        } else if promised {
+            (self.await_operand(node, operand, &yielded, false)?, true)
+        } else {
+            let value = self.expected_expression(operand, yielded)?;
+            if self.may_be_thenable(&value) {
+                (Self::await_value(value, loc.clone()), true)
+            } else {
+                (value, false)
+            }
+        };
+        Ok(Expr::Yield {
+            value: Box::new(value),
+            awaited,
+            r#type: if channels.next_type == Type::Undefined {
+                Type::Void
+            } else {
+                channels.next_type
+            },
+            loc,
+        })
+    }
+
+    /// `return value` awaits the value even when it is no promise.
+    pub(super) fn async_generator_result(value: Expr, source: Node, loc: ir::Loc) -> Expr {
+        // `return promise` is this await already; `return await value` is a
+        // second one.
+        let mut lowered = &value;
+        while let Expr::DynFrom { value, .. } | Expr::UnionWrap { value, .. } = lowered {
+            lowered = value;
+        }
+        let awaited = matches!(lowered, Expr::Await { .. })
+            && primitives::primitive_source(source).kind() != SyntaxKind::AwaitExpression;
+        if awaited || matches!(value.ty(), Type::Void | Type::Null | Type::Undefined) {
+            return value;
+        }
+        Self::await_value(value, loc)
+    }
+
+    fn await_value(value: Expr, loc: ir::Loc) -> Expr {
+        let r#type = value.ty();
+        Expr::Await {
+            value: Box::new(Expr::Intrinsic {
+                name: "promise.resolve".into(),
+                args: vec![value],
+                r#type: Type::Promise {
+                    inner: Box::new(r#type.clone()),
+                },
+                loc: loc.clone(),
+            }),
+            r#type,
+            loc,
+        }
+    }
+
+    /// Whether awaiting the value can do more than take a turn.
+    fn may_be_thenable(&self, value: &Expr) -> bool {
+        fn typed(lowerer: &Lowerer<'_>, ty: &Type) -> bool {
+            match ty {
+                Type::Dyn | Type::Promise { .. } | Type::Object { .. } => true,
+                Type::Union { union_id } => lowerer.unions[*union_id]
+                    .arms
+                    .iter()
+                    .any(|arm| typed(lowerer, arm)),
+                Type::Record { shape_id } => lowerer.records[*shape_id]
+                    .fields
+                    .iter()
+                    .any(|field| field.name == "then"),
+                _ => false,
+            }
+        }
+        match value {
+            Expr::DynFrom { value, .. } | Expr::UnionWrap { value, .. } => {
+                self.may_be_thenable(value)
+            }
+            value => typed(self, &value.ty()),
+        }
+    }
+
     pub(super) fn generator_call(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if node.kind() != SyntaxKind::CallExpression {
             return Ok(None);
@@ -215,16 +366,32 @@ impl Lowerer<'_> {
             .flatten();
         let erased_receiver = stored_receiver == Some(Type::Dyn);
         let checker_receiver = self.ty(member.expression());
-        if !erased_receiver && !matches!(checker_receiver, Ok(Type::Generator { .. })) {
+        // One of several generators resumes through the dynamic protocol.
+        let several = matches!(&checker_receiver, Ok(Type::Union { union_id })
+            if self.unions[*union_id]
+                .arms
+                .iter()
+                .all(|arm| matches!(arm, Type::Generator { .. })));
+        if !erased_receiver
+            && !several
+            && !matches!(checker_receiver, Ok(Type::Generator { .. }))
+        {
             return Ok(None);
         }
-        if operation == "throw" && !matches!(checker_receiver, Ok(Type::Generator { r#async: false, .. })) {
+        if operation == "throw"
+            && !several
+            && !matches!(checker_receiver, Ok(Type::Generator { .. }))
+        {
             return Ok(None);
         }
         let generator = self.expression(member.expression())?;
         // The dynamic generator protocol forwards thrown values through
         // the suspended frame's handlers, including non-Error payloads.
-        let generator = if operation == "throw" {
+        // So does the argument of an async `.return()`, which may be a promise.
+        let awaited = operation == "return"
+            && !node.arguments().is_empty()
+            && matches!(generator.ty(), Type::Generator { r#async: true, .. });
+        let generator = if operation == "throw" || several || awaited {
             self.coerce(generator, Type::Dyn, member.expression())?
         } else {
             generator
@@ -399,7 +566,7 @@ impl Lowerer<'_> {
         }) {
             return None;
         }
-        let args = self.checker.get_type_arguments(id).to_vec();
+        let args = self.generic_arguments(id);
         if args.len() != 3 {
             return None;
         }
@@ -414,7 +581,13 @@ impl Lowerer<'_> {
         Some(Type::Generator {
             r#async: asynchronous,
             yield_type: Box::new(channel(self, args[0], Type::Void)?),
-            return_type: Box::new(channel(self, args[1], Type::Void)?),
+            // The caller of an async `.return(value)` chooses the completion
+            // value, whatever the body declares about its own.
+            return_type: Box::new(if asynchronous {
+                Type::Dyn
+            } else {
+                channel(self, args[1], Type::Void)?
+            }),
             // Generator.next accepts an empty argument list even with an
             // explicit TNext. Preserve undefined, including on later resumes,
             // instead of fabricating a scalar to start the generator.

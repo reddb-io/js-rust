@@ -1014,7 +1014,7 @@ fn compile(
         "-C",
         codegen_units_flag.as_str(),
         "-C",
-        "strip=symbols",
+        crates::strip_option(),
     ]);
     if cfg!(all(windows, target_env = "msvc")) {
         command.args(["-C", "link-arg=/STACK:16777216"]);

@@ -537,7 +537,7 @@ impl Lowerer<'_> {
             return Some(Type::Child);
         }
         if self.standard_console_type(id) {
-            return Some(console::text_sink_type());
+            return Some(console::sink_type());
         }
         if let Some(ty) = self.standard_byte_type(id) {
             return Some(ty);
@@ -675,6 +675,9 @@ impl Lowerer<'_> {
         {
             return Ok(Type::Dyn);
         }
+        if self.reassigned.missing.contains(&node) {
+            return Ok(Type::Dyn);
+        }
         if node.kind() == SyntaxKind::Identifier
             && (self.optional_probe_local(node)
                 || (!self.rebound_collections.is_empty() && {
@@ -697,6 +700,17 @@ impl Lowerer<'_> {
             if rooted {
                 return Ok(Type::Dyn);
             }
+        }
+        // A class prototype is an ordinary object, and what it holds are the
+        // live values: a replaced or missing method included.
+        if self.class_prototype_owner(node).is_some()
+            || (matches!(
+                node.kind(),
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+            ) && self.class_prototype_source(node.expression()))
+            || self.class_prototype_call(node)
+        {
+            return Ok(Type::Dyn);
         }
         if node.kind() == SyntaxKind::PropertyAccessExpression
             && node.name().text() == "prototype"
@@ -1055,6 +1069,7 @@ impl Lowerer<'_> {
                 && declaration.type_().is_nil()
                 && self.javascript_rebound_collection(
                     declaration.parent().parent().parent(),
+                    declaration.name(),
                     symbol,
                     declaration.initializer(),
                 )
@@ -1090,6 +1105,7 @@ impl Lowerer<'_> {
     fn javascript_rebound_collection(
         &mut self,
         scope: Node,
+        name: Node,
         symbol: u32,
         initializer: Node,
     ) -> bool {
@@ -1108,26 +1124,7 @@ impl Lowerer<'_> {
                 _ => None,
             }
         }
-        fn rebinds(
-            lowerer: &mut Lowerer<'_>,
-            node: Node,
-            symbol: u32,
-            initial: &'static str,
-        ) -> bool {
-            if node.kind() == SyntaxKind::BinaryExpression
-                && node.operator_token().kind() == SyntaxKind::EqualsToken
-            {
-                let target = primitives::primitive_source(node.left());
-                if target.kind() == SyntaxKind::Identifier
-                    && lowerer.symbol(target) == symbol
-                    && kind(lowerer, node.right()).is_some_and(|kind| kind != initial)
-                {
-                    return true;
-                }
-            }
-            node.for_each_child(&mut |child| rebinds(lowerer, child, symbol, initial))
-        }
-        // Only a constructed collection pays for the scan of its scope.
+        // Only a constructed collection looks at the assignments.
         let source = primitives::primitive_source(initializer);
         if scope.is_nil()
             || symbol == 0
@@ -1137,14 +1134,27 @@ impl Lowerer<'_> {
             return false;
         }
         match kind(self, source) {
-            Some(initial @ ("set" | "map")) => rebinds(self, scope, symbol, initial),
+            Some(initial @ ("set" | "map")) => self
+                .syntax
+                .assignments(scope, &name.text())
+                .into_iter()
+                .any(|assignment| {
+                    self.symbol(primitives::primitive_source(assignment.left())) == symbol
+                        && kind(self, assignment.right()).is_some_and(|kind| kind != initial)
+                }),
             _ => false,
         }
     }
 
     /// Number of distinct native kinds (each class, array literals, byte
     /// views) assigned to `symbol` inside `scope` (nested closures included).
-    fn javascript_slot_classes(&mut self, scope: Node, symbol: u32, initializer: Node) -> usize {
+    fn javascript_slot_classes(
+        &mut self,
+        scope: Node,
+        name: Node,
+        symbol: u32,
+        initializer: Node,
+    ) -> usize {
         // One native kind per value: each class, an array literal, or a byte
         // view.
         fn kind(lowerer: &mut Lowerer<'_>, value: Node) -> Option<String> {
@@ -1161,31 +1171,6 @@ impl Lowerer<'_> {
                 _ => None,
             }
         }
-        fn visit(
-            lowerer: &mut Lowerer<'_>,
-            node: Node,
-            symbol: u32,
-            classes: &mut HashSet<String>,
-        ) {
-            if node.is_nil() {
-                return;
-            }
-            if node.kind() == SyntaxKind::BinaryExpression
-                && node.operator_token().kind() == SyntaxKind::EqualsToken
-            {
-                let target = primitives::primitive_source(node.left());
-                if target.kind() == SyntaxKind::Identifier
-                    && lowerer.symbol(target) == symbol
-                    && let Some(kind) = kind(lowerer, node.right())
-                {
-                    classes.insert(kind);
-                }
-            }
-            node.for_each_child(&mut |child| {
-                visit(lowerer, child, symbol, classes);
-                false
-            });
-        }
         if scope.is_nil() || symbol == 0 {
             return 0;
         }
@@ -1193,12 +1178,36 @@ impl Lowerer<'_> {
         if let Some(kind) = kind(self, initializer) {
             classes.insert(kind);
         }
-        visit(self, scope, symbol, &mut classes);
+        for assignment in self.syntax.assignments(scope, &name.text()) {
+            if self.symbol(primitives::primitive_source(assignment.left())) == symbol
+                && let Some(kind) = kind(self, assignment.right())
+            {
+                classes.insert(kind);
+            }
+        }
         classes.len()
     }
 
     pub(super) fn storage_type(&mut self, node: Node) -> Result<Type, String> {
+        let owner = node.parent();
+        if self.reassigned.opened.contains(&owner) {
+            return Ok(Type::Dyn);
+        }
+        if owner.kind() == SyntaxKind::VariableDeclaration
+            && owner.type_().is_nil()
+            && !self.planned_local_storage.is_empty()
+            && parameter_abi::is_javascript(owner)
+        {
+            let symbol = self.symbol(node);
+            if self.planned_local_storage.get(&symbol) == Some(&Type::Dyn) {
+                return Ok(Type::Dyn);
+            }
+        }
         let ty = self.storage_type_inner(node)?;
+        let ty = match self.reassigned.cleared.get(&owner).copied() {
+            Some(missing) => self.nullable_storage(node, ty, missing),
+            None => ty,
+        };
         if node.parent().kind() == SyntaxKind::FunctionDeclaration
             && parameter_abi::is_javascript(node)
             && let Type::Func {
@@ -1247,6 +1256,40 @@ impl Lowerer<'_> {
         Ok(ty)
     }
 
+    /// `ty` for a variable that is also cleared, whatever its initializer alone
+    /// would need.
+    pub(super) fn nullable_type(&mut self, ty: Type, missing: TypeFlags) -> Type {
+        let mut arms = match ty {
+            Type::Dyn => return ty,
+            Type::Union { union_id } => self.unions[union_id].arms.clone(),
+            other => vec![other],
+        };
+        if missing.intersects(TypeFlags::NULL) {
+            arms.push(Type::Null);
+        }
+        if missing.intersects(TypeFlags::UNDEFINED) {
+            arms.push(Type::Undefined);
+        }
+        self.intern_union(arms).unwrap_or(Type::Dyn)
+    }
+
+    fn nullable_storage(&mut self, node: Node, ty: Type, missing: TypeFlags) -> Type {
+        let storage = self.nullable_type(ty.clone(), missing);
+        let symbol = self.symbol(node);
+        for slot in [
+            self.var_types.get_mut(&symbol),
+            self.module_vars.get_mut(&symbol),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if *slot == ty {
+                *slot = storage.clone();
+            }
+        }
+        storage
+    }
+
     fn storage_type_inner(&mut self, node: Node) -> Result<Type, String> {
         // `let stops = new Set([max]); stops = [...stops]`: the checker keeps
         // calling it a Set, so the slot is erased and reads are not narrowed.
@@ -1262,10 +1305,27 @@ impl Lowerer<'_> {
                 || (!constant
                     && self.javascript_rebound_collection(
                         node.parent().parent().parent().parent(),
+                        node,
                         symbol,
                         node.parent().initializer(),
                     ))
             {
+                self.native_dynamic_values.insert(symbol);
+                self.rebound_collections.insert(symbol);
+                return Ok(Type::Dyn);
+            }
+        }
+        // `const proto = X.prototype` holds the prototype object, which the
+        // checker calls an instance of X.
+        if node.kind() == SyntaxKind::Identifier
+            && node.parent().kind() == SyntaxKind::VariableDeclaration
+            && node.parent().name() == node
+            && node.parent().type_().is_nil()
+            && !node.parent().initializer().is_nil()
+        {
+            let initializer = primitives::primitive_source(node.parent().initializer());
+            if self.class_prototype_owner(initializer).is_some() {
+                let symbol = self.symbol(node);
                 self.native_dynamic_values.insert(symbol);
                 self.rebound_collections.insert(symbol);
                 return Ok(Type::Dyn);
@@ -1443,6 +1503,7 @@ impl Lowerer<'_> {
                 (initializer.is_nil() || function_scoped)
                     && self.javascript_slot_classes(
                         node.parent().parent().parent().parent(),
+                        node,
                         symbol,
                         initializer,
                     ) > 1

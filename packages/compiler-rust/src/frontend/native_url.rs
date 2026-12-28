@@ -109,22 +109,22 @@ impl Lowerer<'_> {
         {
             return Err(self.refuse(
                 node,
-                "URLSearchParams construction supports zero or one string or record argument",
+                "URLSearchParams construction supports at most one argument",
             ));
         }
         let (name, args) = if let Some(arg) = args.first() {
-            if arg.kind() == SyntaxKind::ObjectLiteralExpression
-                || matches!(self.ty(*arg), Ok(Type::Record { shape_id }) if !self.records[shape_id].tuple)
+            if arg.kind() != SyntaxKind::ObjectLiteralExpression
+                && matches!(self.ty(*arg), Ok(Type::String))
             {
-                let record = self.expression(*arg)?;
-                (
-                    "searchParams.fromRecord",
-                    vec![self.coerce(record, Type::Dyn, *arg)?],
-                )
-            } else {
                 (
                     "searchParams.parseValue",
                     vec![self.expected_expression(*arg, Type::String)?],
+                )
+            } else {
+                let source = self.expression(*arg)?;
+                (
+                    "searchParams.from",
+                    vec![self.coerce(source, Type::Dyn, *arg)?],
                 )
             }
         } else {
@@ -171,7 +171,12 @@ impl Lowerer<'_> {
         if symbol.0 == 0
             || !matches!(
                 self.checker.sym(symbol).name.as_ref(),
-                "ArrayConstructor" | "Uint8ArrayConstructor"
+                "ArrayConstructor"
+                    | "Uint8ArrayConstructor"
+                    | "ObjectConstructor"
+                    | "RegExpConstructor"
+                    | "SymbolConstructor"
+                    | "FunctionConstructor"
             )
         {
             return false;

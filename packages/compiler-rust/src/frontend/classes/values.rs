@@ -1,6 +1,13 @@
 //! Class value uses lower to portable typed IR operations.
 use super::*;
 
+fn is_class(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression
+    )
+}
+
 impl Lowerer<'_> {
     pub(in crate::frontend) fn error_capture_stack_trace_constructor(
         &mut self,
@@ -206,6 +213,139 @@ impl Lowerer<'_> {
         }))
     }
 
+    /// The source class behind `X.prototype`. The checker types the read as an
+    /// instance, but the value is the prototype object.
+    pub(in crate::frontend) fn class_prototype_owner(&mut self, node: Node) -> Option<usize> {
+        if node.kind() != SyntaxKind::PropertyAccessExpression
+            || node.name().text() != "prototype"
+            || !node.question_dot_token().is_nil()
+        {
+            return None;
+        }
+        let symbol = self.symbol(node.name());
+        if symbol == 0
+            || !self
+                .checker
+                .sym(source_frontend::prelude::SymbolId(symbol))
+                .flags
+                .intersects(SymbolFlags::PROTOTYPE)
+        {
+            return None;
+        }
+        self.class_symbol(node.expression()).filter(|index| {
+            let definition = self.classes.definitions[*index].node;
+            !definition.is_nil() && !definition.flags().intersects(NodeFlags::AMBIENT)
+        })
+    }
+
+    /// `X.prototype`, or a variable without a declared type initialized with it.
+    pub(in crate::frontend) fn class_prototype_source(&mut self, node: Node) -> bool {
+        let node = primitives::primitive_source(node);
+        if node.kind() != SyntaxKind::Identifier {
+            return self.class_prototype_owner(node).is_some();
+        }
+        let symbol = self.symbol(node);
+        if symbol == 0 {
+            return false;
+        }
+        let declaration = self
+            .checker
+            .sym(source_frontend::prelude::SymbolId(symbol))
+            .value_declaration;
+        if declaration.is_nil()
+            || declaration.kind() != SyntaxKind::VariableDeclaration
+            || declaration.name().kind() != SyntaxKind::Identifier
+            || !declaration.type_().is_nil()
+            || declaration.initializer().is_nil()
+        {
+            return false;
+        }
+        let initializer = primitives::primitive_source(declaration.initializer());
+        self.class_prototype_owner(initializer).is_some()
+    }
+
+    /// `X.prototype.run()`, or `X.prototype.run.call(receiver)`. The receiver
+    /// need not be an instance of X, so a method that returns `this` does not
+    /// return the class the checker names.
+    pub(in crate::frontend) fn class_prototype_call(&mut self, node: Node) -> bool {
+        if node.kind() != SyntaxKind::CallExpression
+            || node.expression().kind() != SyntaxKind::PropertyAccessExpression
+        {
+            return false;
+        }
+        let callee = node.expression();
+        let method = callee.expression();
+        self.class_prototype_source(method)
+            || (matches!(callee.name().text(), "call" | "apply")
+                && matches!(
+                    method.kind(),
+                    SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                )
+                && self.class_prototype_source(method.expression()))
+    }
+
+    pub(in crate::frontend) fn class_prototype_value(
+        &mut self,
+        node: Node,
+    ) -> Result<Option<Expr>, String> {
+        let Some(index) = self.class_prototype_owner(node) else {
+            return Ok(None);
+        };
+        // `X.prototype.run` needs the erased form of that method. Any other
+        // use, own-property queries included, can observe every method the
+        // class or its parents declare.
+        let parent = node.parent();
+        let named = (parent.kind() == SyntaxKind::PropertyAccessExpression
+            && parent.expression() == node)
+            .then(|| parent.name().text().to_string())
+            .filter(|name| {
+                !matches!(name.as_str(), "hasOwnProperty" | "propertyIsEnumerable")
+                    || self.classes.method(index, name).is_some()
+            });
+        let mut names = Vec::new();
+        let mut current = Some(index);
+        for _ in 0..=self.classes.definitions.len() {
+            let Some(class) = current else { break };
+            let definition = self.classes.definitions[class].node;
+            if !definition.is_nil() {
+                for member in definition.members() {
+                    if member.kind() == SyntaxKind::MethodDeclaration
+                        && !member.modifier_flags().intersects(ModifierFlags::STATIC)
+                        && matches!(
+                            member.name().kind(),
+                            SyntaxKind::Identifier | SyntaxKind::StringLiteral
+                        )
+                    {
+                        let name = member.name().text().to_string();
+                        if named.as_ref().is_none_or(|named| *named == name)
+                            && !names.contains(&name)
+                        {
+                            names.push(name);
+                        }
+                    }
+                }
+            }
+            current = self.classes.definitions[class].base;
+        }
+        self.layout_class(index)?;
+        for name in names {
+            if let Some((owner, method)) = self.classes.method(index, &name) {
+                self.request_dynamic_method(owner, &name, method)?;
+            }
+        }
+        let class = self.expression(node.expression())?;
+        let class = self.coerce(class, Type::Dyn, node.expression())?;
+        Ok(Some(self.dynamic_get(
+            node,
+            class,
+            Expr::StrLit {
+                value: "prototype".into(),
+                r#type: Type::String,
+                loc: self.loc(node),
+            },
+        )))
+    }
+
     pub(in crate::frontend) fn class_prototype_data_get(
         &mut self,
         node: Node,
@@ -225,11 +365,29 @@ impl Lowerer<'_> {
             return Ok(None);
         };
         let field = node.name().text().to_string();
+        // Assigned prototype data has its own store. Declared methods and the
+        // members every object inherits are read from the prototype object.
+        if self.classes.method(index, &field).is_some()
+            && self.class_prototype_owner(prototype).is_some()
+        {
+            return Ok(None);
+        }
         if !self
             .classes
             .prototype_fields
             .contains_key(&(index, field.clone()))
-            && lexical.is_none()
+            && (lexical.is_none()
+                || (self.class_prototype_owner(prototype).is_some()
+                    && matches!(
+                        field.as_str(),
+                        "constructor"
+                            | "hasOwnProperty"
+                            | "isPrototypeOf"
+                            | "propertyIsEnumerable"
+                            | "toString"
+                            | "toLocaleString"
+                            | "valueOf"
+                    )))
         {
             return Ok(None);
         }
@@ -244,7 +402,7 @@ impl Lowerer<'_> {
             {
                 scope = scope.parent();
             }
-            if scope.kind() == SyntaxKind::FunctionExpression {
+            if !scope.is_nil() && scope.kind() == SyntaxKind::FunctionExpression {
                 let mut value = scope;
                 let mut parent = value.parent();
                 while parent.kind() == SyntaxKind::ParenthesizedExpression {
@@ -255,7 +413,12 @@ impl Lowerer<'_> {
                     && parent.expression() == value
                     && parent.name().text() == "call"
                     && parent.parent().kind() == SyntaxKind::CallExpression
-                    && parent.parent().arguments().get(0).kind() == SyntaxKind::ThisKeyword
+                    && parent
+                        .parent()
+                        .arguments()
+                        .into_iter()
+                        .next()
+                        .is_some_and(|receiver| receiver.kind() == SyntaxKind::ThisKeyword)
             } else {
                 false
             }
@@ -347,6 +510,24 @@ impl Lowerer<'_> {
                 "prototype data and static data with the same name require separate descriptor storage",
             ));
         }
+        // Replacing a declared method changes the object that already holds it.
+        if self.classes.method(index, &name).is_some()
+            && let Some(object) = self.class_prototype_value(prototype)?
+        {
+            let value = self.expected_expression(node.right(), Type::Dyn)?;
+            return self
+                .checked_dynamic_property_set(
+                    node,
+                    object,
+                    Expr::StrLit {
+                        value: name,
+                        r#type: Type::String,
+                        loc: self.loc(left),
+                    },
+                    value,
+                )
+                .map(Some);
+        }
         let class = self.expression(class_node)?;
         let Type::Classval { .. } = class.ty() else {
             return Err(self.refuse(
@@ -412,6 +593,34 @@ impl Lowerer<'_> {
             && self.class_symbol(init.when_true()).is_some()
     }
 
+    /// `new value(...list)` for a constructor value: the argument count is
+    /// known only at run time.
+    fn spread_constructor_call(&mut self, node: Node, callee: Expr) -> Result<Option<Expr>, String> {
+        if !node
+            .arguments()
+            .into_iter()
+            .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
+        {
+            return Ok(None);
+        }
+        self.class_list_constructor(node)?;
+        let callee = self.coerce(callee, Type::Dyn, node.expression())?;
+        Ok(Some(Expr::LibCall {
+            r#fn: "dyn.constructSpread".into(),
+            args: vec![
+                callee,
+                self.erased_arguments(node)?,
+                Expr::StrLit {
+                    value: destructuring::spelled(node.expression()),
+                    r#type: Type::String,
+                    loc: self.loc(node),
+                },
+            ],
+            r#type: Type::Dyn,
+            loc: self.loc(node),
+        }))
+    }
+
     pub(in crate::frontend) fn dynamic_class_new(
         &mut self,
         node: Node,
@@ -455,7 +664,7 @@ impl Lowerer<'_> {
             }));
         }
         let result = self.ty(node)?;
-        if result != Type::Dyn {
+        if result != Type::Dyn && !self.live_class_receiver(node.expression()) {
             // `new Ctor(...)` through a constructor-only annotation (`type C =
             // new (...) => Like`) whose value is obtained at runtime: construct
             // dynamically, then check the instance against the declared view.
@@ -483,6 +692,11 @@ impl Lowerer<'_> {
                 .any(|arm| matches!(arm, Type::Func { .. })),
             _ => false,
         };
+        if (callable || callee.ty() == Type::Dyn)
+            && let Some(value) = self.spread_constructor_call(node, callee.clone())?
+        {
+            return self.coerce(value, result, node).map(Some);
+        }
         if callable {
             let callee = self.coerce(callee, Type::Dyn, node.expression())?;
             let arity = node.arguments().len();
@@ -511,7 +725,7 @@ impl Lowerer<'_> {
             .iter()
             .any(|(existing, _, _)| *existing == name)
         {
-            self.dynamic_constructors.push((name.clone(), arity, node));
+            self.dynamic_constructors.push((name.clone(), Some(arity), node));
             // `new (context.WeakMap)()` and `new (context.WeakSet)()` reach
             // the native collections through a value, so their storage
             // layouts must exist.
@@ -550,15 +764,83 @@ impl Lowerer<'_> {
         self.coerce(value, result, node).map(Some)
     }
 
+    /// Classes constructed from an argument list known only at run time, as
+    /// `new C(...args)` and `Reflect.construct(C, args)` do through a value.
+    pub(in crate::frontend) fn class_list_constructor(&mut self, site: Node) -> Result<(), String> {
+        self.ensure_exception_classes(site)?;
+        let types = vec![Type::Dyn, Type::String, Type::Dyn];
+        let helper = helpers::Helper::new("class_list_construct", types, Type::Dyn, self.loc(site));
+        let name = self.install_helper(helper.function);
+        if !self
+            .dynamic_constructors
+            .iter()
+            .any(|(existing, _, _)| *existing == name)
+        {
+            self.dynamic_constructors.push((name, None, site));
+        }
+        Ok(())
+    }
+
     pub(in crate::frontend) fn populate_dynamic_constructors(&mut self) -> Result<(), String> {
+        let candidates = self
+            .classes
+            .definitions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, class)| {
+                // Runtime error constructors take their arguments through
+                // the live callable below, which sets message and cause.
+                let runtime = self.classes.layouts[index]
+                    .as_ref()
+                    .is_some_and(|layout| layout.runtime);
+                ((!class.node.is_nil() || constructors::takes_options(&class.name)) && !runtime)
+                    .then(|| {
+                        class
+                            .signature
+                            .as_ref()
+                            .map(|signature| (index, signature.clone()))
+                    })
+                    .flatten()
+            })
+            .collect::<Vec<_>>();
+        // One test per class in every constructor helper grows with the number
+        // of classes times the number of helpers. Larger programs construct
+        // every class value through the list form, which has one small function
+        // per class and dispatches on the class layout.
+        const INLINE_CLASSES: usize = 16;
+        let share_classes = candidates.len() > INLINE_CLASSES;
+        let fixed = self
+            .dynamic_constructors
+            .iter()
+            .find(|(_, arity, _)| arity.is_some())
+            .map(|(_, _, site)| *site);
+        if let (true, Some(site)) = (share_classes, fixed) {
+            self.class_list_constructor(site)?;
+        }
         let requests = self.dynamic_constructors.clone();
-        for (name, arity, site) in requests {
+        for (name, arity, site) in requests.into_inner() {
             let mut types = vec![Type::Dyn, Type::String];
-            types.extend(vec![Type::Dyn; arity]);
+            types.extend(vec![Type::Dyn; arity.unwrap_or(1)]);
             let mut helper =
                 helpers::Helper::new("dynamic_construct", types, Type::Dyn, self.loc(site));
             helper.function.name = name.clone();
             let constructor = helper.param(0);
+            // Other built-in constructors take a run-time list directly, so the
+            // list form covers classes and the typed Set and Promise storage.
+            let argument = |helper: &helpers::Helper, index: usize| match arity {
+                Some(_) => helper.read(&helper.param(index + 2)),
+                None => Expr::DynKeyGet {
+                    value: Box::new(helper.read(&argument_list(helper))),
+                    key: Box::new(Expr::StrLit {
+                        value: index.to_string(),
+                        r#type: Type::String,
+                        loc: helper.loc(),
+                    }),
+                    r#type: Type::Dyn,
+                    loc: helper.loc(),
+                },
+            };
+            if let Some(arity) = arity {
             let regex_constructor = Expr::LibCall {
                 r#fn: "regex.constructorValue".into(),
                 args: vec![],
@@ -618,6 +900,7 @@ impl Lowerer<'_> {
                     loc: helper.loc(),
                 });
             }
+            }
             let marker = Expr::LibCall {
                 r#fn: "set.constructorValue".into(),
                 args: vec![],
@@ -625,7 +908,7 @@ impl Lowerer<'_> {
                 loc: helper.loc(),
             };
             let set = Expr::SetNew {
-                seed: (arity > 0).then(|| Box::new(helper.read(&helper.param(2)))),
+                seed: (arity != Some(0)).then(|| Box::new(argument(&helper, 0))),
                 r#type: Type::Set {
                     elem: Box::new(Type::Dyn),
                 },
@@ -647,7 +930,7 @@ impl Lowerer<'_> {
                 else_: None,
                 loc: helper.loc(),
             });
-            if arity == 0 {
+            if arity == Some(0) {
                 let marker = Expr::LibCall {
                     r#fn: "map.constructorValue".into(),
                     args: vec![],
@@ -679,7 +962,7 @@ impl Lowerer<'_> {
                     loc: helper.loc(),
                 });
             }
-            if arity == 1 {
+            if arity == Some(1) {
                 // `new (global.FinalizationRegistry || Fake)(cleanup)`
                 // (thread-stream) reaches the native weak constructors.
                 for (marker_fn, intrinsic) in [
@@ -717,6 +1000,8 @@ impl Lowerer<'_> {
                         loc: helper.loc(),
                     });
                 }
+            }
+            if matches!(arity, None | Some(1)) {
                 let marker = Expr::LibCall {
                     r#fn: "promise.constructorValue".into(),
                     args: vec![],
@@ -725,7 +1010,7 @@ impl Lowerer<'_> {
                 };
                 let promise = Expr::LibCall {
                     r#fn: "promise.construct".into(),
-                    args: vec![helper.read(&helper.param(2))],
+                    args: vec![argument(&helper, 0)],
                     r#type: Type::Promise {
                         inner: Box::new(Type::Dyn),
                     },
@@ -748,28 +1033,11 @@ impl Lowerer<'_> {
                     loc: helper.loc(),
                 });
             }
-            let candidates = self
-                .classes
-                .definitions
-                .iter()
-                .enumerate()
-                .filter_map(|(index, class)| {
-                    // Runtime error constructors take their arguments through
-                    // the live callable below, which sets message and cause.
-                    let runtime = self.classes.layouts[index]
-                        .as_ref()
-                        .is_some_and(|layout| layout.runtime);
-                    (!class.node.is_nil() && !runtime)
-                        .then(|| {
-                            class
-                                .signature
-                                .as_ref()
-                                .map(|signature| (index, signature.clone()))
-                        })
-                        .flatten()
-                })
-                .collect::<Vec<_>>();
-            for (index, params) in candidates {
+            for (index, params) in &candidates {
+                let index = *index;
+                if arity.is_some() && share_classes {
+                    break;
+                }
                 let class_name = self.classes.definitions[index].name.clone();
                 let class_type = Type::Classval {
                     class_name: class_name.clone(),
@@ -782,15 +1050,75 @@ impl Lowerer<'_> {
                 let Ok(identity) = self.coerce(class, Type::Dyn, site) else {
                     continue;
                 };
-                let result = self.classes.object(index);
+                let result = if self.class_may_replace_instance(&class_name) {
+                    Type::Dyn
+                } else {
+                    self.classes.object(index)
+                };
                 if self.dynamic_erasure_reason(&result).is_some() {
                     continue;
                 }
+                let mut own = arity.is_none().then(|| {
+                    helpers::Helper::new(
+                        &format!("class_construct_{index}"),
+                        vec![class_type.clone(), Type::Dyn],
+                        Type::Dyn,
+                        helper.loc(),
+                    )
+                });
+                let target = own.as_ref().unwrap_or(&helper);
                 let mut arguments = Vec::new();
                 let mut compatible = true;
+                let rest = self
+                    .constructor_takes_rest(index)
+                    .then(|| params.len().checked_sub(2))
+                    .flatten();
                 for (position, param) in params.iter().skip(1).enumerate() {
-                    let source = if position < arity {
-                        helper.read(&helper.param(position + 2))
+                    if rest == Some(position) {
+                        let Type::Array { elem } = &param.r#type else {
+                            compatible = false;
+                            break;
+                        };
+                        let Some(arity) = arity else {
+                            let tail = Expr::DynInvoke {
+                                recv: Box::new(target.read(&argument_list(target))),
+                                callee_name: "arguments".into(),
+                                method: "slice".into(),
+                                optional: false,
+                                args: vec![Expr::DynFrom {
+                                    value: Box::new(helper.number(position as f64)),
+                                    r#type: Type::Dyn,
+                                    loc: helper.loc(),
+                                }],
+                                r#type: Type::Dyn,
+                                loc: helper.loc(),
+                            };
+                            let Ok(tail) = self.coerce(tail, param.r#type.clone(), site) else {
+                                compatible = false;
+                                break;
+                            };
+                            arguments.push(tail);
+                            continue;
+                        };
+                        let elems = (position..arity)
+                            .map(|extra| {
+                                let value = helper.read(&helper.param(extra + 2));
+                                self.coerce(value, (**elem).clone(), site)
+                            })
+                            .collect::<Result<Vec<_>, _>>();
+                        let Ok(elems) = elems else {
+                            compatible = false;
+                            break;
+                        };
+                        arguments.push(Expr::ArrayLit {
+                            elems,
+                            r#type: param.r#type.clone(),
+                            loc: helper.loc(),
+                        });
+                        continue;
+                    }
+                    let source = if arity.is_none_or(|arity| position < arity) {
+                        argument(target, position)
                     } else {
                         Expr::UnitLit {
                             unit: "undefined",
@@ -809,10 +1137,13 @@ impl Lowerer<'_> {
                 if !compatible {
                     continue;
                 }
-                let callee = Expr::DynCheck {
-                    value: Box::new(helper.read(&constructor)),
-                    r#type: class_type,
-                    loc: helper.loc(),
+                let callee = match arity {
+                    None => target.read(&target.param(0)),
+                    Some(_) => Expr::DynCheck {
+                        value: Box::new(helper.read(&constructor)),
+                        r#type: class_type,
+                        loc: helper.loc(),
+                    },
                 };
                 let value = Expr::NewValue {
                     callee: Box::new(callee),
@@ -821,6 +1152,14 @@ impl Lowerer<'_> {
                     loc: helper.loc(),
                 };
                 let value = self.coerce(value, Type::Dyn, site)?;
+                if let Some(mut own) = own.take() {
+                    own.function.body.push(Stmt::Return {
+                        value: Some(value),
+                        loc: helper.loc(),
+                    });
+                    self.install_helper(own.function);
+                    continue;
+                }
                 helper.function.body.push(Stmt::If {
                     // Class expressions evaluated at runtime create distinct
                     // class identities that share the static layout.
@@ -850,10 +1189,11 @@ impl Lowerer<'_> {
                 },
                 loc: loc.clone(),
             };
+            if arity.is_some() {
             helper.function.body.push(Stmt::If {
                 cond: Expr::DynTest {
                     value: Box::new(helper.read(&constructor)),
-                    test: "function".into(),
+                    test: "constructor".into(),
                     negated: false,
                     r#type: Type::Bool,
                     loc: helper.loc(),
@@ -879,6 +1219,7 @@ impl Lowerer<'_> {
                 else_: None,
                 loc: helper.loc(),
             });
+            }
             helper
                 .function
                 .body
@@ -935,8 +1276,143 @@ impl Lowerer<'_> {
         })
     }
 
+    /// Functions nested in a class member can name the class without reading
+    /// `this`. The identity of a class evaluated more than once is only
+    /// reachable from the member's receiver, so keep it in a local that those
+    /// functions capture.
+    pub(in crate::frontend) fn bind_own_class(
+        &mut self,
+        member: Node,
+        receiver: &Local,
+    ) -> Result<Vec<Stmt>, String> {
+        let class = if is_class(member) {
+            member
+        } else {
+            member.parent()
+        };
+        if class.is_nil() || !is_class(class) || class.name().is_nil() {
+            return Ok(Vec::new());
+        }
+        let Some(index) = self.lexical_class_index(class.name()) else {
+            return Ok(Vec::new());
+        };
+        if !self.receiver_names_class(index) {
+            return Ok(Vec::new());
+        }
+        let symbol = self.symbol(class.name());
+        if symbol == 0 || self.bindings.contains_key(&symbol) {
+            return Ok(Vec::new());
+        }
+        let named = if member == class {
+            let derived = self.classes.definitions[index].base.is_some();
+            class.members().into_iter().any(|member| {
+                // Before its super call, a constructor has no `this` to name
+                // the class through (`super([V4UUID.random()].join(""))`).
+                let before_this = derived && member.kind() == SyntaxKind::Constructor;
+                let constructs = match member.kind() {
+                    SyntaxKind::Constructor => true,
+                    SyntaxKind::PropertyDeclaration => {
+                        !member.modifier_flags().intersects(ModifierFlags::STATIC)
+                    }
+                    _ => false,
+                };
+                constructs && self.nested_function_names(member, symbol, before_this)
+            })
+        } else {
+            self.nested_function_names(member, symbol, false)
+        };
+        if !named {
+            return Ok(Vec::new());
+        }
+        let class_name = self.classes.definitions[index].name.clone();
+        let loc = self.loc(class);
+        let value = Expr::VarRef {
+            local_id: receiver.id.clone(),
+            r#type: receiver.r#type.clone(),
+            loc: loc.clone(),
+        };
+        let init = match &receiver.r#type {
+            Type::Classval { class_name: owner } if *owner == class_name => value,
+            Type::Object { class_name: owner } if self.classes.subclass(owner, &class_name) => {
+                Expr::LibCall {
+                    r#fn: "class.lexicalConstructor".into(),
+                    args: vec![value],
+                    r#type: Type::Classval {
+                        class_name: class_name.clone(),
+                    },
+                    loc: loc.clone(),
+                }
+            }
+            Type::Dyn if !member.modifier_flags().intersects(ModifierFlags::STATIC) => {
+                let object = self.coerce(
+                    value,
+                    Type::Object {
+                        class_name: class_name.clone(),
+                    },
+                    class,
+                )?;
+                Expr::LibCall {
+                    r#fn: "class.lexicalConstructor".into(),
+                    args: vec![object],
+                    r#type: Type::Classval {
+                        class_name: class_name.clone(),
+                    },
+                    loc: loc.clone(),
+                }
+            }
+            _ => return Ok(Vec::new()),
+        };
+        let local = self.construction_local(init.ty(), false);
+        self.bindings.insert(symbol, local.clone());
+        self.classes.own_class_symbol = Some(symbol);
+        Ok(vec![Stmt::VarDecl {
+            local_id: local.id,
+            init,
+            loc,
+        }])
+    }
+
+    /// Whether every evaluation of the class creates a new identity that only
+    /// a receiver can name.
+    pub(super) fn receiver_names_class(&self, index: usize) -> bool {
+        let definition = &self.classes.definitions[index];
+        definition.token.is_none() && !definition.node.is_nil()
+    }
+
+    /// Whether a function or class nested in `node` names `symbol`.
+    pub(super) fn nested_function_names(&mut self, node: Node, symbol: u32, nested: bool) -> bool {
+        if node.kind() == SyntaxKind::Identifier {
+            return nested && self.symbol(node) == symbol;
+        }
+        let mut found = false;
+        node.for_each_child(&mut |child| {
+            let nested = nested
+                || is_class(child)
+                || matches!(
+                    child.kind(),
+                    SyntaxKind::ArrowFunction
+                        | SyntaxKind::FunctionExpression
+                        | SyntaxKind::FunctionDeclaration
+                        | SyntaxKind::MethodDeclaration
+                        | SyntaxKind::GetAccessor
+                        | SyntaxKind::SetAccessor
+                );
+            found = found || self.nested_function_names(child, symbol, nested);
+            found
+        });
+        found
+    }
+
     pub(in crate::frontend) fn class_value(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let symbol = self.symbol(node);
+        if symbol != 0 && self.classes.own_class_symbol == Some(symbol) {
+            let local = self.resolve_binding(symbol, node)?;
+            return Ok(Some(Expr::VarRef {
+                local_id: local.id,
+                r#type: local.r#type,
+                loc: self.loc(node),
+            }));
+        }
         let known_non_class_local = self
             .bindings
             .get(&symbol)
@@ -1062,9 +1538,16 @@ impl Lowerer<'_> {
                 };
                 return self.coerce(value, ty, node).map(Some);
             }
-            if self.classes.layouts[index]
-                .as_ref()
-                .is_some_and(|class| class.runtime)
+            // A class expression's own name has no outer binding. In a static
+            // method lowered for a subclass receiver (an inherited static) it
+            // still names this class, not the receiver.
+            let own_expression_name = !class.is_nil()
+                && class.kind() == SyntaxKind::ClassExpression
+                && self.lexical_class_index(node) == Some(index);
+            if own_expression_name
+                || self.classes.layouts[index]
+                    .as_ref()
+                    .is_some_and(|class| class.runtime)
             {
                 return self.class_ref(index, node, None).map(Some);
             }
@@ -1122,7 +1605,17 @@ impl Lowerer<'_> {
             })?;
         self.resolve_class(index)?;
         self.request_constructor(index)?;
-        let parent = self.class_heritage_value(node)?.map(Box::new);
+        let host_base = if self.classes.definitions[index].base.is_none() {
+            self.host_prototype_base(node)
+        } else {
+            None
+        };
+        let function_base = self.function_heritage(index);
+        let parent = if host_base.is_none() && function_base.is_none() {
+            self.class_heritage_value(node)?.map(Box::new)
+        } else {
+            None
+        };
         let capture_defs = self.classes.definitions[index].captures.clone();
         let captures = capture_defs
             .into_iter()
@@ -1145,9 +1638,10 @@ impl Lowerer<'_> {
         };
         let has_definition_effects = node.members().into_iter().any(|member| {
             let name = member.name();
-            (member.kind() == SyntaxKind::MethodDeclaration
-                && !name.is_nil()
-                && name.kind() == SyntaxKind::ComputedPropertyName)
+            member.kind() == SyntaxKind::ClassStaticBlockDeclaration
+                || (member.kind() == SyntaxKind::MethodDeclaration
+                    && !name.is_nil()
+                    && name.kind() == SyntaxKind::ComputedPropertyName)
                 || (member.kind() == SyntaxKind::PropertyDeclaration
                     && member.modifier_flags().intersects(ModifierFlags::STATIC)
                     && !member.modifier_flags().intersects(ModifierFlags::AMBIENT))
@@ -1158,7 +1652,11 @@ impl Lowerer<'_> {
                 member.kind() == SyntaxKind::MethodDeclaration
                     && member.modifier_flags().intersects(ModifierFlags::STATIC)
             });
-        if !has_definition_effects && !lazy_statics {
+        if !has_definition_effects
+            && !lazy_statics
+            && host_base.is_none()
+            && function_base.is_none()
+        {
             return Ok(value);
         }
         // Allocate the runtime class identity first. Static field writes must
@@ -1170,6 +1668,14 @@ impl Lowerer<'_> {
             init: value,
             loc: self.loc(node),
         }];
+        if let Some(base) = host_base {
+            let class = self.construction_read(&class, node);
+            stmts.push(self.link_host_base(node, base, class)?);
+        }
+        if let Some(heritage) = function_base {
+            let class = self.construction_read(&class, node);
+            stmts.push(self.extend_function(node, heritage, class)?);
+        }
         stmts.extend(
             self.class_computed_symbol_keys(node, Some(self.construction_read(&class, node)))?,
         );
@@ -1357,10 +1863,12 @@ impl Lowerer<'_> {
             let index = self
                 .collection_base_heritage(expression)
                 .or_else(|| self.class_symbol(expression))
+                .or_else(|| self.native_member_class(expression))
                 .or_else(|| self.assigned_class_heritage(expression))
                 .or_else(|| self.commonjs_wrapped_default_class(expression))
                 .or_else(|| self.effectful_heritage_class(expression))
                 .or_else(|| self.guarded_optional_class_heritage(node, expression))
+                .or_else(|| self.origin_class(expression))
                 .ok_or_else(|| self.refuse(expression, "unresolved class heritage"))?;
             let lexical_heritage = matches!(
                 expression.kind(),
@@ -1368,6 +1876,11 @@ impl Lowerer<'_> {
             ) || (expression.kind() == SyntaxKind::PropertyAccessExpression
                 && (self.module_namespace(expression.expression())
                     || self.commonjs_namespace_alias(expression.expression())));
+            if self.classes.definitions[index].node.is_nil()
+                && node_streams::is_class(&self.classes.definitions[index].name)
+            {
+                return self.class_ref(index, expression, None).map(Some);
+            }
             if !lexical_heritage {
                 // The layout is fixed by the exact constructor identity above,
                 // but JavaScript still evaluates an effectful heritage once at
@@ -1401,6 +1914,7 @@ impl Lowerer<'_> {
                 if !matches!(value.ty(), Type::Classval { .. }) {
                     if self.proven_commonjs_class_heritage(expression, index)
                         || self.assigned_class_heritage(expression) == Some(index)
+                        || self.origin_class(expression) == Some(index)
                     {
                         let target = Type::Classval {
                             class_name: self.classes.definitions[index].name.clone(),
@@ -1423,10 +1937,24 @@ impl Lowerer<'_> {
         }
     }
 
+    /// `this` in a static method called through an untyped class value. The
+    /// receiver can be any subclass, so `new this()` constructs the live one.
+    fn live_class_receiver(&mut self, callee: Node) -> bool {
+        callee.kind() == SyntaxKind::ThisKeyword
+            && self
+                .instance_this
+                .as_ref()
+                .is_some_and(|receiver| receiver.r#type == Type::Dyn)
+            && self.class_symbol(callee).is_some()
+    }
+
     pub(in crate::frontend) fn class_new(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let Some(index) = self.class_symbol(node.expression()) else {
             return self.union_class_new(node);
         };
+        if self.live_class_receiver(node.expression()) {
+            return Ok(None);
+        }
         if let Some(name) = boxed::kind(&self.classes.definitions[index].name) {
             return self.boxed_new(node, index, name).map(Some);
         }
@@ -1499,6 +2027,7 @@ impl Lowerer<'_> {
                 -1.0
             };
             let mut fatal = false;
+            let mut ignore_bom = false;
             if decoder && let Some(options) = args.get(1) {
                 let options = primitives::primitive_source(*options);
                 if options.kind() != SyntaxKind::ObjectLiteralExpression {
@@ -1532,12 +2061,7 @@ impl Lowerer<'_> {
                     };
                     match property.name().text() {
                         "fatal" => fatal = boolean,
-                        "ignoreBOM" if !boolean => {}
-                        "ignoreBOM" => {
-                            return Err(
-                                self.refuse(property, "TextDecoder ignoreBOM=true is not ported")
-                            );
-                        }
+                        "ignoreBOM" => ignore_bom = boolean,
                         _ => {
                             return Err(self.refuse(property, "TextDecoder option is not ported"));
                         }
@@ -1546,6 +2070,12 @@ impl Lowerer<'_> {
             }
             if decoder && (encoding >= 0.0 || dynamic_encoding.is_some()) && fatal {
                 return Err(self.refuse(node, "fatal legacy TextDecoder decoding is not ported"));
+            }
+            if decoder && (encoding >= 0.0 || dynamic_encoding.is_some()) && ignore_bom {
+                return Err(self.refuse(
+                    node,
+                    "TextDecoder ignoreBOM=true is not ported for legacy encodings",
+                ));
             }
             self.request_constructor(index)?;
             let value = Expr::New {
@@ -1563,6 +2093,11 @@ impl Lowerer<'_> {
                             r#type: Type::F64,
                             loc: self.loc(node),
                         }),
+                        Expr::BoolLit {
+                            value: ignore_bom,
+                            r#type: Type::Bool,
+                            loc: self.loc(node),
+                        },
                     ]
                 } else {
                     vec![]
@@ -1676,19 +2211,16 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
-        if matches!(
-            self.classes.definitions[index].name.as_str(),
-            node_streams::TRANSFORM
-                | node_streams::DUPLEX
-                | node_streams::READABLE
-                | node_streams::WRITABLE
-                | node_console::CLASS
-                | node_http_agents::HTTP
-                | node_http_agents::HTTPS
-                | event_emitters::CLASS
-        ) {
+        let options = constructors::option_count(&self.classes.definitions[index].name);
+        if options != 0
+            || matches!(
+                self.classes.definitions[index].name.as_str(),
+                node_console::CLASS | event_emitters::CLASS
+            )
+        {
             self.request_constructor(index)?;
             let mut statements = Vec::new();
+            let mut args = Vec::new();
             for argument in node.arguments() {
                 if argument.kind() == SyntaxKind::SpreadElement {
                     return Err(self.refuse(
@@ -1696,14 +2228,21 @@ impl Lowerer<'_> {
                         "native stream constructor argument spreads are not ported",
                     ));
                 }
+                if args.len() < options {
+                    args.push(self.expected_expression(argument, Type::Dyn)?);
+                    continue;
+                }
                 statements.push(Stmt::Expression {
                     expr: self.expression(argument)?,
                     loc: self.loc(argument),
                 });
             }
+            while args.len() < options {
+                args.push(self.undefined_value(node)?);
+            }
             let value = Expr::New {
                 class_name: self.classes.definitions[index].name.clone(),
-                args: Vec::new(),
+                args,
                 r#type: self.classes.object(index),
                 loc: self.loc(node),
             };
@@ -1848,15 +2387,6 @@ impl Lowerer<'_> {
             .members()
             .into_iter()
             .find(|member| member.kind() == SyntaxKind::Constructor);
-        if constructor.is_none()
-            && !node.arguments().is_empty()
-            && self.classes.subclass(&class_name, map_bases::UINT8)
-        {
-            return Err(self.refuse(
-                node,
-                "Uint8Array subclass construction with arguments is not ported",
-            ));
-        }
         // A base JavaScript constructor may return any object, including
         // a callable. Keep that result erased until its use site.
         let result_type = if self.classes.definitions[index].base.is_none()
@@ -1867,30 +2397,7 @@ impl Lowerer<'_> {
         } else {
             self.classes.object(index)
         };
-        // A derived class without an explicit constructor forwards its actual
-        // arguments. Match the inherited signature chosen by request_constructor.
-        let mut owner = self.classes.definitions[index].base;
-        let mut signature = constructor;
-        while signature.is_none()
-            && let Some(base) = owner
-        {
-            let definition = &self.classes.definitions[base];
-            if definition.node.is_nil() {
-                break;
-            }
-            signature = definition
-                .node
-                .members()
-                .into_iter()
-                .find(|member| member.kind() == SyntaxKind::Constructor);
-            owner = definition.base;
-        }
-        let constructor_rest = signature
-            .and_then(|constructor| constructor.parameters().into_iter().last())
-            .is_some_and(|parameter| !parameter.dot_dot_dot_token().is_nil())
-            || signature.is_some_and(|constructor| {
-                constructors::constructor_arguments_object(constructor).is_some()
-            });
+        let constructor_rest = self.constructor_takes_rest(index);
         let supplied = node.arguments().into_iter().collect::<Vec<_>>();
         if !constructor_rest
             && constructor.is_some()
@@ -2006,6 +2513,10 @@ impl Lowerer<'_> {
                 }
                 Type::Dyn
             }
+            // `new (native ? NativeCrc32 : Crc32Js)()` (@smithy/core): the
+            // checker merges the instance shapes, and each instance keeps its
+            // own class identity erased.
+            _ if parameter_abi::is_javascript(node) => Type::Dyn,
             _ => {
                 return Err(self.refuse(
                     node,
@@ -2344,6 +2855,66 @@ impl Lowerer<'_> {
         })
     }
 
+    /// `new.target` in a class constructor: the class of the new instance.
+    /// Members that are never constructed read undefined.
+    pub(in crate::frontend) fn new_target(&mut self, node: Node) -> Result<Expr, String> {
+        let mut nested = false;
+        let mut owner = node.parent();
+        while !owner.is_nil() {
+            match owner.kind() {
+                SyntaxKind::ArrowFunction => nested = true,
+                SyntaxKind::Constructor
+                | SyntaxKind::MethodDeclaration
+                | SyntaxKind::GetAccessor
+                | SyntaxKind::SetAccessor
+                | SyntaxKind::PropertyDeclaration
+                | SyntaxKind::ClassStaticBlockDeclaration
+                | SyntaxKind::FunctionDeclaration
+                | SyntaxKind::FunctionExpression => break,
+                _ => {}
+            }
+            owner = owner.parent();
+        }
+        if matches!(
+            owner.kind(),
+            SyntaxKind::MethodDeclaration
+                | SyntaxKind::GetAccessor
+                | SyntaxKind::SetAccessor
+                | SyntaxKind::PropertyDeclaration
+                | SyntaxKind::ClassStaticBlockDeclaration
+        ) {
+            let undefined = Expr::UnitLit {
+                unit: "undefined",
+                r#type: Type::Undefined,
+                loc: self.loc(node),
+            };
+            return self.coerce(undefined, Type::Dyn, node);
+        }
+        // The instance exists before `super()` returns; only `this` does not.
+        let instance = match &self.instance_this {
+            Some(local) => Some(local.clone()),
+            None if !nested => self.locals.first().filter(|local| local.id == "p0").cloned(),
+            None => None,
+        };
+        let instance = (owner.kind() == SyntaxKind::Constructor)
+            .then_some(instance)
+            .flatten()
+            .filter(|local| matches!(local.r#type, Type::Object { .. }))
+            .ok_or_else(|| self.refuse(node, "new.target needs a class constructor"))?;
+        let instance = Expr::VarRef {
+            local_id: instance.id,
+            r#type: instance.r#type,
+            loc: self.loc(node),
+        };
+        let instance = self.coerce(instance, Type::Dyn, node)?;
+        let key = Expr::StrLit {
+            value: "constructor".into(),
+            r#type: Type::String,
+            loc: self.loc(node),
+        };
+        Ok(self.dynamic_get(node, instance, key))
+    }
+
     /// `typeof node.parentNode.invalidateSelectorCacheRecursively` (Recker's
     /// HTML parser): a native class instance whose class declares a concrete
     /// prototype method, with no data field or accessor of that name on it or
@@ -2459,6 +3030,10 @@ impl Lowerer<'_> {
         else {
             return Ok(None);
         };
+        // `this.cursor += 1` over `set cursor(value)` runs the accessor.
+        if self.classes.accessor(index, field).is_some() {
+            return Ok(None);
+        }
         let definition = self.classes.definitions[index].node;
         let contract = self
             .class_contract(definition)
@@ -2588,8 +3163,9 @@ impl Lowerer<'_> {
                         ));
                     }
                 } else {
+                    let position = inherited_index.min(layout.fields.len());
                     layout.fields.insert(
-                        inherited_index.min(layout.fields.len()),
+                        position,
                         ir::Field {
                             name: field.into(),
                             r#type: storage.clone(),
@@ -2649,8 +3225,9 @@ impl Lowerer<'_> {
             if let Some(layout) = self.classes.layouts[descendant].as_mut()
                 && !layout.fields.iter().any(|slot| slot.name == field)
             {
+                let position = inherited_index.min(layout.fields.len());
                 layout.fields.insert(
-                    inherited_index.min(layout.fields.len()),
+                    position,
                     ir::Field {
                         name: field.into(),
                         r#type: storage.clone(),
@@ -2684,6 +3261,11 @@ impl Lowerer<'_> {
             return Err(self.refuse(node, "builtin class indexed properties are not ported"));
         }
         let key = node.argument_expression();
+        if self.byte_subclass_element(&class_name, key) {
+            let receiver = self.coerce(obj, Type::Dyn, node)?;
+            let key = self.dynamic_read_key_expression(key)?;
+            return Ok(self.dynamic_get(node, receiver, key));
+        }
         if self.class_symbol_key(key).is_some() {
             let obj = self.coerce(obj, Type::Dyn, node)?;
             let key = self.expression(key)?;
@@ -2838,6 +3420,29 @@ impl Lowerer<'_> {
         let ty = if let Some(ty) = self.field_type(&class_name, &field) {
             ty
         } else {
+            let index = self
+                .classes
+                .definitions
+                .iter()
+                .position(|definition| definition.name == class_name);
+            if let Some(index) = index {
+                self.layout_class(index)?;
+                if self.classes.accessor(index, &field).is_some()
+                    || self.classes.method(index, &field).is_some()
+                {
+                    // `value["get:name"]` reads the same prototype member as a
+                    // property access: resolve it on the live object.
+                    let receiver = self.coerce(obj, Type::Dyn, node)?;
+                    let key = self.dynamic_read_key_expression(key)?;
+                    let value = self.dynamic_get(node, receiver, key);
+                    return match self.ty(node) {
+                        Ok(ty) if !parameter_abi::is_javascript(node) => {
+                            self.coerce(value, ty, node)
+                        }
+                        _ => Ok(value),
+                    };
+                }
+            }
             self.class_index_slot(&class_name, &field, node)?
         };
         let value = Expr::FieldGet {
@@ -2864,6 +3469,17 @@ impl Lowerer<'_> {
     pub(in crate::frontend) fn class_get(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if node.name().kind() == SyntaxKind::PrivateIdentifier {
             return self.private_get(node).map(Some);
+        }
+        if node.question_dot_token().is_nil() && self.replaced_method_access(node) {
+            self.request_replaced_method(node)?;
+            let owner = self.expression(node.expression())?;
+            let owner = self.coerce(owner, Type::Dyn, node.expression())?;
+            let key = Expr::StrLit {
+                value: node.name().text().into(),
+                r#type: Type::String,
+                loc: self.loc(node),
+            };
+            return Ok(Some(self.dynamic_get(node, owner, key)));
         }
         // Probe the type without lowering the receiver twice (calls can enqueue helpers).
         let stored = if node.expression().kind() == SyntaxKind::Identifier {
@@ -3019,6 +3635,9 @@ impl Lowerer<'_> {
             // a checker-narrowed class view. Apply that view at the receiver
             // boundary before demanding the nominal class handle.
             obj = self.narrowed(obj, node.expression())?;
+            if let Some(value) = self.byte_subclass_property(&obj, node)? {
+                return Ok(Some(value));
+            }
         }
         if matches!(obj.ty(), Type::Union { .. } | Type::Dyn)
             && primitives::primitive_source(node.expression()).kind() == SyntaxKind::Identifier
@@ -3072,44 +3691,10 @@ impl Lowerer<'_> {
             };
             return Ok(Some(self.dynamic_get(node, receiver, key)));
         }
-        if matches!(
-            class_name.as_str(),
-            node_streams::TRANSFORM
-                | node_streams::DUPLEX
-                | node_streams::READABLE
-                | node_streams::WRITABLE
-        ) && field == "destroyed"
+        if node.kind() == SyntaxKind::PropertyAccessExpression
+            && let Some(value) = self.stream_member(node, node, &class_name)?
         {
-            return Ok(Some(Expr::LibCall {
-                r#fn: "nodeStream.destroyed".into(),
-                args: vec![obj],
-                r#type: Type::Bool,
-                loc: self.loc(node),
-            }));
-        }
-        // `socket.readable` / `socket.writable` (ws's completeUpgrade): native
-        // streams have no buffering state machine, so the only reachable
-        // transition is `destroy`; the flags are exactly `!destroyed`.
-        let readable_side = matches!(
-            class_name.as_str(),
-            node_streams::TRANSFORM | node_streams::DUPLEX | node_streams::READABLE
-        );
-        let writable_side = matches!(
-            class_name.as_str(),
-            node_streams::TRANSFORM | node_streams::DUPLEX | node_streams::WRITABLE
-        );
-        if (field == "readable" && readable_side) || (field == "writable" && writable_side) {
-            return Ok(Some(Expr::Unary {
-                op: "!".into(),
-                operand: Box::new(Expr::LibCall {
-                    r#fn: "nodeStream.destroyed".into(),
-                    args: vec![obj],
-                    r#type: Type::Bool,
-                    loc: self.loc(node),
-                }),
-                r#type: Type::Bool,
-                loc: self.loc(node),
-            }));
+            return Ok(Some(value));
         }
         if self.classes.subclass(&class_name, dom_events::CLASS) {
             let result = match field.as_str() {
@@ -3176,184 +3761,6 @@ impl Lowerer<'_> {
                 "AsyncLocalStorage property reads and extracted methods are not ported",
             ));
         }
-        // `ws._socket._writableState.finished` (ws's createWebSocketStream):
-        // without a buffering state machine `end()` is unported, so only
-        // `destroyed` changes; ending/ended/finished stay false, exactly as in
-        // Node for a stream destroyed before it ends.
-        if matches!(
-            class_name.as_str(),
-            node_streams::TRANSFORM | node_streams::DUPLEX | node_streams::WRITABLE
-        ) && field == "_writableState"
-        {
-            let names = ["destroyed", "ended", "ending", "finished"];
-            let declared_order = names
-                .iter()
-                .map(|name| name.to_string())
-                .collect::<Vec<_>>();
-            let mut fields = names
-                .iter()
-                .map(|name| ir::Field {
-                    name: (*name).into(),
-                    r#type: Type::Bool,
-                })
-                .collect::<Vec<_>>();
-            fields.sort_by(|left, right| left.name.cmp(&right.name));
-            let shape_id = if let Some(record) = self.records.iter().find(|record| {
-                !record.tuple && record.index_value.is_none() && record.fields == fields
-            }) {
-                record.id
-            } else {
-                let shape_id = self.records.len();
-                self.records.push(ir::Record {
-                    id: shape_id,
-                    fields,
-                    declared_order,
-                    tuple: false,
-                    index_value: None,
-                });
-                shape_id
-            };
-            let loc = self.loc(node);
-            let mut inits = vec![ir::FieldInit {
-                name: "destroyed".into(),
-                value: Expr::LibCall {
-                    r#fn: "nodeStream.destroyed".into(),
-                    args: vec![obj],
-                    r#type: Type::Bool,
-                    loc: loc.clone(),
-                },
-                absent: false,
-                overflow: false,
-            }];
-            for name in ["ended", "ending", "finished"] {
-                inits.push(ir::FieldInit {
-                    name: name.into(),
-                    value: Expr::BoolLit {
-                        value: false,
-                        r#type: Type::Bool,
-                        loc: loc.clone(),
-                    },
-                    absent: false,
-                    overflow: false,
-                });
-            }
-            return Ok(Some(Expr::RecordLit {
-                fields: inits,
-                null_prototype: false,
-                r#type: Type::Record { shape_id },
-                loc,
-            }));
-        }
-        if matches!(
-            class_name.as_str(),
-            node_streams::TRANSFORM
-                | node_streams::DUPLEX
-                | node_streams::READABLE
-                | node_streams::WRITABLE
-        ) && field == "_readableState"
-        {
-            let encoding = self
-                .intern_union(vec![Type::String, Type::Null])
-                .expect("string/null stream encoding storage");
-            let declared_order = vec![
-                "destroyed".to_string(),
-                "endEmitted".to_string(),
-                "ended".to_string(),
-                "closeEmitted".to_string(),
-                "dataEmitted".to_string(),
-                "encoding".to_string(),
-            ];
-            let mut fields = vec![
-                ir::Field {
-                    name: "destroyed".into(),
-                    r#type: Type::Bool,
-                },
-                ir::Field {
-                    name: "endEmitted".into(),
-                    r#type: Type::Bool,
-                },
-                ir::Field {
-                    name: "ended".into(),
-                    r#type: Type::Bool,
-                },
-                ir::Field {
-                    name: "closeEmitted".into(),
-                    r#type: Type::Bool,
-                },
-                ir::Field {
-                    name: "dataEmitted".into(),
-                    r#type: Type::Bool,
-                },
-                ir::Field {
-                    name: "encoding".into(),
-                    r#type: encoding.clone(),
-                },
-            ];
-            fields.sort_by(|left, right| left.name.cmp(&right.name));
-            let shape_id = if let Some(record) = self.records.iter().find(|record| {
-                !record.tuple && record.index_value.is_none() && record.fields == fields
-            }) {
-                record.id
-            } else {
-                let shape_id = self.records.len();
-                self.records.push(ir::Record {
-                    id: shape_id,
-                    fields,
-                    declared_order: declared_order.clone(),
-                    tuple: false,
-                    index_value: None,
-                });
-                shape_id
-            };
-            let boolean = |name: &str, loc: Loc| ir::FieldInit {
-                name: name.into(),
-                value: Expr::BoolLit {
-                    value: false,
-                    r#type: Type::Bool,
-                    loc,
-                },
-                absent: false,
-                overflow: false,
-            };
-            let loc = self.loc(node);
-            let null = self.coerce(
-                Expr::UnitLit {
-                    unit: "null",
-                    r#type: Type::Null,
-                    loc: loc.clone(),
-                },
-                encoding,
-                node,
-            )?;
-            return Ok(Some(Expr::RecordLit {
-                fields: vec![
-                    ir::FieldInit {
-                        name: "destroyed".into(),
-                        value: Expr::LibCall {
-                            r#fn: "nodeStream.destroyed".into(),
-                            args: vec![obj],
-                            r#type: Type::Bool,
-                            loc: loc.clone(),
-                        },
-                        absent: false,
-                        overflow: false,
-                    },
-                    boolean("endEmitted", loc.clone()),
-                    boolean("ended", loc.clone()),
-                    boolean("closeEmitted", loc.clone()),
-                    boolean("dataEmitted", loc.clone()),
-                    ir::FieldInit {
-                        name: "encoding".into(),
-                        value: null,
-                        absent: false,
-                        overflow: false,
-                    },
-                ],
-                null_prototype: false,
-                r#type: Type::Record { shape_id },
-                loc,
-            }));
-        }
         if field == "cause" && self.classes.subclass(&class_name, "%Error") {
             // Error options install `cause` as an own data property only when
             // it is present. It lives in the Error object's dynamic own-key
@@ -3392,6 +3799,16 @@ impl Lowerer<'_> {
         }
         if let Some(value) = self.abstract_property_get(node, obj.clone(), &field)? {
             return Ok(Some(self.narrowed(value, node)?));
+        }
+        if node.expression().kind() == SyntaxKind::SuperKeyword
+            && self.function_based(index)
+            && self.classes.method(lookup, &field).is_none()
+        {
+            return Ok(Some(self.function_super_member(
+                index,
+                node.expression(),
+                &field,
+            )?));
         }
         if node.expression().kind() == SyntaxKind::SuperKeyword {
             return Err(self.refuse(
@@ -3487,109 +3904,31 @@ impl Lowerer<'_> {
         // Builtin Error layouts are a fixed header; members they do not own
         // (`new Error().stack`, decorations) live in the Error object's
         // dynamic property store, where class_set already writes them.
-        if ir::builtin_error_class(&class_name) && self.field_type(&class_name, &field).is_none() {
+        if (ir::builtin_error_class(&class_name)
+            || (field == "stack" && self.classes.subclass(&class_name, "%Error")))
+            && self.field_type(&class_name, &field).is_none()
+        {
             let loc = self.loc(node);
             let value = self.coerce(obj, Type::Dyn, node.expression())?;
-            let mut stmts = Vec::new();
-            let value = if field == "stack" {
-                self.update_temp(value, &mut stmts, node.expression())
-            } else {
-                value
-            };
-            let read = self.dynamic_get(
-                node,
-                value.clone(),
-                Expr::StrLit {
-                    value: field.clone(),
-                    r#type: Type::String,
-                    loc: loc.clone(),
-                },
-            );
             let read = if field == "stack" {
-                // Explicitly assigned values take precedence. A user-defined
-                // prepareStackTrace keeps the existing structured hook.
-                let read = self.update_temp(read, &mut stmts, node);
-                let error_class = self
-                    .classes
-                    .definitions
-                    .iter()
-                    .position(|definition| definition.name == "%Error");
-                let prepare = if let Some(index) = error_class {
-                    let class = self.class_ref(index, node, None)?;
-                    let class = self.coerce(class, Type::Dyn, node)?;
-                    let prepare = self.dynamic_get(
-                        node,
-                        class,
-                        Expr::StrLit {
-                            value: "prepareStackTrace".into(),
-                            r#type: Type::String,
-                            loc: loc.clone(),
-                        },
-                    );
-                    Some(self.update_temp(prepare, &mut stmts, node))
-                } else {
-                    None
-                };
-                let captured = Expr::LibCall {
+                // The same property read, which also asks for the source
+                // frames of every construction site to be kept.
+                Expr::LibCall {
                     r#fn: "error.stack".into(),
-                    args: vec![value.clone()],
-                    r#type: Type::Dyn,
-                    loc: loc.clone(),
-                };
-                let absent = if let Some(prepare) = prepare {
-                    let frames = self.coerce(
-                        Expr::ArrayLit {
-                            elems: vec![],
-                            r#type: Type::Array {
-                                elem: Box::new(Type::Dyn),
-                            },
-                            loc: loc.clone(),
-                        },
-                        Type::Dyn,
-                        node,
-                    )?;
-                    Expr::Ternary {
-                        cond: Box::new(Expr::DynTest {
-                            value: Box::new(prepare.clone()),
-                            test: "function".into(),
-                            negated: false,
-                            r#type: Type::Bool,
-                            loc: loc.clone(),
-                        }),
-                        then: Box::new(Expr::DynCall {
-                            callee: Box::new(prepare),
-                            callee_name: "Error.prepareStackTrace".into(),
-                            args: vec![value, frames],
-                            r#type: Type::Dyn,
-                            loc: loc.clone(),
-                        }),
-                        else_: Box::new(captured),
-                        r#type: Type::Dyn,
-                        loc: loc.clone(),
-                    }
-                } else {
-                    captured
-                };
-                Expr::Sequence {
-                    stmts,
-                    result: Box::new(Expr::Ternary {
-                        cond: Box::new(Expr::DynTest {
-                            value: Box::new(read.clone()),
-                            test: "undefined".into(),
-                            negated: false,
-                            r#type: Type::Bool,
-                            loc: loc.clone(),
-                        }),
-                        then: Box::new(absent),
-                        else_: Box::new(read),
-                        r#type: Type::Dyn,
-                        loc: loc.clone(),
-                    }),
+                    args: vec![value],
                     r#type: Type::Dyn,
                     loc,
                 }
             } else {
-                read
+                self.dynamic_get(
+                    node,
+                    value,
+                    Expr::StrLit {
+                        value: field.clone(),
+                        r#type: Type::String,
+                        loc,
+                    },
+                )
             };
             return Ok(Some(self.narrowed(read, node)?));
         }
@@ -3644,7 +3983,10 @@ impl Lowerer<'_> {
                 },
             )));
         }
-        if ty.is_none() && self.classes.subclass(&class_name, "%Error") {
+        if ty.is_none()
+            && (self.classes.subclass(&class_name, "%Error")
+                || self.classes.native_heritage(&class_name))
+        {
             // Object.assign and ordinary writes may decorate an Error while
             // retaining its nominal identity. Extra own fields live in the
             // Error object's shared dynamic property store.
@@ -3868,7 +4210,7 @@ impl Lowerer<'_> {
             let mut probe = self.diagnostic_fork();
             if probe
                 .expression(member.expression())
-                .is_ok_and(|value| value.ty() == Type::Dyn)
+                .is_ok_and(|value| matches!(value.ty(), Type::Dyn | Type::Caught))
             {
                 return Ok(None);
             }
@@ -3895,6 +4237,18 @@ impl Lowerer<'_> {
         }
         if class_name == async_context::CLASS {
             return Err(self.refuse(node, "AsyncLocalStorage property writes are not ported"));
+        }
+        // The stream reads what replaces its methods as ordinary properties.
+        if self.classes.stream_slot(&class_name, &field)
+            && self.field_type(&class_name, &field).is_none()
+        {
+            let obj = self.coerce(obj, Type::Dyn, member.expression())?;
+            let key = Expr::StrLit {
+                value: field,
+                r#type: Type::String,
+                loc: self.loc(member),
+            };
+            return Ok(Some(self.dynamic_property_set(node, obj, key)?));
         }
         let ty = if let Some(ty) = self.ensure_contract_field(&class_name, &field, node)? {
             ty
@@ -4075,7 +4429,7 @@ impl Lowerer<'_> {
             return Ok(match known {
                 None => Expr::DynTest {
                     value: Box::new(self.coerce(value, Type::Dyn, node.left())?),
-                    test: "array".into(),
+                    test: "arrayInstance".into(),
                     negated: false,
                     r#type: Type::Bool,
                     loc: self.loc(node),
@@ -4399,7 +4753,7 @@ impl Lowerer<'_> {
                     method.kind() == SyntaxKind::MethodDeclaration
                         && method.modifier_flags().intersects(ModifierFlags::STATIC)
                         && method.name().kind() == SyntaxKind::ComputedPropertyName
-                        && self.class_symbol_key(method.name().expression())
+                        && self.member_symbol_key(method.name())
                             == Some(ir::SymbolMethodKey::HasInstance)
                 })
             {
@@ -4607,4 +4961,10 @@ impl Lowerer<'_> {
             .value_declaration;
         (!declaration.is_nil() && declaration.kind() == SyntaxKind::Parameter).then_some(heritage)
     }
+}
+
+/// The run-time argument list is the last parameter of a list constructor and
+/// of the constructor of one class.
+fn argument_list(helper: &helpers::Helper) -> Local {
+    helper.param(helper.function.params.len() - 1)
 }

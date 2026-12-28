@@ -10,17 +10,10 @@ pub(super) fn expression(
     };
     let operation = r#fn.strip_prefix("weakmap.")?;
     let emit = |value: &Expr| expr(value, function, module);
-    let instance = if module.classes.is_empty() {
-        ""
-    } else {
-        "NativeValue::Instance(value) => Some(runtime::WeakKey::new(value)),"
-    };
     let key = if matches!(args[1].ty(), Type::Object { .. }) {
-        "Some(runtime::WeakKey::new(&key))".into()
+        "Some(runtime::WeakKey::new(&key))"
     } else {
-        format!(
-            r#"match &key {{ NativeValue::Record(_, value) => Some(runtime::WeakKey::new(value)), NativeValue::Object(value) => Some(runtime::WeakKey::new(value)), {instance} NativeValue::Undefined | NativeValue::Null | NativeValue::Number(_) | NativeValue::Boolean(_) | NativeValue::String(_) => None, _ if native_value_is_function(&key) => native_function_properties(&key).map(|store| runtime::WeakKey::new(&store)), _ => runtime::throw_type_error("js-rust: WeakMap key representation is not ported".into()) }}"#
-        )
+        "native_value_weak_key(&key)"
     };
     let result = match operation {
         "get" => {

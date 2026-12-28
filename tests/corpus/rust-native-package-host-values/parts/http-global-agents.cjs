@@ -1,0 +1,10 @@
+"use strict";
+const http = require("http");
+const https = require("https");
+const { globalAgent } = require("https");
+console.log(http.globalAgent instanceof http.Agent, http.globalAgent.keepAlive, http.globalAgent.options.timeout, http.globalAgent.scheduling);
+console.log(https.globalAgent === globalAgent, globalAgent.defaultPort, globalAgent === http.globalAgent);
+const copy = { ...http };
+console.log(copy.globalAgent === http.globalAgent, "proxyEnv" in http.globalAgent.options);
+http.globalAgent.maxSockets = 12;
+console.log(http.globalAgent.maxSockets);

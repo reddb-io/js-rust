@@ -1,0 +1,11 @@
+const flags = new Set<boolean>([true]);
+flags.add(false).add(true);
+console.log(flags.size, flags.has(false), [...flags].map((f) => !f).join());
+const pending: Set<Promise<number>> = new Set();
+const work = Promise.resolve(3);
+pending.add(work);
+work.finally(() => pending.delete(work)).then((n) => console.log(n, pending.size));
+console.log(pending.has(work), pending.size);
+let total = 0;
+for (const flag of flags) total += flag ? 1 : 10;
+console.log(total);

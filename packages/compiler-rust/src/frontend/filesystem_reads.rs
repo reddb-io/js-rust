@@ -23,24 +23,6 @@ impl Lowerer<'_> {
             .any(|name| node.text().eq_ignore_ascii_case(name))
     }
 
-    pub(super) fn fs_read_stream_origin(&mut self, node: Node) -> bool {
-        let source = primitives::primitive_source(node);
-        if source.kind() != SyntaxKind::CallExpression {
-            return false;
-        }
-        let callee = primitives::primitive_source(source.expression());
-        if callee.kind() == SyntaxKind::Identifier {
-            let symbol = self.native_symbol(callee);
-            return self
-                .native_functions
-                .get(&symbol)
-                .is_some_and(|(module, member)| *module == "fs" && member == "createReadStream");
-        }
-        callee.kind() == SyntaxKind::PropertyAccessExpression
-            && callee.name().text() == "createReadStream"
-            && self.native_namespace(callee.expression()) == Some("fs")
-    }
-
     pub(super) fn read_directory_call(&mut self, node: Node) -> Result<Expr, String> {
         self.read_directory_call_impl(node, false)
     }

@@ -2,6 +2,75 @@
 use super::*;
 use source_frontend::prelude::{SymbolId, get_source_file_of_node};
 
+/// Whether `node` is an argument of a call that may invoke it, as in
+/// `list.map(render)`. A helper that only labels its argument does not.
+fn callback_argument(node: Node, declaration: &mut dyn FnMut(Node) -> Node) -> bool {
+    let call = node.parent();
+    if !matches!(
+        call.kind(),
+        SyntaxKind::CallExpression | SyntaxKind::NewExpression
+    ) {
+        return false;
+    }
+    let Some(index) = call.arguments().into_iter().position(|value| value == node) else {
+        return false;
+    };
+    let callee = receivers::reference_node(call.expression());
+    if callee.kind() == SyntaxKind::PropertyAccessExpression {
+        let owner = receivers::reference_node(callee.expression());
+        return owner.kind() != SyntaxKind::Identifier
+            || !matches!(owner.text(), "Object" | "Reflect");
+    }
+    if callee.kind() != SyntaxKind::Identifier {
+        return false;
+    }
+    let declared = declaration(callee);
+    if declared.is_nil() {
+        return false;
+    }
+    let function = if declared.kind() == SyntaxKind::VariableDeclaration {
+        // `declare var String: StringConstructor` has no function to inspect.
+        if declared.initializer().is_nil() {
+            return false;
+        }
+        receivers::reference_node(declared.initializer())
+    } else {
+        declared
+    };
+    if !matches!(
+        function.kind(),
+        SyntaxKind::FunctionDeclaration
+            | SyntaxKind::FunctionExpression
+            | SyntaxKind::ArrowFunction
+    ) || function.body().is_nil()
+    {
+        return false;
+    }
+    let Some(parameter) = receivers::parameters(function).get(index).copied() else {
+        return false;
+    };
+    parameter.name().kind() == SyntaxKind::Identifier
+        && invokes(function.body(), parameter.name().text())
+}
+
+fn invokes(node: Node, name: &str) -> bool {
+    if matches!(
+        node.kind(),
+        SyntaxKind::CallExpression | SyntaxKind::NewExpression
+    ) {
+        let callee = receivers::reference_node(node.expression());
+        if callee.kind() == SyntaxKind::Identifier && callee.text() == name {
+            return true;
+        }
+    }
+    let mut found = false;
+    node.for_each_child(&mut |child| {
+        found |= invokes(child, name);
+        found
+    });
+    found
+}
+
 pub(super) fn is_javascript(node: Node) -> bool {
     if node.is_nil() {
         return false;
@@ -329,6 +398,14 @@ impl Lowerer<'_> {
                 if !declaration_name && !direct_call && !direct_member_call && !static_module_alias
                 {
                     escaping.insert(symbol);
+                    if callback_argument(node, &mut |callee| {
+                        match self.symbol(callee) {
+                            0 => Node::NIL,
+                            symbol => self.checker.sym(SymbolId(symbol)).value_declaration,
+                        }
+                    }) {
+                        self.js_callbacks.insert(symbol);
+                    }
                 }
             }
         }
@@ -339,9 +416,20 @@ impl Lowerer<'_> {
     }
 
     fn planned_argument_type_inner(&mut self, node: Node, seen: &mut HashSet<u32>) -> Option<Type> {
+        let planned = self.planned_present_type(node, seen)?;
+        Some(match self.cleared_reference(node) {
+            Some(missing) => self.nullable_type(planned, missing),
+            None => planned,
+        })
+    }
+
+    fn planned_present_type(&mut self, node: Node, seen: &mut HashSet<u32>) -> Option<Type> {
         let node = receivers::reference_node(node);
         if node.is_nil() {
             return None;
+        }
+        if self.reassigned_reference(node) {
+            return Some(Type::Dyn);
         }
         // Stable ownership plans outrank an `any` checker projection. This is
         // what lets a private JS helper forward a source-class instance through
@@ -887,7 +975,9 @@ impl Lowerer<'_> {
         }
         let target = self.symbol(function.name());
         let parameter_symbol = self.symbol(parameter.name());
-        if target == 0 || parameter_symbol == 0 {
+        // Whoever invokes a callback chooses its arguments: the calls in this
+        // file do not bound them.
+        if target == 0 || parameter_symbol == 0 || self.js_callbacks.contains(&target) {
             return false;
         }
         if let Some(ty) = self
@@ -916,16 +1006,8 @@ impl Lowerer<'_> {
         else {
             return false;
         };
-        let file = get_source_file_of_node(function);
-        let mut functions = Vec::new();
-        let mut calls = Vec::new();
-        let mut assignments = Vec::new();
-        collect(file, &mut functions, &mut calls, &mut assignments);
         let mut found = false;
-        for call in calls.iter().copied() {
-            if self.call_target(call.expression(), &mut HashSet::new()) != target {
-                continue;
-            }
+        for call in self.calls_in_file(get_source_file_of_node(function), target) {
             let arguments = call.arguments().into_iter().collect::<Vec<_>>();
             let Some(argument) = arguments.get(index).copied() else {
                 if parameter.initializer().is_nil() {
@@ -2080,10 +2162,7 @@ impl Lowerer<'_> {
                         self.nominal_return_functions.insert(symbol);
                     }
                     let owning_view = if matches!(expected, Type::Promise { .. }) {
-                        self.checker
-                            .get_type_arguments(checked_result)
-                            .first()
-                            .copied()
+                        self.generic_arguments(checked_result).first().copied()
                     } else {
                         Some(checked_result)
                     };
@@ -2424,6 +2503,71 @@ impl Lowerer<'_> {
         }
     }
 
+    fn check_file_symbols(&mut self) {
+        let version = [
+            self.default_aliases.len(),
+            self.commonjs.local_symbols.len(),
+            self.commonjs.requires.len(),
+        ];
+        if self.file_symbols.version != version {
+            self.file_symbols = syntax_index::FileSymbols {
+                version,
+                ..Default::default()
+            };
+        }
+    }
+
+    /// The writes of `symbol` inside `scope`, nested functions included.
+    pub(super) fn symbol_writes(&mut self, scope: Node, symbol: u32) -> Vec<syntax_index::Write> {
+        self.check_file_symbols();
+        let file = get_source_file_of_node(scope);
+        if !self.file_symbols.writes.contains_key(&file) {
+            let mut symbols = HashMap::<u32, Vec<syntax_index::Write>>::new();
+            for write in self.syntax.file_writes(file).values().flatten() {
+                let written = self.symbol(write.target);
+                if written != 0 {
+                    symbols.entry(written).or_default().push(*write);
+                }
+            }
+            // Aliases can bring the writes of several names together.
+            for writes in symbols.values_mut() {
+                writes.sort_by_key(|write| write.node.pos());
+            }
+            self.file_symbols
+                .writes
+                .insert(file, std::rc::Rc::new(symbols));
+        }
+        self.file_symbols.writes[&file]
+            .get(&symbol)
+            .map(|writes| syntax_index::inside(writes, scope).collect())
+            .unwrap_or_default()
+    }
+
+    /// The calls and constructions inside `file` that reach `target`.
+    fn calls_in_file(&mut self, file: Node, target: u32) -> Vec<Node> {
+        self.check_file_symbols();
+        if !self.file_symbols.calls.contains_key(&file) {
+            let mut functions = Vec::new();
+            let mut calls = Vec::new();
+            let mut assignments = Vec::new();
+            collect(file, &mut functions, &mut calls, &mut assignments);
+            let mut targets = HashMap::<u32, Vec<Node>>::new();
+            for call in calls {
+                let reached = self.call_target(call.expression(), &mut HashSet::new());
+                if reached != 0 {
+                    targets.entry(reached).or_default().push(call);
+                }
+            }
+            self.file_symbols
+                .calls
+                .insert(file, std::rc::Rc::new(targets));
+        }
+        self.file_symbols.calls[&file]
+            .get(&target)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     fn commonjs_destructured_call_target(&mut self, node: Node) -> Option<u32> {
         if node.kind() != SyntaxKind::Identifier {
             return None;
@@ -2445,29 +2589,8 @@ impl Lowerer<'_> {
             // straight to the exported declaration. Recover the lexical
             // binding syntax so the CommonJS module edge remains visible to
             // the closed-world ABI planner.
-            get_source_file_of_node(node)
-                .statements()
-                .into_iter()
-                .find_map(|statement| {
-                    if statement.kind() != SyntaxKind::VariableStatement {
-                        return None;
-                    }
-                    statement
-                        .declaration_list()
-                        .declarations()
-                        .nodes()
-                        .into_iter()
-                        .find_map(|declaration| {
-                            (declaration.name().kind() == SyntaxKind::ObjectBindingPattern)
-                                .then(|| {
-                                    declaration.name().elements().into_iter().find(|element| {
-                                        element.name().kind() == SyntaxKind::Identifier
-                                            && element.name().text() == node.text()
-                                    })
-                                })
-                                .flatten()
-                        })
-                })?
+            self.syntax
+                .destructured(get_source_file_of_node(node), &node.text())?
         };
         let declaration = binding.parent().parent();
         if declaration.kind() != SyntaxKind::VariableDeclaration

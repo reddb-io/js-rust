@@ -20,7 +20,7 @@ pub fn regex_replace_captures(
             "String.prototype.replaceAll called with a non-global RegExp argument".to_owned(),
         );
     }
-    let units: Vec<u16> = subject.encode_utf16().collect();
+    let units = subject.units();
     let mut position = if regex.sticky && !regex.global {
         regex_start_index(regex)
     } else {
@@ -31,7 +31,7 @@ pub fn regex_replace_captures(
     }
     let mut matches = Vec::new();
     loop {
-        let Some(matched) = regex_find(regex, &units, position, regex.sticky) else {
+        let Some(matched) = regex_find(regex, units, position, regex.sticky) else {
             if regex.global || regex.sticky {
                 regex.last_index.set(0.0);
             }
@@ -42,7 +42,7 @@ pub fn regex_replace_captures(
             regex.last_index.set(range.end as f64);
         }
         position = if range.is_empty() {
-            advance_string_index(&units, range.end, regex.unicode)
+            advance_string_index(units, range.end, regex.unicode)
         } else {
             range.end
         };
@@ -51,7 +51,7 @@ pub fn regex_replace_captures(
             break;
         }
     }
-    let mut output = Vec::new();
+    let mut output = JsStringBuilder::new();
     let mut next = 0;
     for matched in matches {
         let range = matched.range();
@@ -61,21 +61,21 @@ pub fn regex_replace_captures(
             .map(|capture| {
                 capture
                     .as_ref()
-                    .map(|range| string_from_utf16(&units[range.clone()]))
+                    .map(|range| units.string(range.clone()))
             })
             .collect();
-        let groups = regex_named_group_values(&units, &matched);
+        let groups = regex_named_group_values(units, &matched);
         let value = replacement(RegexReplacementMatch {
-            matched: string_from_utf16(&units[range.clone()]),
+            matched: units.string(range.clone()),
             captures,
             offset: range.start,
             input: subject.clone(),
             groups: (!groups.is_empty()).then_some(groups),
         });
-        output.extend_from_slice(&units[next..range.start]);
-        output.extend(value.encode_utf16());
+        output.push_units(units, next..range.start);
+        output.push_str(&value);
         next = range.end;
     }
-    output.extend_from_slice(&units[next..]);
-    string_from_utf16(&output)
+    output.push_units(units, next..units.len());
+    output.finish()
 }

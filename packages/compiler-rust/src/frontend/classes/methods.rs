@@ -34,6 +34,19 @@ impl ClassGraph {
         self.method_queue.pop_front()
     }
 
+    /// Whether the program assigns `X.prototype.name` for a declared method
+    /// that an instance of this class can inherit. The class's own methods
+    /// and its subclasses' then depend on when the assignment runs.
+    pub(super) fn replaced_method(&self, index: usize, name: &str) -> bool {
+        self.prototype_names.get(name).is_some_and(|owners| {
+            owners.iter().any(|owner| {
+                self.method(*owner, name).is_some()
+                    && (self.subclass_at(index, &self.definitions[*owner].name)
+                        || self.subclass_at(*owner, &self.definitions[index].name))
+            })
+        })
+    }
+
     pub(super) fn method(&self, mut owner: usize, name: &str) -> Option<(usize, Node)> {
         for _ in 0..=self.definitions.len() {
             let definition = &self.definitions[owner];
@@ -384,6 +397,7 @@ impl Lowerer<'_> {
             self.lifted.push(Function {
                 is_async: false,
                 generator: None,
+                adopts: None,
                 rest: signature.rest,
                 name: signature.name.clone(),
                 params: signature.params.clone(),
@@ -653,13 +667,11 @@ impl Lowerer<'_> {
         // undefined): callers through the base receive whatever the override
         // returns, so the shared dispatch result is the dynamic value.
         // The same holds for any other closed result (yaml's `YAMLSeq.toJSON`
-        // array overridden by `YAMLOMap.toJSON`'s Map); class-instance results
-        // keep the covariant rule below.
+        // array overridden by `YAMLOMap.toJSON`'s Map). An override that
+        // returns a subclass of a class-instance result keeps the covariant
+        // rule below.
         if parameter_abi::is_javascript(node)
-            && !matches!(
-                signature.return_type,
-                Type::Dyn | Type::Void | Type::Object { .. }
-            )
+            && !matches!(signature.return_type, Type::Dyn | Type::Void)
             && !signature.is_async
             && signature.generator.is_none()
         {
@@ -669,7 +681,7 @@ impl Lowerer<'_> {
                     *child != owner
                         && self
                             .classes
-                            .subclass(&self.classes.definitions[*child].name, &class_name)
+                            .subclass_at(*child, &class_name)
                 })
                 .filter_map(|child| {
                     let (implementation, method) = self.classes.method(child, name)?;
@@ -684,11 +696,50 @@ impl Lowerer<'_> {
                 );
                 let child = self.function_signature(method, implementation);
                 self.file = file;
+                let covariant = |child: &Type| {
+                    matches!((child, &signature.return_type),
+                        (Type::Object { class_name: child }, Type::Object { class_name: base })
+                            if self.classes.subclass(child, base))
+                };
                 if child.is_ok_and(|child| {
-                    child.return_type != signature.return_type && child.return_type != Type::Void
+                    child.return_type != signature.return_type
+                        && child.return_type != Type::Void
+                        && !covariant(&child.return_type)
                 }) {
                     signature.return_type = Type::Dyn;
                     break;
+                }
+            }
+        }
+        // JavaScript parameter types come from each method's own callers. A
+        // call that omits an argument, or passes another type, reaches every
+        // override through the base, so a parameter that differs from the
+        // base's holds any value.
+        if parameter_abi::is_javascript(node)
+            && !signature.rest
+            && signature.params.len() > 1
+            && let Some(base) = self.classes.definitions[owner].base
+            && let Some((base_owner, base_node)) = self.classes.method(base, name)
+            && parameter_abi::is_javascript(base_node)
+        {
+            let file = std::mem::replace(
+                &mut self.file,
+                self.classes.definitions[base_owner].file.clone(),
+            );
+            let base = self.function_signature(base_node, base_owner);
+            self.file = file;
+            if let Ok(base) = base
+                && !base.rest
+            {
+                for index in 1..signature.params.len() {
+                    let ty = &signature.params[index].r#type;
+                    let compatible = base
+                        .params
+                        .get(index)
+                        .map_or_else(|| self.optional_storage(ty), |base| base.r#type == *ty);
+                    if !compatible {
+                        signature.params[index].r#type = Type::Dyn;
+                    }
                 }
             }
         }
@@ -778,7 +829,9 @@ impl Lowerer<'_> {
         let receiver = node.expression();
         let prototype = receiver.kind() == SyntaxKind::PropertyAccessExpression
             && receiver.name().text() == "prototype";
-        let class_name = if prototype {
+        let class_name = if let Some(index) = self.class_prototype_owner(receiver) {
+            self.classes.definitions[index].name.clone()
+        } else if prototype {
             let Some(Type::Object { class_name }) = self.ty(receiver).ok() else {
                 return Ok(None);
             };
@@ -825,6 +878,9 @@ impl Lowerer<'_> {
         };
         self.resolve_class(index)?;
         let name = node.name().text();
+        if self.classes.replaced_method(index, name) {
+            return Ok(None);
+        }
         let Some((owner, declaration)) = self.classes.method(index, name) else {
             return Ok(None);
         };
@@ -884,6 +940,50 @@ impl Lowerer<'_> {
         }))
     }
 
+    /// `instance.name` where the program replaces that method on a prototype:
+    /// only the live prototype object knows the current function.
+    pub(in crate::frontend) fn replaced_method_access(&mut self, member: Node) -> bool {
+        if member.kind() != SyntaxKind::PropertyAccessExpression
+            || member.name().kind() != SyntaxKind::Identifier
+            || !self
+                .classes
+                .prototype_names
+                .contains_key(&*member.name().text())
+        {
+            return false;
+        }
+        let receiver = member.expression();
+        let ty = match receiver.kind() {
+            SyntaxKind::SuperKeyword => None,
+            SyntaxKind::ThisKeyword => self.instance_this.as_ref().map(|local| local.r#type.clone()),
+            _ => self.ty(receiver).ok(),
+        };
+        let Some(Type::Object { class_name }) = ty else {
+            return false;
+        };
+        self.classes
+            .definition_index_for_name(&class_name)
+            .is_some_and(|index| self.classes.replaced_method(index, &member.name().text()))
+    }
+
+    /// Request the erased form of every declaration that a call through the
+    /// live prototype chain can reach.
+    pub(in crate::frontend) fn request_replaced_method(
+        &mut self,
+        member: Node,
+    ) -> Result<(), String> {
+        let name = member.name().text().to_string();
+        for index in 0..self.classes.definitions.len() {
+            if self.classes.replaced_method(index, &name)
+                && let Some((owner, method)) = self.classes.method(index, &name)
+            {
+                self.layout_class(index)?;
+                self.request_dynamic_method(owner, &name, method)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::frontend) fn class_call(&mut self, call: Node) -> Result<Option<Expr>, String> {
         self.class_call_with_result(call, None)
     }
@@ -916,6 +1016,20 @@ impl Lowerer<'_> {
         let Some((owner, declaration)) = self.classes.method(index, name) else {
             return Ok(None);
         };
+        if self.classes.replaced_method(index, name) {
+            self.request_replaced_method(member)?;
+            let receiver = self.coerce(object, Type::Dyn, member.expression())?;
+            let args = self.dynamic_call_arguments(call)?;
+            return Ok(Some(Expr::DynInvoke {
+                recv: Box::new(receiver),
+                method: name.into(),
+                callee_name: name.into(),
+                optional: false,
+                args,
+                r#type: Type::Dyn,
+                loc: self.loc(call),
+            }));
+        }
         for child in 0..self.classes.definitions.len() {
             self.resolve_class(child)?;
         }
@@ -925,7 +1039,7 @@ impl Lowerer<'_> {
             if child == index
                 || !self
                     .classes
-                    .subclass(&self.classes.definitions[child].name, &class_name)
+                    .subclass_at(child, &class_name)
             {
                 continue;
             }
@@ -1013,7 +1127,9 @@ impl Lowerer<'_> {
             return self.private_method_call(call);
         }
         let receiver = member.expression();
-        if self.module_namespace(receiver) {
+        // The checker calls a prototype object an instance of its class. A
+        // call on it passes the object itself as `this`.
+        if self.module_namespace(receiver) || self.class_prototype_source(receiver) {
             return Ok(None);
         }
         if receiver.kind() == SyntaxKind::ThisKeyword
@@ -1222,279 +1338,45 @@ impl Lowerer<'_> {
         };
         self.resolve_class(index)?;
         let name = member_name.text();
-        let stream_class = |name: &str| {
-            matches!(
-                name,
-                node_streams::TRANSFORM
-                    | node_streams::DUPLEX
-                    | node_streams::READABLE
-                    | node_streams::WRITABLE
-            )
-        };
-        let mut stream_name = stream_class(&class_name).then(|| class_name.clone());
-        // `super.push(chunk)` in a source subclass (undici's BodyReadable)
-        // reaches the native stream method unless a source base overrides it.
-        if is_super && stream_name.is_none() {
-            let mut current = self.classes.definitions[index].base;
-            if !current.is_some_and(|base| self.classes.method(base, name).is_some()) {
-                while let Some(base) = current {
-                    if stream_class(&self.classes.definitions[base].name) {
-                        stream_name = Some(self.classes.definitions[base].name.clone());
-                        break;
-                    }
-                    current = self.classes.definitions[base].base;
-                }
-            }
-        }
-        let node_stream = stream_name.is_some();
-        // Node's stream state machine (buffering, flowing mode, backpressure)
-        // is not ported: these methods throw JSR1031 when called.
-        let stream_refusal = |loc: Loc| Stmt::Expression {
-            expr: Expr::LibCall {
-                r#fn: "dyn.unportedConstruct".into(),
-                args: vec![Expr::DynFrom {
-                    value: Box::new(Expr::StrLit {
-                        value: format!(
-                            "{}.prototype.{name}",
-                            stream_name
-                                .as_deref()
-                                .unwrap_or_default()
-                                .trim_start_matches("native_builtin_")
-                        ),
-                        r#type: Type::String,
-                        loc: loc.clone(),
-                    }),
-                    r#type: Type::Dyn,
-                    loc: loc.clone(),
-                }],
-                r#type: Type::Dyn,
-                loc: loc.clone(),
-            },
-            loc,
-        };
-        if node_stream && matches!(name, "destroy" | "pause" | "resume") {
-            let object = if is_super {
-                self.this_expression(receiver)?
-            } else {
-                self.expression(receiver)?
-            };
-            // A stream reached through an open annotation (a JSDoc
-            // `Transform & Zlib` intersection) is checked as the stream class.
-            let object = if object.ty() == Type::Dyn {
-                let stream = stream_name.clone().unwrap_or_else(|| class_name.clone());
-                let index = self
-                    .classes
-                    .definitions
-                    .iter()
-                    .position(|definition| definition.name == stream)
-                    .ok_or_else(|| {
-                        self.refuse(receiver, "native stream receiver has no class identity")
-                    })?;
-                self.coerce(object, self.classes.object(index), receiver)?
-            } else {
-                object
-            };
-            if name == "destroy" {
-                let args = call.arguments();
-                if args.len() > 1
-                    || args
-                        .iter()
-                        .any(|arg| arg.kind() == SyntaxKind::SpreadElement)
-                {
-                    return Err(self.refuse(
-                        call,
-                        "native stream destroy accepts at most one ordinary argument",
-                    ));
-                }
-                let result = object.ty();
-                let mut values = vec![object];
-                if let Some(argument) = args.first() {
-                    values.push(self.expected_expression(argument, Type::Dyn)?);
-                }
-                return Ok(Some(Expr::LibCall {
-                    r#fn: "nodeStream.destroy".into(),
-                    args: values,
-                    r#type: result,
-                    loc: self.loc(call),
-                }));
-            }
-            let mut values = vec![object];
-            for argument in call.arguments() {
-                if argument.kind() == SyntaxKind::SpreadElement {
-                    return Err(self.refuse(
-                        argument,
-                        "native stream identity method spreads are not ported",
-                    ));
-                }
-                values.push(self.expected_expression(argument, Type::Dyn)?);
-            }
-            let maximum = if name == "destroy" { 2 } else { 1 };
-            if values.len() > maximum {
+        if self.classes.replaced_method(index, name) {
+            if is_super {
                 return Err(self.refuse(
                     call,
-                    if name == "destroy" {
-                        "native stream destroy accepts at most one error"
-                    } else {
-                        "native stream pause/resume do not accept arguments"
-                    },
+                    "super calls to a method replaced on its prototype are not ported",
                 ));
             }
-            let result = values[0].ty();
-            let mut helper = helpers::Helper::new(
-                &format!("native_stream_{name}"),
-                values.iter().map(Expr::ty).collect(),
-                result.clone(),
-                self.loc(call),
-            );
-            let refusal = stream_refusal(helper.loc());
-            helper.function.body.push(refusal);
-            helper.function.body.push(Stmt::Return {
-                value: Some(helper.read(&helper.param(0))),
-                loc: helper.loc(),
-            });
-            return Ok(Some(Expr::Call {
-                callee: self.install_helper(helper.function),
-                args: values,
-                r#type: result,
-                loc: self.loc(call),
-            }));
+            return Ok(None);
         }
-        if node_stream
-            && matches!(
-                name,
-                "write" | "push" | "end" | "cork" | "uncork" | "isPaused"
-            )
-        {
-            let object = if is_super {
-                self.this_expression(receiver)?
-            } else {
-                self.expression(receiver)?
-            };
-            // A stream reached through an open annotation (a JSDoc
-            // `Transform & Zlib` intersection) is checked as the stream class.
-            let object = if object.ty() == Type::Dyn {
-                let stream = stream_name.clone().unwrap_or_else(|| class_name.clone());
-                let index = self
-                    .classes
-                    .definitions
-                    .iter()
-                    .position(|definition| definition.name == stream)
-                    .ok_or_else(|| {
-                        self.refuse(receiver, "native stream receiver has no class identity")
-                    })?;
-                self.coerce(object, self.classes.object(index), receiver)?
-            } else {
-                object
-            };
-            let mut values = vec![object];
-            for argument in call.arguments() {
-                if argument.kind() == SyntaxKind::SpreadElement {
-                    return Err(
-                        self.refuse(argument, "native stream core method spreads are not ported")
-                    );
-                }
-                values.push(self.expected_expression(argument, Type::Dyn)?);
-            }
-            let arguments = values.len() - 1;
-            let valid = match name {
-                "write" => (1..=3).contains(&arguments),
-                "push" => (1..=2).contains(&arguments),
-                "end" => arguments <= 3,
-                "cork" | "uncork" | "isPaused" => arguments == 0,
-                _ => unreachable!(),
-            };
-            if !valid {
-                return Err(self.refuse(
-                    call,
-                    "native stream core method received an unsupported argument count",
-                ));
-            }
-            let result = match name {
-                "write" | "push" | "isPaused" => Type::Bool,
-                "end" => values[0].ty(),
-                "cork" | "uncork" => Type::Void,
-                _ => unreachable!(),
-            };
-            let mut helper = helpers::Helper::new(
-                &format!("native_stream_{name}"),
-                values.iter().map(Expr::ty).collect(),
-                result.clone(),
-                self.loc(call),
-            );
-            let value = match name {
-                "write" | "push" => Some(Expr::BoolLit {
-                    value: true,
-                    r#type: Type::Bool,
-                    loc: helper.loc(),
-                }),
-                "isPaused" => Some(Expr::BoolLit {
-                    value: false,
-                    r#type: Type::Bool,
-                    loc: helper.loc(),
-                }),
-                "end" => Some(helper.read(&helper.param(0))),
-                "cork" | "uncork" => None,
-                _ => unreachable!(),
-            };
-            let refusal = stream_refusal(helper.loc());
-            helper.function.body.push(refusal);
-            helper.function.body.push(Stmt::Return {
-                value,
-                loc: helper.loc(),
-            });
-            return Ok(Some(Expr::Call {
-                callee: self.install_helper(helper.function),
-                args: values,
-                r#type: result,
-                loc: self.loc(call),
-            }));
+        if let Some(value) = self.stream_member(call, call.expression(), &class_name)? {
+            return Ok(Some(value));
         }
-        if (class_name == node_console::CLASS && name == "table")
-            || (class_name == node_streams::TRANSFORM && name == "read")
-        {
+        if class_name == node_console::CLASS && name == "table" {
             let object = self.expression(receiver)?;
             let mut values = vec![object];
             for argument in call.arguments() {
                 if argument.kind() == SyntaxKind::SpreadElement {
                     return Err(self.refuse(
                         argument,
-                        "native Console/Transform method spreads are not ported",
+                        "native Console method spreads are not ported",
                     ));
                 }
                 let value = self.expression(argument)?;
                 values.push(self.coerce(value, Type::Dyn, argument)?);
             }
-            let result = if class_name == node_streams::TRANSFORM {
-                Type::String
-            } else {
-                Type::Dyn
-            };
             let mut helper = helpers::Helper::new(
-                if class_name == node_streams::TRANSFORM {
-                    "native_transform_read"
-                } else {
-                    "native_console_table"
-                },
+                "native_console_table",
                 values.iter().map(Expr::ty).collect(),
-                result.clone(),
+                Type::Dyn,
                 self.loc(call),
             );
-            let value = if result == Type::String {
-                Expr::StrLit {
-                    value: String::new(),
-                    r#type: Type::String,
+            let value = Expr::DynFrom {
+                value: Box::new(Expr::UnitLit {
+                    unit: "undefined",
+                    r#type: Type::Undefined,
                     loc: helper.loc(),
-                }
-            } else {
-                Expr::DynFrom {
-                    value: Box::new(Expr::UnitLit {
-                        unit: "undefined",
-                        r#type: Type::Undefined,
-                        loc: helper.loc(),
-                    }),
-                    r#type: Type::Dyn,
-                    loc: helper.loc(),
-                }
+                }),
+                r#type: Type::Dyn,
+                loc: helper.loc(),
             };
             helper.function.body.push(Stmt::Return {
                 value: Some(value),
@@ -1503,7 +1385,7 @@ impl Lowerer<'_> {
             return Ok(Some(Expr::Call {
                 callee: self.install_helper(helper.function),
                 args: values,
-                r#type: result,
+                r#type: Type::Dyn,
                 loc: self.loc(call),
             }));
         }
@@ -1520,6 +1402,18 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let Some((owner, node)) = self.classes.method(lookup, name) else {
+            if is_super
+                && self.classes.accessor(lookup, name).is_none()
+                && let Some(value) = self.agent_super_call(index, call, name)?
+            {
+                return Ok(Some(value));
+            }
+            if is_super
+                && self.function_based(index)
+                && self.classes.accessor(lookup, name).is_none()
+            {
+                return self.function_super_call(index, call, name).map(Some);
+            }
             return Ok(None);
         };
         // All source definitions are known, even when a later module statement
@@ -1548,7 +1442,7 @@ impl Lowerer<'_> {
                 if child == index
                     || !self
                         .classes
-                        .subclass(&self.classes.definitions[child].name, &class_name)
+                        .subclass_at(child, &class_name)
                 {
                     continue;
                 }
@@ -1603,7 +1497,13 @@ impl Lowerer<'_> {
                         && !callable_kind_differs
                         && other.return_type != Type::Void
                         && self.dynamic_erasure_reason(&other.return_type).is_none();
+                    // `prompt.reset(true)` over a base `reset()`: the
+                    // argument belongs to an override that declares it.
+                    let passed_on = parameter_abi::is_javascript(call)
+                        && child.len() > base.len()
+                        && call.arguments().len() > base.len();
                     if required_extra
+                        || passed_on
                         || child.iter().zip(&base).any(|(child, base)| {
                             child.r#type != base.r#type && child.r#type != Type::Dyn
                         })
@@ -1613,8 +1513,10 @@ impl Lowerer<'_> {
                             && !can_preserve_result
                             && !widened_result)
                     {
+                        // A JavaScript call then dispatches on the instance.
+                        let site = if parameter_abi::is_javascript(call) { call } else { node };
                         return Err(self.refuse(
-                            node,
+                            site,
                             &format!(
                                 "method override requires a compatible native parameter/result prefix ABI; trailing derived parameters must be optional (method={name}, base={:?}->{:?}, derived={:?}->{:?})",
                                 base.iter().map(|parameter| &parameter.r#type).collect::<Vec<_>>(),

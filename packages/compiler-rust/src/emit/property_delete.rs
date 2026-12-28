@@ -17,6 +17,9 @@ impl runtime::NativeDeleteValue for NativeValue {
             properties.with_mut(|data| native_remove_property(data, key));
             return D::Deleted;
         }
+        if native_value_is_array(self) && native_getter_lookup(self, key).is_some() && !native_getter_delete(self, key) {
+            return D::NonConfigurable("[object Array]");
+        }
         match self {
             Self::Undefined | Self::Null => D::Nullish,
 "#);

@@ -172,6 +172,7 @@ mod tests {
             end: 0,
         };
         Module {
+            lookup: Default::default(),
             ir_version: VERSION,
             source_file: loc.file.clone(),
             source_modules: vec![],
@@ -188,6 +189,7 @@ mod tests {
                 fields: vec![],
                 captures: vec![],
                 methods: vec![],
+                static_names: vec![],
                 method_names: vec!["iterator".into()],
                 symbol_methods: vec![SymbolMethod {
                     key: SymbolMethodKey::Iterator,
@@ -204,6 +206,7 @@ mod tests {
                 captures: None,
                 is_async: false,
                 generator: None,
+                adopts: None,
                 rest: false,
                 return_type: Type::Void,
                 body: vec![],
@@ -279,6 +282,7 @@ mod tests {
             captures: None,
             is_async: false,
             generator: None,
+            adopts: None,
             rest: false,
             return_type: Type::Void,
             body: vec![],

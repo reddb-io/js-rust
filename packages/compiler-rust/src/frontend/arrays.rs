@@ -129,21 +129,39 @@ impl Lowerer<'_> {
                 .is_empty()
     }
 
-    /// Preserve the standard unbound splice identity used by transpiled
-    /// `[].splice.call(arrayLike, ...)` code. The fresh empty receiver has no
-    /// observable evaluation effects; the eventual `call` supplies the real
-    /// owning receiver.
+    /// Preserve the unbound standard method that `[].slice.call(arrayLike)`
+    /// borrows. The fresh empty receiver has no observable evaluation effects;
+    /// the eventual `call` supplies the real owning receiver.
     pub(super) fn array_method_value(&mut self, node: Node) -> Result<Option<Expr>, String> {
         // `var realHasInstance;` reaches here with no initializer.
         if node.is_nil()
             || node.kind() != SyntaxKind::PropertyAccessExpression
-            || node.name().text() != "splice"
             || node.expression().kind() != SyntaxKind::ArrayLiteralExpression
             || !node.expression().elements().is_empty()
         {
             return Ok(None);
         }
         let symbol = self.symbol(node.name());
+        let name = node.name().text();
+        if name != "splice" {
+            let parent = node.parent();
+            let called = parent.kind() == SyntaxKind::CallExpression && parent.expression() == node;
+            if called
+                || name == "length"
+                || !parameter_abi::is_javascript(node)
+                || !self.primitive_symbol(symbol, name, Some("Array"))
+            {
+                return Ok(None);
+            }
+            let prototype = Expr::LibCall {
+                r#fn: "dyn.arrayPrototype".into(),
+                args: vec![],
+                r#type: Type::Dyn,
+                loc: self.loc(node.expression()),
+            };
+            let key = self.string_literal(name, node.name());
+            return Ok(Some(self.dynamic_get(node, prototype, key)));
+        }
         if !self.primitive_symbol(symbol, "splice", Some("Array")) {
             return Ok(None);
         }
@@ -178,7 +196,11 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let initializer = declaration.initializer();
-        if self.array_method_value(initializer)?.is_none() {
+        if initializer.is_nil()
+            || initializer.kind() != SyntaxKind::PropertyAccessExpression
+            || initializer.name().text() != "splice"
+            || self.array_method_value(initializer)?.is_none()
+        {
             return Ok(None);
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
@@ -431,7 +453,11 @@ impl Lowerer<'_> {
         let mut arms = Vec::new();
         for item in items {
             if let Type::Union { union_id } = item {
-                arms.extend(self.unions[union_id].arms.clone());
+                // `string | string[]` contributes strings either way.
+                arms.extend(self.unions[union_id].arms.iter().map(|arm| match arm {
+                    Type::Array { elem } => elem.as_ref().clone(),
+                    arm => arm.clone(),
+                }));
             } else {
                 arms.push(item);
             }
@@ -696,10 +722,35 @@ impl Lowerer<'_> {
                 } else {
                     source
                 };
-                let checked_iterable = (source.ty() == Type::Dyn)
+                let checked_iterable = (source.ty() == Type::Dyn && !parameter_abi::is_javascript(source_node))
                     .then(|| self.ty(source_node).ok())
                     .flatten()
                     .filter(|ty| matches!(ty, Type::Set { .. } | Type::Map { .. } | Type::String));
+                // Only the live value of a union tells how to iterate it.
+                let source = match source.ty() {
+                    Type::Union { union_id }
+                        if self.unions[union_id].arms.iter().any(|arm| {
+                            matches!(
+                                arm,
+                                Type::Map { .. } | Type::Generator { .. } | Type::Dyn | Type::Bytes { .. }
+                            ) || matches!(arm, Type::Record { shape_id } if !self.records[*shape_id].tuple)
+                        }) =>
+                    {
+                        self.coerce(source, Type::Dyn, source_node)?
+                    }
+                    // Numbers and missing values throw when the spread runs.
+                    Type::Undefined | Type::Null | Type::F64 | Type::Bool | Type::Object { .. }
+                        if parameter_abi::is_javascript(source_node) =>
+                    {
+                        self.coerce(source, Type::Dyn, source_node)?
+                    }
+                    Type::Record { shape_id }
+                        if !self.records[shape_id].tuple && parameter_abi::is_javascript(source_node) =>
+                    {
+                        self.coerce(source, Type::Dyn, source_node)?
+                    }
+                    _ => source,
+                };
                 let source = if let Some(iterable) = checked_iterable {
                     // Erased storage (for example `map.get(key)` after a
                     // truthiness guard) whose checked view is a native
@@ -715,12 +766,14 @@ impl Lowerer<'_> {
                     let mut stmts = Vec::new();
                     let value = self.update_temp(source, &mut stmts, source_node);
                     let represented = self.coerce(value.clone(), array.clone(), source_node)?;
-                    let drained = Expr::LibCall {
-                        r#fn: "dyn.iterableToArray".into(),
-                        args: vec![value.clone()],
-                        r#type: array.clone(),
+                    let drained = Expr::DynIterN {
+                        value: Box::new(value.clone()),
+                        count: usize::MAX,
+                        message: destructuring::spread_message(source_node),
+                        r#type: Type::Dyn,
                         loc: loc.clone(),
                     };
+                    let drained = self.coerce(drained, array.clone(), source_node)?;
                     let is_array = Expr::DynTest {
                         value: Box::new(value),
                         test: "array".into(),
@@ -1980,12 +2033,18 @@ impl Lowerer<'_> {
         };
         let elem = elem.as_ref().clone();
         // The checker cannot distinguish a scalar from a nested array
-        // behind a dynamic argument. Evaluate all arguments first and
-        // decide whether to spread each one at runtime.
-        if elem != Type::Dyn
-            && parameter_abi::is_javascript(node)
-            && values.iter().skip(1).any(|value| value.ty() == Type::Dyn)
-        {
+        // behind a dynamic argument or a union with an array arm. Evaluate
+        // all arguments first and decide whether to spread each one at
+        // runtime.
+        let mixed = values.iter().skip(1).any(|value| match value.ty() {
+            Type::Union { union_id } => self.unions[union_id]
+                .arms
+                .iter()
+                .any(|arm| matches!(arm, Type::Array { .. } | Type::Dyn)),
+            _ => false,
+        });
+        let erased = values.iter().skip(1).any(|value| value.ty() == Type::Dyn);
+        if elem != Type::Dyn && (mixed || erased) {
             // A dynamic argument can itself be an array. Flatten before
             // applying the result's element checks, including for string[].
             let dynamic = Type::Array {
@@ -2007,17 +2066,22 @@ impl Lowerer<'_> {
             let result = self.coerce(result, Type::Dyn, node)?;
             return self.coerce(result, array_type, node);
         }
-        if elem == Type::Dyn
-            && values.iter().skip(1).any(|value| value.ty() == Type::Dyn)
-            && values
-                .iter()
-                .all(|value| matches!(value.ty(), Type::Dyn) || value.ty() == array_type)
-        {
+        if elem == Type::Dyn && (mixed || erased) && values[0].ty() == array_type {
             let mut values = values.into_iter();
+            let receiver = values.next().expect("concat receiver");
+            let args = values
+                .map(|value| {
+                    if value.ty() == array_type {
+                        Ok(value)
+                    } else {
+                        self.coerce(value, Type::Dyn, node)
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             return Ok(Expr::ArrayIntrinsic {
                 method: "concat".into(),
-                receiver: Box::new(values.next().expect("concat receiver")),
-                args: values.collect(),
+                receiver: Box::new(receiver),
+                args,
                 r#type: array_type,
                 loc: self.loc(node),
             });
@@ -2541,8 +2605,16 @@ impl Lowerer<'_> {
         } else {
             self.expression(callback_node)?
         };
-        let Type::Func { params, ret, rest } = callback.ty() else {
-            return Err(self.refuse(callback_node, "array.map callback is not a native function"));
+        let (params, ret, rest) = match callback.ty() {
+            Type::Func { params, ret, rest } => (params, ret, rest),
+            Type::Dyn if parameter_abi::is_javascript(node) => {
+                (vec![Type::Dyn; 3], Box::new(Type::Dyn), false)
+            }
+            _ => {
+                return Err(
+                    self.refuse(callback_node, "array.map callback is not a native function")
+                );
+            }
         };
         if params.len() > if rest { 4 } else { 3 } {
             return Err(self.refuse(
@@ -2556,8 +2628,8 @@ impl Lowerer<'_> {
             output.clone(),
             self.loc(node),
         );
+        Self::check_array_callback(&mut helper);
         let array = helper.param(0);
-        let callback_slot = helper.param(1);
         let length = helper.local("length", Type::F64, false);
         let mapped = helper.local("mapped", output.clone(), false);
         let index = helper.local("index", Type::F64, true);
@@ -2619,12 +2691,7 @@ impl Lowerer<'_> {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let call = Expr::CallValue {
-            callee: Box::new(helper.read(&callback_slot)),
-            args,
-            r#type: *ret,
-            loc: helper.loc(),
-        };
+        let call = self.array_callback_call(callback_node, &helper, "map", args, *ret)?;
         // `new Map(source.map(callback()))` where the factory declares a
         // homogeneous `[number, number]` result: that tuple's native ABI is an
         // array, projected positionally into the Map entry record.
@@ -2808,11 +2875,17 @@ impl Lowerer<'_> {
         } else {
             self.expression(callback_node)?
         };
-        let Type::Func { params, ret, rest } = callback.ty() else {
-            return Err(self.refuse(
-                callback_node,
-                "array.flatMap callback is not a native function",
-            ));
+        let (params, ret, rest) = match callback.ty() {
+            Type::Func { params, ret, rest } => (params, ret, rest),
+            Type::Dyn if parameter_abi::is_javascript(node) => {
+                (vec![Type::Dyn; 3], Box::new(Type::Dyn), false)
+            }
+            _ => {
+                return Err(self.refuse(
+                    callback_node,
+                    "array.flatMap callback is not a native function",
+                ));
+            }
         };
         let dynamic_result = *ret == Type::Dyn;
         let mapped_element = match &*ret {
@@ -2839,8 +2912,8 @@ impl Lowerer<'_> {
             output.clone(),
             self.loc(node),
         );
+        Self::check_array_callback(&mut helper);
         let array = helper.param(0);
-        let callback_slot = helper.param(1);
         let length = helper.local("initial length", Type::F64, false);
         let flattened = helper.local("flattened", output.clone(), false);
         let index = helper.local("source index", Type::F64, true);
@@ -2881,12 +2954,8 @@ impl Lowerer<'_> {
                 self.coerce(provided[index].clone(), target.clone(), callback_node)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let call = Expr::CallValue {
-            callee: Box::new(helper.read(&callback_slot)),
-            args,
-            r#type: mapped_type,
-            loc: helper.loc(),
-        };
+        let call =
+            self.array_callback_call(callback_node, &helper, "flatMap", args, mapped_type)?;
         let source_done = Expr::Logical {
             op: "||".into(),
             left: Box::new(Expr::Bin {

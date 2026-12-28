@@ -8,23 +8,61 @@ fn native_promise_resolved(value: NativeValue) -> runtime::JsPromise<NativeValue
     if let NativeValue::Promise(promise) = value {
         return promise;
     }
-    if !matches!(value, NativeValue::Undefined | NativeValue::Null) {
+    if native_promise_primitive(&value) {
+        return runtime::promise_resolved(value);
+    }
+    let promise = runtime::promise_new();
+    let target = promise.clone();
+    runtime::promise_run_segment(&promise, move || native_promise_settle(&target, value));
+    promise
+}
+fn native_promise_primitive(value: &NativeValue) -> bool {
+    matches!(
+        value,
+        NativeValue::Undefined
+            | NativeValue::Null
+            | NativeValue::Boolean(_)
+            | NativeValue::Number(_)
+            | NativeValue::String(_)
+            | NativeValue::BigInt(_)
+            | NativeValue::Symbol(_)
+    )
+}
+/// Resolves a promise the way its resolve function does: another promise is
+/// adopted, the `then` of a thenable runs in its own job, and any other value
+/// fulfills it.
+fn native_promise_settle(target: &runtime::JsPromise<NativeValue>, value: NativeValue) {
+    if let NativeValue::Promise(inner) = &value {
+        if runtime::promise_view_identity(inner) == runtime::promise_view_identity(target) {
+            runtime::throw_type_error(
+                "Chaining cycle detected for promise #<Promise>".into(),
+            );
+        }
+        runtime::promise_adopt_return(target, inner, |value| value);
+        return;
+    }
+    if !native_promise_primitive(&value) {
         let then = native_value_get(value.clone(), "then".into());
         if native_value_test(&then, "function") {
-            let promise = runtime::promise_new();
-            let _ = native_value_call_with_this(
-                then,
-                value,
-                vec![
-                    NativeValue::PromiseResolve(promise.clone()),
-                    NativeValue::PromiseReject(promise.clone()),
-                ],
-                "thenable assimilation",
-            );
-            return promise;
+            let target = target.clone();
+            runtime::timer_queue_microtask(Box::new(move || {
+                let guard = target.clone();
+                runtime::promise_run_segment(&guard, move || {
+                    let _ = native_value_call_with_this(
+                        then,
+                        value,
+                        vec![
+                            NativeValue::PromiseResolve(target.clone()),
+                            NativeValue::PromiseReject(target),
+                        ],
+                        "then",
+                    );
+                });
+            }));
+            return;
         }
     }
-    runtime::promise_resolved(value)
+    let _ = runtime::promise_fulfill(target, value);
 }
 fn native_promise_plain(value: &NativeValue) {
     if matches!(value, NativeValue::Undefined | NativeValue::Null) {
@@ -39,11 +77,7 @@ fn native_promise_then(
     source: runtime::JsPromise<NativeValue>,
     args: Vec<NativeValue>,
 ) -> runtime::JsPromise<NativeValue> {
-    if args.len() > 2 {
-        runtime::throw_type_error(
-            "js-rust: native Promise.then extra arguments are not ported".into(),
-        );
-    }
+
     let callback = args.first().cloned().unwrap_or(NativeValue::Undefined);
     let rejected = args.get(1).cloned().unwrap_or(NativeValue::Undefined);
     let target = runtime::promise_new();
@@ -67,19 +101,7 @@ fn native_promise_then(
                     } else {
                         value
                     };
-                    if let NativeValue::Promise(inner) = value {
-                        if runtime::promise_view_identity(&inner)
-                            == runtime::promise_view_identity(&target)
-                        {
-                            runtime::throw_type_error(
-                                "Chaining cycle detected for promise #<Promise>".into(),
-                            );
-                        }
-                        runtime::promise_adopt_return(&target, &inner, |value| value);
-                    } else {
-                        native_promise_plain(&value);
-                        let _ = runtime::promise_fulfill(&target, value);
-                    }
+                    native_promise_settle(&target, value);
                 }
             });
         }),
@@ -105,11 +127,7 @@ fn native_promise_finally(
     source: runtime::JsPromise<NativeValue>,
     args: Vec<NativeValue>,
 ) -> runtime::JsPromise<NativeValue> {
-    if args.len() > 1 {
-        runtime::throw_type_error(
-            "js-rust: native Promise.finally extra arguments are not ported".into(),
-        );
-    }
+
     let callback = args.first().cloned().unwrap_or(NativeValue::Undefined);
     let target = runtime::promise_new();
     let result = target.clone();
@@ -123,28 +141,26 @@ fn native_promise_finally(
                     return;
                 }
                 let cleanup = native_value_call(callback, vec![], "Promise finally reaction");
-                if let NativeValue::Promise(inner) = cleanup {
-                    if runtime::promise_view_identity(&inner)
-                        == runtime::promise_view_identity(&target)
-                    {
-                        runtime::throw_type_error(
-                            "Chaining cycle detected for promise #<Promise>".into(),
-                        );
-                    }
-                    let continuation = target.clone();
-                    runtime::promise_then(
-                        &inner,
-                        Box::new(move |cleanup_outcome| match cleanup_outcome {
-                            Ok(_) => native_promise_settle_original(&continuation, outcome),
-                            Err(reason) => {
-                                let _ = runtime::promise_reject(&continuation, reason);
-                            }
-                        }),
+                let inner = native_promise_resolved(cleanup);
+                if runtime::promise_view_identity(&inner)
+                    == runtime::promise_view_identity(&target)
+                {
+                    runtime::throw_type_error(
+                        "Chaining cycle detected for promise #<Promise>".into(),
                     );
-                } else {
-                    native_promise_plain(&cleanup);
-                    native_promise_settle_original(&target, outcome);
                 }
+                let settled = runtime::promise_new();
+                let continuation = settled.clone();
+                runtime::promise_then(
+                    &inner,
+                    Box::new(move |cleanup_outcome| match cleanup_outcome {
+                        Ok(_) => native_promise_settle_original(&continuation, outcome),
+                        Err(reason) => {
+                            let _ = runtime::promise_reject(&continuation, reason);
+                        }
+                    }),
+                );
+                runtime::promise_adopt_return(&target, &settled, |value| value);
             });
         }),
     );

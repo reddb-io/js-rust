@@ -28,16 +28,6 @@ impl Lowerer<'_> {
             && !declaration.initializer().is_nil()
             && self.accessor_literal_source(declaration.initializer(), seen)
     }
-    pub(super) fn dynamic_assign_fresh(
-        &mut self,
-        node: Node,
-        target: Node,
-        source: Node,
-    ) -> Result<Expr, String> {
-        let target_value = self.dynamic_literal(target)?;
-        let source_value = self.expected_expression(source, Type::Dyn)?;
-        self.dynamic_assign_values(node, target_value, source_value)
-    }
     pub(super) fn dynamic_assign_values(
         &mut self,
         node: Node,

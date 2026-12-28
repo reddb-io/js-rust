@@ -196,6 +196,9 @@ pub struct HttpClientRequestData {
     headers: Vec<(JsString, JsString)>,
     body: Vec<u8>,
     half_close_after_write: bool,
+    /// The connection option the request asks for. Every request still opens
+    /// its own connection.
+    keep_alive: bool,
     sent: bool,
     destroyed: bool,
     response_listeners: Vec<HttpResponseListener>,

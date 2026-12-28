@@ -83,7 +83,7 @@ impl Lowerer<'_> {
         // Resolve a class once even when it has many symbol methods.
         let mut owners = HashMap::new();
         let mut pending = Vec::new();
-        for (&(owner, key), &node) in &self.classes.symbol_nodes {
+        for (&(owner, key), &node) in self.classes.symbol_nodes.iter() {
             let needed = owners.entry(owner).or_insert_with(|| {
                 let name = &self.classes.definitions[owner].name;
                 self.native_type_contains(ty, |part| {
@@ -355,7 +355,7 @@ impl Lowerer<'_> {
                 if child == index
                     || !self
                         .classes
-                        .subclass(&self.classes.definitions[child].name, &class_name)
+                        .subclass_at(child, &class_name)
                     || self.classes.symbol_method(child, key).is_none()
                 {
                     continue;
@@ -394,6 +394,19 @@ impl Lowerer<'_> {
             r#type: Type::Bool,
             loc: self.loc(node),
         }))
+    }
+
+    /// The key of a class member written `[key]() {}`. What a comma puts
+    /// before it (`[(tag = Symbol.toStringTag, Symbol.iterator)]() {}`) runs
+    /// with the class definition and leaves the key alone.
+    pub(in crate::frontend) fn member_symbol_key(&mut self, name: Node) -> Option<SymbolMethodKey> {
+        let mut key = primitives::primitive_source(name.expression());
+        while key.kind() == SyntaxKind::BinaryExpression
+            && key.operator_token().kind() == SyntaxKind::CommaToken
+        {
+            key = primitives::primitive_source(key.right());
+        }
+        self.class_symbol_key(key)
     }
 
     pub(in crate::frontend) fn class_symbol_key(
@@ -499,7 +512,7 @@ impl Lowerer<'_> {
                 SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor
             ) && member.name().kind() == SyntaxKind::ComputedPropertyName
                 && member.body().is_nil()
-                && self.class_symbol_key(member.name().expression()) == Some(key)
+                && self.member_symbol_key(member.name()) == Some(key)
             {
                 return Err(self.refuse(member, "overloaded symbol method bodies are not ported"));
             }
@@ -592,7 +605,7 @@ impl Lowerer<'_> {
                 if child == index
                     || !self
                         .classes
-                        .subclass(&self.classes.definitions[child].name, &class_name)
+                        .subclass_at(child, &class_name)
                 {
                     continue;
                 }

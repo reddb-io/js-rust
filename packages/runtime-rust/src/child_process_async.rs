@@ -451,7 +451,7 @@ pub fn child_spawn_node_options(
     shell: bool,
     windows_verbatim: bool,
 ) -> JsChild {
-    child_spawn_configured(
+    let child = child_spawn_configured(
         command,
         arguments,
         stdin_mode,
@@ -466,7 +466,16 @@ pub fn child_spawn_node_options(
         windows_hide,
         shell,
         windows_verbatim,
-    )
+    );
+    child_ext_set(&child, "spawnargs", array_values(arguments));
+    child
+}
+
+/// The arguments `child_spawn_node_options` started the process with, which
+/// the error of a command that does not start names.
+pub fn child_spawn_arguments(child: &JsChild) -> Option<Vec<JsString>> {
+    let arguments = child.with(|child| child.ext.get("spawnargs").cloned())?;
+    arguments.downcast_ref::<Vec<JsString>>().cloned()
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -35,6 +35,7 @@ pub fn finish() {
     MICROTASKS.with(|tasks| tasks.borrow_mut().clear());
     native_modules_finish();
     NEXT_TICKS.with(|tasks| tasks.borrow_mut().clear());
+    ASYNC_WORK.with(|tasks| tasks.borrow_mut().clear());
     PROMISE_CHECKS.with(|checks| checks.borrow_mut().clear());
     UNHANDLED_REJECTION_HANDLER.with(|handler| *handler.borrow_mut() = None);
     REJECTION_HANDLED_HANDLER.with(|handler| *handler.borrow_mut() = None);
@@ -237,6 +238,9 @@ pub fn timer_refresh(id: f64) -> f64 {
 /// belong to yet, and a timer armed during module evaluation must still
 /// be reachable from the same evaluation.
 pub fn timers_pump_once() -> bool {
+    if async_work_dispatch_one(u64::MAX) {
+        return true;
+    }
     let Some(due) = TIMER_TASKS.with(|tasks| tasks.borrow().iter().map(|task| task.due).min())
     else {
         return false;
@@ -331,6 +335,47 @@ pub fn timer_immediate_has_ref(id: f64) -> bool {
     })
 }
 
+/// Work that Node hands to its thread pool: file system calls, compression,
+/// lookups. The operation runs at once; its outcome is delivered by the poll
+/// phase of a later turn, so ticks, microtasks and the immediates of this turn
+/// come first. An exception of `complete` is an uncaught one.
+pub fn async_work<T: 'static>(
+    operation: impl FnOnce() -> T,
+    complete: impl FnOnce(Result<T, Caught>) + 'static,
+) {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
+        .map_err(caught_from_panic);
+    let registered_context = async_context_capture();
+    let turn = EVENT_TURN.with(Cell::get);
+    ASYNC_WORK.with(|tasks| {
+        tasks.borrow_mut().push_back((
+            turn,
+            Box::new(move || {
+                let _context_guard = async_context_install(registered_context);
+                complete(outcome);
+            }),
+        ));
+    });
+}
+
+fn async_work_pending() -> bool {
+    ASYNC_WORK.with(|tasks| !tasks.borrow().is_empty())
+}
+
+/// Completes the oldest work that was requested before `turn`.
+fn async_work_dispatch_one(turn: u64) -> bool {
+    let task = ASYNC_WORK.with(|tasks| {
+        let mut tasks = tasks.borrow_mut();
+        tasks.front().is_some_and(|(requested, _)| *requested < turn).then(|| tasks.pop_front())
+    });
+    let Some(Some((_, task))) = task else {
+        return false;
+    };
+    EVENT_PHASE.with(|phase| phase.set(0));
+    task();
+    true
+}
+
 pub fn timer_queue_microtask(callback: Box<dyn FnOnce()>) {
     let registered_context = async_context_capture();
     MICROTASKS.with(|tasks| {
@@ -358,7 +403,8 @@ pub fn process_active_resources() -> JsArray<JsString> {
                 && FIRING_TIMER_CLEARED.with(|cleared| !cleared.get()),
         );
     let immediate_count = IMMEDIATE_TASKS.with(|tasks| tasks.borrow().len());
-    let rename_count = FS_RENAME_CALLBACKS.with(|callbacks| callbacks.borrow().len());
+    let rename_count = FS_RENAME_CALLBACKS.with(|callbacks| callbacks.borrow().len())
+        + ASYNC_WORK.with(|tasks| tasks.borrow().len());
     let mut resources = Vec::with_capacity(timer_count + immediate_count + rename_count);
     resources.extend((0..timer_count).map(|_| string("Timeout")));
     resources.extend((0..immediate_count).map(|_| string("Immediate")));
@@ -669,6 +715,7 @@ fn run_event_loop_with_first_checkpoint(
         let has_referenced_work = TIMER_TASKS
             .with(|tasks| tasks.borrow().iter().any(|task| task.referenced))
             || IMMEDIATE_TASKS.with(|tasks| tasks.borrow().iter().any(|task| task.referenced))
+            || async_work_pending()
             || fs_renames_pending()
             || bun_files_pending()
             || fs_watchers_pending()
@@ -722,6 +769,11 @@ fn run_event_loop_with_first_checkpoint(
             continue;
         }
 
+        // The poll phase comes between the timers and the immediates.
+        if async_work_dispatch_one(turn) {
+            continue;
+        }
+
         let immediate = IMMEDIATE_TASKS.with(|tasks| {
             let mut tasks = tasks.borrow_mut();
             let index = tasks
@@ -745,7 +797,8 @@ fn run_event_loop_with_first_checkpoint(
         EVENT_PHASE.with(|phase| phase.set(0));
         let has_future_turn = TIMER_TASKS
             .with(|tasks| tasks.borrow().iter().any(|task| task.turn > turn))
-            || IMMEDIATE_TASKS.with(|tasks| tasks.borrow().iter().any(|task| task.turn > turn));
+            || IMMEDIATE_TASKS.with(|tasks| tasks.borrow().iter().any(|task| task.turn > turn))
+            || async_work_pending();
         if has_future_turn {
             turn = turn
                 .checked_add(1)

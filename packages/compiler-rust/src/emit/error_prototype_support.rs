@@ -39,6 +39,9 @@ fn native_error_prototype_value() -> NativeValue {
 /// Whether `value` is an ordinary object whose prototype chain reaches
 /// `Error.prototype`.
 fn native_ordinary_error_object(value: &NativeValue) -> bool {
+    if native_inherited_instance(value).is_some_and(|instance| native_value_is_error(&instance)) {
+        return true;
+    }
     let (NativeValue::Object(object) | NativeValue::Record(_, object)) = value else {
         return false;
     };

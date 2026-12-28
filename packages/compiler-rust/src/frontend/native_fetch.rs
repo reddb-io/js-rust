@@ -67,7 +67,9 @@ impl Lowerer<'_> {
                 }
                 if !matches!(
                     property.kind(),
-                    SyntaxKind::MethodDeclaration | SyntaxKind::PropertyAssignment
+                    SyntaxKind::MethodDeclaration
+                        | SyntaxKind::PropertyAssignment
+                        | SyntaxKind::ShorthandPropertyAssignment
                 ) || property.name().kind() != SyntaxKind::Identifier
                     || !matches!(property.name().text(), "start" | "pull" | "cancel")
                 {
@@ -76,11 +78,37 @@ impl Lowerer<'_> {
                         "ReadableStream underlying sources support start, pull, cancel, and type: 'bytes'",
                     ));
                 }
-                let callback = if property.kind() == SyntaxKind::MethodDeclaration {
-                    property
-                } else {
-                    property.initializer()
+                let callback = match property.kind() {
+                    SyntaxKind::MethodDeclaration => property,
+                    SyntaxKind::ShorthandPropertyAssignment => {
+                        // `{ pull }`: the callback is the named function.
+                        let symbol = self.checker.get_shorthand_assignment_value_symbol(property);
+                        let declaration = (symbol.0 != 0)
+                            .then(|| self.checker.sym(symbol).value_declaration);
+                        match declaration {
+                            Some(declaration) if declaration.is_nil() => continue,
+                            Some(declaration)
+                                if declaration.kind() == SyntaxKind::VariableDeclaration =>
+                            {
+                                declaration.initializer()
+                            }
+                            Some(declaration) => declaration,
+                            None => continue,
+                        }
+                    }
+                    _ => property.initializer(),
                 };
+                if callback.is_nil()
+                    || !matches!(
+                        callback.kind(),
+                        SyntaxKind::ArrowFunction
+                            | SyntaxKind::FunctionExpression
+                            | SyntaxKind::FunctionDeclaration
+                            | SyntaxKind::MethodDeclaration
+                    )
+                {
+                    continue;
+                }
                 for parameter in receivers::parameters(callback) {
                     if parameter.name().kind() != SyntaxKind::Identifier {
                         continue;
@@ -208,6 +236,18 @@ impl Lowerer<'_> {
         }))
     }
 
+    /// Whether `new X(..)` names the global Fetch class. JavaScript without
+    /// Node or DOM declarations leaves the name unresolved.
+    fn ambient_fetch_constructor(&mut self, node: Node) -> bool {
+        let symbol = self.symbol(node.expression());
+        let result = self.checker.get_type_at_location(node);
+        !self.bindings.contains_key(&symbol)
+            && !self.module_bindings.contains_key(&symbol)
+            && !self.outer.iter().any(|scope| scope.contains_key(&symbol))
+            && (self.standard_fetch_value_type(result)
+                || (symbol == 0 && parameter_abi::is_javascript(node)))
+    }
+
     pub(super) fn headers_new(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if node.kind() != SyntaxKind::NewExpression
             || node.expression().kind() != SyntaxKind::Identifier
@@ -215,8 +255,7 @@ impl Lowerer<'_> {
         {
             return Ok(None);
         }
-        let result = self.checker.get_type_at_location(node);
-        if !self.standard_fetch_value_type(result) {
+        if !self.ambient_fetch_constructor(node) {
             return Ok(None);
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
@@ -253,19 +292,14 @@ impl Lowerer<'_> {
         if callee.kind() != SyntaxKind::Identifier || callee.text() != "AbortController" {
             return Ok(None);
         }
-        let symbol = self.symbol(callee);
-        let result = self.checker.get_type_at_location(node);
-        if self.bindings.contains_key(&symbol)
-            || self.module_bindings.contains_key(&symbol)
-            || self.outer.iter().any(|scope| scope.contains_key(&symbol))
-            || !(self.standard_fetch_value_type(result)
-                || (symbol == 0 && parameter_abi::is_javascript(node)))
-        {
+        if !self.ambient_fetch_constructor(node) {
             return Ok(None);
         }
         if !node.arguments().is_empty() {
             return Err(self.refuse(node, "AbortController constructor takes no arguments"));
         }
+        // An abort without a reason creates a DOMException.
+        self.ensure_exception_classes(node)?;
         Ok(Some(Expr::LibCall {
             r#fn: "abort.controllerNew".into(),
             args: vec![],
@@ -281,13 +315,7 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let request = node.expression().text() == "Request";
-        let symbol = self.symbol(node.expression());
-        let result = self.checker.get_type_at_location(node);
-        if self.bindings.contains_key(&symbol)
-            || self.module_bindings.contains_key(&symbol)
-            || self.outer.iter().any(|scope| scope.contains_key(&symbol))
-            || !self.standard_fetch_value_type(result)
-        {
+        if !self.ambient_fetch_constructor(node) {
             return Ok(None);
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();

@@ -2,6 +2,7 @@ use core::{ffi::c_uint, mem::MaybeUninit};
 
 use crate::deflate::DeflateConfig;
 use crate::inflate::InflateConfig;
+use crate::deflate::Strategy;
 use crate::ReturnCode;
 pub use crate::{DeflateFlush, InflateFlush};
 
@@ -305,6 +306,15 @@ impl Deflate {
             ..DeflateConfig::default()
         };
 
+        Self::with_config(config)
+    }
+
+    /// Create a new instance from all parameters of `deflateInit2`.
+    ///
+    /// # Panics
+    ///
+    /// This function panics when a parameter is out of its range.
+    pub fn with_config(config: DeflateConfig) -> Self {
         Self {
             inner: crate::deflate::DeflateStream::new(config),
             total_in: 0,
@@ -393,18 +403,31 @@ impl Deflate {
     /// compression level. Flushing the stream before calling this method
     /// ensures that the function will succeed on the first call.
     pub fn set_level(&mut self, level: i32) -> Result<Status, DeflateError> {
-        // Clear these pointers so there can be no use after free.
+        self.set_params(level, Strategy::default())
+    }
+
+    /// Dynamically updates the compression level and strategy, as
+    /// `deflateParams` does without input or output space.
+    ///
+    /// See [`Deflate::set_level`] for the errors.
+    pub fn set_params(&mut self, level: i32, strategy: Strategy) -> Result<Status, DeflateError> {
+        // An empty output that is not null: `deflate` rejects a null one, and
+        // it writes nothing without space.
         self.inner.next_in = core::ptr::null_mut();
-        self.inner.next_out = core::ptr::null_mut();
+        self.inner.next_out = core::ptr::NonNull::dangling().as_ptr();
 
         self.inner.avail_in = 0;
         self.inner.avail_out = 0;
 
-        match crate::deflate::params(&mut self.inner, level, Default::default()) {
+        let result = crate::deflate::params(&mut self.inner, level, strategy);
+
+        self.inner.next_out = core::ptr::null_mut();
+
+        match result {
             ReturnCode::Ok => Ok(Status::Ok),
             ReturnCode::StreamError => Err(DeflateError::StreamError),
             ReturnCode::BufError => Ok(Status::BufError),
-            other => unreachable!("set_level does not return {other:?}"),
+            other => unreachable!("set_params does not return {other:?}"),
         }
     }
 }

@@ -68,7 +68,6 @@ pub(super) fn expression(
             "{{ let unported: NativeValue = runtime::throw_error_code(format!(\"js-rust: {{}} is not ported\", native_value_string({})), \"JSR1031\"); #[allow(unreachable_code)] unported }}",
             arg()
         ),
-        "module.requireMain" => format!("native_require_main({})", arg()),
         "http2.constants" => "native_http2_constants()".into(),
         "dyn.arrayPrototype" => "native_array_prototype_value()".into(),
         "dyn.numberPrototype" => "native_primitive_prototype(false)".into(),
@@ -82,6 +81,14 @@ pub(super) fn expression(
         "dyn.structuredClone" => format!("native_structured_clone({}, &mut Vec::new())", arg()),
         "dyn.getPrototypeOf" => format!("native_value_get_prototype({})", arg()),
         "dyn.asyncIterator" => format!("native_value_async_iterator({})", arg()),
+        "dyn.forAwaitIterator" => format!("native_value_for_await_iterator({})", arg()),
+        "dyn.forAwaitSync" => format!("native_value_for_await_sync(&({}))", arg()),
+        "dyn.forAwaitNext" | "dyn.forAwaitClose" => format!(
+            "native_async_iterator_{}(&({}), {})",
+            if r#fn == "dyn.forAwaitNext" { "next" } else { "close" },
+            arg(),
+            expr(&args[1], function, module)
+        ),
         _ => return None,
     })
 }

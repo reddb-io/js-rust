@@ -13,9 +13,9 @@ impl runtime::NativeJsonValue for NativeValue {
             runtime::JsonNode::String(v) => Self::String(v),
             runtime::JsonNode::Array(values) => Self::Array(runtime::array_new(values.into_iter().map(Self::json_from_node).collect())),
             runtime::JsonNode::Object(values) => {
-                let mut entries = Vec::new();
-                for (key,value) in values { js_data_set(&mut entries, key, Self::json_from_node(value)); }
-                Self::Object(runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }))
+                let mut data = NativeMap { null_prototype: false, symbol_properties: None, entries: Vec::with_capacity(values.len()), hash_index: NativeHashIndex::default() };
+                for (key, value) in values { native_property_store(&mut data, key, Self::json_from_node(value)); }
+                Self::Object(runtime::Gc::new(data))
             }
         }
     }
@@ -38,12 +38,31 @@ impl runtime::NativeJsonValue for NativeValue {
         }
     }
     fn json_keys(&self) -> Vec<runtime::JsString> {
-        let keys = match self { Self::Record(..) | Self::Object(..) => native_value_own_keys(self), _ => native_json_typed_keys(self) };
-        let mut keys = keys;
+        let mut keys = native_value_own_keys(self);
         keys.retain(|key| native_getter_enumerable(self, key));
         keys.sort_by_key(|key| key.parse::<u32>().ok().filter(|i| *i != u32::MAX && *key == i.to_string()).map(|i| (0,i)).unwrap_or((1,0)));
         keys.into_iter().map(runtime::JsString::from).collect()
     }
     fn json_call(&self, holder: &Self, args: &[Self]) -> Self { native_value_call_with_this(self.clone(), holder.clone(), args.to_vec(), "JSON callback") }
     fn json_primitive_string(&self) -> runtime::JsString { runtime::string(&native_value_string(self.clone())) }
+    fn json_native(&self) -> Option<Self> {
+        match self {
+            Self::Date(date) => {
+                let time = runtime::date_value_time(date);
+                Some(if time.is_nan() { Self::Null } else { Self::String(runtime::date_to_iso(time)) })
+            }
+            Self::Url(url) => Some(Self::String(runtime::url_href(url))),
+            _ if native_value_is_buffer(self) => {
+                let bytes = native_value_bytes(self)?;
+                let data = (0..runtime::bytes_len(&bytes) as usize).map(|index| Self::Number(runtime::bytes_get(&bytes, index as f64))).collect();
+                Some(native_literal_object(vec![
+                    (runtime::string("type"), Self::String(runtime::string("Buffer"))),
+                    (runtime::string("data"), Self::Array(runtime::array_new(data))),
+                ]))
+            }
+            _ => None,
+        }
+    }
+    fn json_unboxed(self) -> Self { match native_boxed_payload(&self) { Some((_, payload)) => payload, None => self } }
+    fn json_constructor(&self) -> Option<runtime::JsString> { native_inspect_instance_constructor(self).map(|name| runtime::string(&name)) }
 }

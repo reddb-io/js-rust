@@ -53,6 +53,12 @@ pub(super) fn reads_this(node: Node) -> bool {
         if matches!(node.kind(), SyntaxKind::ThisKeyword | SyntaxKind::SuperKeyword) {
             return true;
         }
+        // `new.target` is read from the instance under construction.
+        if node.kind() == SyntaxKind::MetaProperty
+            && node.keyword_token() == SyntaxKind::NewKeyword
+        {
+            return true;
+        }
         if !root
             && matches!(
                 node.kind(),
@@ -348,9 +354,20 @@ impl Lowerer<'_> {
                 .iter()
                 .map(|argument| self.expected_expression(*argument, Type::Dyn))
                 .collect::<Result<Vec<_>, _>>()?;
+            // The receiver need not be an array: the standard method itself is
+            // called on whatever `arguments`, string or array-like it is given.
+            let prototype = Expr::LibCall {
+                r#fn: "dyn.arrayPrototype".into(),
+                args: vec![],
+                r#type: Type::Dyn,
+                loc: self.loc(member.expression()),
+            };
+            let key = self.string_literal(&method, member.expression());
+            let function = self.dynamic_get(member.expression(), prototype, key);
+            let args = std::iter::once(receiver).chain(args).collect();
             let value = Expr::DynInvoke {
-                recv: Box::new(receiver),
-                method: method.clone(),
+                recv: Box::new(function),
+                method: "call".into(),
                 callee_name: format!("Array.prototype.{method}"),
                 optional: false,
                 args,
@@ -460,7 +477,7 @@ impl Lowerer<'_> {
         // tracing enabled, report every affected call in this traversal.
         let trace = std::env::var("JS_RUST_TRACE_PHASES").is_ok_and(|v| v == "1");
         let mut failure = None;
-        for PendingCall { ty, loc, boundary } in &self.receiver_calls {
+        for PendingCall { ty, loc, boundary } in self.receiver_calls.iter() {
             if targets.contains(ty) || (*ty == Type::Dyn && !targets.is_empty()) {
                 let message = format!(
                     "JSRN1001: {}:{}..{}: {}; native subset only, no fallback",

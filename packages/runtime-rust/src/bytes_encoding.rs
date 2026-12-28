@@ -88,6 +88,25 @@ fn data_view_index(value: f64) -> Option<usize> {
     (value.is_finite() && value >= 0.0 && value <= usize::MAX as f64).then_some(value as usize)
 }
 
+/// The bytes a typed array covers, sharing its storage.
+pub fn bytes_byte_view<T: ByteElement>(bytes: &JsBytes<T>) -> JsBytes<u8> {
+    let width = std::mem::size_of::<T>();
+    bytes.with(|data| {
+        let (backing, offset) = match &data.backing {
+            Some(backing) => (backing.clone(), data.offset),
+            None => (T::byte_backing(&data.storage), data.offset * width),
+        };
+        Gc::new(BytesData {
+            extension: None,
+            storage: Rc::new(RefCell::new(Vec::new())),
+            backing: Some(backing),
+            offset,
+            length: data.length * width,
+            buffer: false,
+        })
+    })
+}
+
 pub fn data_view_new<T: ByteElement>(
     bytes: &JsBytes<T>,
     byte_offset: f64,
@@ -180,6 +199,58 @@ pub fn data_view_get(
         _ => format!("{kind}{endian}"),
     };
     bytes_read_num(bytes, &token, offset as f64)
+}
+
+/// `TextEncoder.prototype.encodeInto`: writes whole code points while they fit
+/// (lone surrogates as U+FFFD) and returns UTF-16 units read and bytes written.
+pub fn text_encode_into(source: &JsString, destination: &JsBytes<u8>) -> (f64, f64) {
+    let capacity = bytes_len_usize(destination);
+    let mut read = 0;
+    let mut written = 0;
+    for unit in char::decode_utf16(source.encode_utf16()) {
+        let (character, units) = match unit {
+            Ok(character) => (character, character.len_utf16()),
+            Err(_) => (char::REPLACEMENT_CHARACTER, 1),
+        };
+        let mut buffer = [0; 4];
+        let encoded = character.encode_utf8(&mut buffer).as_bytes();
+        if written + encoded.len() > capacity {
+            break;
+        }
+        for byte in encoded {
+            bytes_u8_set_at(destination, written, *byte);
+            written += 1;
+        }
+        read += units;
+    }
+    (read as f64, written as f64)
+}
+
+/// `getBigUint64` / `getBigInt64`.
+pub fn data_view_get_big(
+    bytes: &JsBytes<u8>,
+    signed: bool,
+    byte_offset: f64,
+    little_endian: bool,
+) -> JsBigInt {
+    let offset = data_view_offset(bytes, byte_offset, 8);
+    let value = bytes_read_unsigned(bytes, offset, 8, little_endian);
+    if signed {
+        bigint_from_i64(value as i64)
+    } else {
+        bigint_from_u64(value)
+    }
+}
+
+/// `setBigUint64` / `setBigInt64` store the value modulo 2^64.
+pub fn data_view_set_big(
+    bytes: &JsBytes<u8>,
+    byte_offset: f64,
+    value: &JsBigInt,
+    little_endian: bool,
+) {
+    let offset = data_view_offset(bytes, byte_offset, 8);
+    bytes_write_unsigned(bytes, offset, 8, little_endian, bigint_low_u64(value));
 }
 
 pub fn data_view_set(

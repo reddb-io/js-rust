@@ -52,26 +52,6 @@ impl Lowerer<'_> {
             if argument.kind() == SyntaxKind::SpreadElement {
                 return Err(self.refuse(argument, "numeric parser iterable spreads are not ported"));
             }
-            if let Ok(ty) = self.ty(primitives::primitive_source(argument))
-                && self.native_type_contains(&ty, |arm| {
-                    matches!(
-                        arm,
-                        Type::Record { .. }
-                            | Type::Array { .. }
-                            | Type::Object { .. }
-                            | Type::Map { .. }
-                            | Type::Set { .. }
-                            | Type::Func { .. }
-                            | Type::Classval { .. }
-                            | Type::Bytes { .. }
-                    )
-                })
-            {
-                return Err(self.refuse(
-                    argument,
-                    "numeric parser object coercion hooks are not ported",
-                ));
-            }
         }
         self.call_value(node).map(Some)
     }

@@ -1076,6 +1076,11 @@ impl Lowerer<'_> {
                 "signalCode" => self
                     .intern_union(vec![Type::String, Type::Null])
                     .expect("child signal code union"),
+                // A process that failed to start has no pid.
+                "pid" if checked != Type::F64 => self
+                    .intern_union(vec![Type::F64, Type::Undefined])
+                    .expect("child pid union"),
+                "killed" => Type::Bool,
                 _ => checked.clone(),
             };
             let value = Expr::LibCall {

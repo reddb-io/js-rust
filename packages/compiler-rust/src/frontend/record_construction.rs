@@ -399,16 +399,6 @@ impl Lowerer<'_> {
         self.construct_record_plan(node, target, properties, source, Vec::new())
     }
 
-    pub(super) fn construct_record_assign(
-        &mut self,
-        node: Node,
-        target: Type,
-        properties: Vec<Node>,
-        source: Node,
-    ) -> Result<Expr, String> {
-        self.construct_record_assign_many(node, target, properties, vec![source])
-    }
-
     pub(super) fn construct_record_assign_many(
         &mut self,
         node: Node,
@@ -882,7 +872,7 @@ impl Lowerer<'_> {
                 .collect::<Vec<_>>();
             let mut branches = Vec::new();
             let mut branch_inputs = Vec::new();
-            let mut after_defined: Option<HashSet<u32>> = None;
+            let mut after_defined: Option<Snapshot<HashSet<u32>>> = None;
             let mut definite: Option<HashSet<String>> = None;
             for (tag, arm) in arms.into_iter().enumerate() {
                 for (slot, inputs) in plan.slots.iter_mut().zip(&before_inputs) {
@@ -976,6 +966,18 @@ impl Lowerer<'_> {
             body.extend(tail);
             return Ok((body, definite));
         }
+        // Any other JavaScript value spreads its own enumerable properties:
+        // none for a Map, the elements of an array.
+        let fields = match value.ty() {
+            Type::Record { shape_id } => !self.records[shape_id].tuple,
+            Type::Dyn => true,
+            _ => false,
+        };
+        let value = if !fields && parameter_abi::is_javascript(source) {
+            self.coerce(value, Type::Dyn, source)?
+        } else {
+            value
+        };
         let record = match value.ty() {
             Type::Record { shape_id } => {
                 if self.is_data_view(&Type::Record { shape_id }) {

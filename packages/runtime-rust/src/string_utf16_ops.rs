@@ -1,24 +1,19 @@
 /// ECMAScript string iteration combines surrogate pairs and keeps lone units.
 /// Only consume the requested prefix; array patterns need not traverse the tail.
 pub fn string_iteration_prefix(value: &JsString, count: usize) -> Vec<JsString> {
-    let mut units = value.encode_utf16().peekable();
+    let units = value.units();
     let mut output = Vec::new();
-    for _ in 0..count {
-        let Some(first) = units.next() else { break };
-        if (0xd800..=0xdbff).contains(&first)
-            && units.peek().is_some_and(|second| (0xdc00..=0xdfff).contains(second))
-        {
-            output.push(JsString::from_utf16(&[first, units.next().unwrap()]));
-        } else {
-            output.push(JsString::from_utf16(&[first]));
-        }
+    let mut start = 0;
+    while start < units.len() && output.len() < count {
+        let end = advance_string_index(units, start, true);
+        output.push(units.string(start..end));
+        start = end;
     }
     output
 }
 
 pub fn string_iteration_array(value: &JsString) -> JsArray<JsString> {
-    let count = value.encode_utf16().count();
-    array_new(string_iteration_prefix(value, count))
+    array_new(string_code_point_strings(value))
 }
 
 fn string_change_case(value: &JsString, upper: bool) -> JsString {
@@ -46,21 +41,23 @@ fn string_change_case(value: &JsString, upper: bool) -> JsString {
 }
 
 fn string_trim_units(value: &JsString, left: bool, right: bool) -> JsString {
-    let units: Vec<u16> = value.encode_utf16().collect();
-    let whitespace = |unit: u16| char::from_u32(u32::from(unit)).is_some_and(javascript_whitespace);
+    let units = value.units();
+    let whitespace = |index: usize| {
+        units.get(index).and_then(|unit| char::from_u32(u32::from(unit))).is_some_and(javascript_whitespace)
+    };
     let mut start = 0;
     let mut end = units.len();
     if left {
-        while start < end && whitespace(units[start]) {
+        while start < end && whitespace(start) {
             start += 1;
         }
     }
     if right {
-        while end > start && whitespace(units[end - 1]) {
+        while end > start && whitespace(end - 1) {
             end -= 1;
         }
     }
-    string_from_utf16(&units[start..end])
+    string_part(value, start..end)
 }
 
 /// JSON source may itself contain raw lone surrogates inside a string token.

@@ -1,0 +1,15 @@
+import { EOL, constants, devNull } from "node:os";
+import * as os from "node:os";
+import * as fs from "node:fs";
+import { constants as fsConstants } from "node:fs/promises";
+import { constants as zc } from "node:zlib";
+import * as http from "node:http";
+import * as path from "node:path";
+const lines: string[] = ["a", "b"];
+console.log(JSON.stringify(lines.join(EOL)), EOL.length + 1, os.EOL === EOL, devNull);
+const signal: number = os.constants.signals.SIGTERM;
+console.log(signal, constants.signals.SIGINT, constants === os.constants, typeof EOL);
+console.log(fsConstants.R_OK, fs.constants === fsConstants, fs.constants.S_IFMT, fs.constants.COPYFILE_EXCL);
+console.log(zc.Z_BEST_SPEED, http.STATUS_CODES[404], http.STATUS_CODES["418"], http.maxHeaderSize);
+console.log(path.win32.posix === path.posix, path.posix.sep, path.win32.sep);
+for (const [name, value] of Object.entries(os.constants.signals)) if (value === 9) console.log(name);

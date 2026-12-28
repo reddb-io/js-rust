@@ -88,10 +88,7 @@ pub fn fs_append_file_bytes(path: &JsString, data: &JsBytes<u8>) {
         Ok(file) => file,
         Err(error) => throw_fs_error("open", path, error),
     };
-    let result = data.with(|data| {
-        let storage = data.storage.borrow();
-        file.write_all(&storage[data.offset..data.offset + data.length])
-    });
+    let result = bytes_read(data, |data| file.write_all(data));
     if let Err(error) = result {
         throw_fs_error("write", path, error);
     }
@@ -107,11 +104,11 @@ pub fn fs_readlink(path: &JsString) -> JsString {
     }
 }
 
-pub fn fs_symlink(target: &JsString, path: &JsString, kind: &JsString) {
+pub fn fs_symlink(target: &JsString, path: &JsString, _kind: &JsString) {
     #[cfg(unix)]
     let result = std::os::unix::fs::symlink(target.to_utf8_lossy(), path.to_utf8_lossy());
     #[cfg(windows)]
-    let result = if matches!(kind.to_utf8_lossy(), "dir" | "junction") {
+    let result = if matches!(_kind.to_utf8_lossy(), "dir" | "junction") {
         std::os::windows::fs::symlink_dir(target.to_utf8_lossy(), path.to_utf8_lossy())
     } else {
         std::os::windows::fs::symlink_file(target.to_utf8_lossy(), path.to_utf8_lossy())

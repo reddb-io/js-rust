@@ -51,6 +51,15 @@ pub(super) fn expression(
                     args.len() == 2,
                     if args.len() < 2 { "0.0" } else { "arg1" }
                 ),
+                "dvGetBigUint64" | "dvGetBigInt64" => format!(
+                    "runtime::data_view_get_big(&bytes, {}, arg0, {})",
+                    method == "dvGetBigInt64",
+                    if args.len() < 2 { "false" } else { "arg1" }
+                ),
+                "dvSetBigUint64" | "dvSetBigInt64" => format!(
+                    "runtime::data_view_set_big(&bytes, arg0, &arg1, {})",
+                    if args.len() < 3 { "false" } else { "arg2" }
+                ),
                 method if crate::ir::data_view_operation(method).is_some() => {
                     let (kind, is_set, _) = crate::ir::data_view_operation(method).unwrap();
                     if is_set {
@@ -105,6 +114,20 @@ pub(super) fn expression(
                 "readBigInt64LE" => "runtime::bigint_buffer_read(&bytes, arg0, true, true)".into(),
                 "readUIntBE" => "runtime::bytes_read_num_var(&bytes, \"ube\", arg0, arg1)".into(),
                 "readUIntLE" => "runtime::bytes_read_num_var(&bytes, \"ule\", arg0, arg1)".into(),
+                "writeIntBE" => "runtime::bytes_write_num_var(&bytes, \"ibe\", arg0, arg1, arg2)".into(),
+                "writeIntLE" => "runtime::bytes_write_num_var(&bytes, \"ile\", arg0, arg1, arg2)".into(),
+                "readIntBE" => "runtime::bytes_read_num_var(&bytes, \"ibe\", arg0, arg1)".into(),
+                "readIntLE" => "runtime::bytes_read_num_var(&bytes, \"ile\", arg0, arg1)".into(),
+                name if crate::ir::buffer_numeric_access(name).is_some() => {
+                    match crate::ir::buffer_numeric_access(name).expect("guarded") {
+                        (true, kind) => format!(
+                            "runtime::bytes_write_num(&bytes, \"{kind}\", arg0, arg1)"
+                        ),
+                        (false, kind) => {
+                            format!("runtime::bytes_read_num(&bytes, \"{kind}\", arg0)")
+                        }
+                    }
+                }
                 "fillNum" => format!(
                     "runtime::bytes_fill_num(&bytes, arg0, {}, {}, {})",
                     args.len() - 1,
@@ -162,6 +185,17 @@ pub(super) fn expression(
             emit(&args[0]),
             emit(&args[1])
         ),
+        Expr::LibCall { r#fn, args, .. } if r#fn == "bytes.constructDyn" => format!(
+            "native_value_bytes(&native_construct_callable(NativeValue::WebConstructor(9), vec![{}, {}, {}])).expect(\"Uint8Array construction\")",
+            emit(&args[0]),
+            emit(&args[1]),
+            emit(&args[2])
+        ),
+        Expr::LibCall { r#fn, args, .. } if r#fn == "text.encodeInto" => format!(
+            "native_text_encode_into(&runtime::JsString::from({}), &({}))",
+            emit(&args[0]),
+            emit(&args[1])
+        ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "text.decode" => {
             format!("runtime::text_decode(&({}))", emit(&args[0]))
         }
@@ -170,8 +204,11 @@ pub(super) fn expression(
             emit(&args[0]),
             emit(&args[1])
         ),
-        Expr::LibCall { r#fn, .. } if r#fn == "text.decoderNew" => {
-            "runtime::text_decoder_new()".into()
+        Expr::LibCall { r#fn, args, .. } if r#fn == "text.decoderNew" => {
+            format!("runtime::text_decoder_new_with({})", emit(&args[0]))
+        }
+        Expr::LibCall { r#fn, args, .. } if r#fn == "text.encodingName" => {
+            format!("runtime::text_decoder_encoding_name({})", emit(&args[0]))
         }
         Expr::LibCall { r#fn, args, .. } if r#fn == "text.decodeStream" => format!(
             "runtime::text_decode_stream({}, &({}), {}, {})",

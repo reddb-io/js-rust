@@ -24,6 +24,15 @@ impl Lowerer<'_> {
         matches!(storage, Ok(Type::Record { .. })) && self.empty_object_dictionary(declaration)
     }
 
+    /// The storage of a variable whose cell exists before its declaration runs.
+    pub(super) fn forward_storage_type(&mut self, declaration: Node) -> Result<Type, String> {
+        let storage = self.storage_type(declaration.name());
+        if self.contextual_empty_object_is_open(declaration, &storage) {
+            return Ok(Type::Dyn);
+        }
+        storage
+    }
+
     /// `var installedModules = {}` used as a dictionary through computed keys
     /// (`installedModules[moduleId]`, the webpack bootstrap) in its scope: an
     /// empty closed record cannot hold those entries, so the slot is open.
@@ -362,7 +371,10 @@ impl Lowerer<'_> {
                             && !declaration.initializer().is_nil())
                         .then(|| self.planned_argument_type(declaration.initializer()))
                         .flatten();
-                        let mut storage = if self
+                        let element = name.parent();
+                        let mut storage = if self.reassigned.opened.contains(&element) {
+                            Ok(Type::Dyn)
+                        } else if self
                             .commonjs
                             .native_declarations
                             .contains(&declarations::Key::of(declaration))
@@ -388,7 +400,11 @@ impl Lowerer<'_> {
                             Ok(Type::Dyn)
                         } else if let Some(symbol) = symbol_initializer {
                             Ok(symbol)
-                        } else if sequence {
+                        } else if sequence
+                            && element.parent() == declaration.name()
+                            && element.initializer().is_nil()
+                            && element.dot_dot_dot_token().is_nil()
+                        {
                             let position = declaration
                                 .name()
                                 .elements()
@@ -440,11 +456,22 @@ impl Lowerer<'_> {
                             let storage = if matches!(&storage, Ok(Type::Dyn) | Err(_))
                                 && let Some(planned) = planned_initializer_storage
                             {
-                                Ok(planned)
+                                Ok(match self.reassigned.cleared.get(&declaration).copied() {
+                                    Some(missing) => self.nullable_type(planned, missing),
+                                    None => planned,
+                                })
                             } else {
                                 storage
                             };
-                            if commonjs && storage.is_err() && !declaration.initializer().is_nil() {
+                            if storage.is_err()
+                                && name != declaration.name()
+                                && parameter_abi::is_javascript(declaration)
+                            {
+                                Ok(Type::Dyn)
+                            } else if commonjs
+                                && storage.is_err()
+                                && !declaration.initializer().is_nil()
+                            {
                                 let initializer = declaration.initializer();
                                 self.ty(initializer).or_else(|error| {
                                     // Checked CommonJS frequently exposes a heterogeneous

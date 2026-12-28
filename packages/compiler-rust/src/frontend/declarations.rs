@@ -338,6 +338,14 @@ pub(super) fn snapshot(
         .ok_or("JSRN0002: missing checked entry")?;
     let source = source.to_string();
     Ok(program::with_type_checker_for_file(entry, move |checker| {
+        // The files whose expressions are projected below from this view.
+        let reassigned = reassigned_types::open_files(
+            checker,
+            files.iter().copied().filter(|file| {
+                let path = source_file_info(*file).file_name.to_string();
+                !is_declaration(&path) && !is_javascript(&path)
+            }),
+        );
         let edges = edges(checker, &files);
         let pairs = paired_paths(&edges, &demands.edges, &demands.files);
         let mut projection_paths = pairs
@@ -378,6 +386,7 @@ pub(super) fn snapshot(
             }
         }
         let mut lowerer = Lowerer::new(checker, source, console_prelude);
+        lowerer.install_reassigned(reassigned);
         lowerer.declaration_abi = true;
         // Collect owning interfaces before caching any exported signature.
         // A JS class may declare its implements clause only in the paired
@@ -962,13 +971,13 @@ pub(super) fn snapshot(
         }
         Catalog {
             projections,
-            literal_choices: lowerer.literal_choices,
+            literal_choices: lowerer.literal_choices.into_inner(),
             edges,
             exports,
             members,
             records: lowerer.records.into_inner(),
             unions: lowerer.unions.into_inner(),
-            callables: lowerer.callables,
+            callables: lowerer.callables.into_inner(),
         }
     }))
 }

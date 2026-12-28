@@ -19,13 +19,50 @@ thread_local! {
     static NEXT_PROCESS_SIGNAL_LISTENER_ID: Cell<u64> = const { Cell::new(1) };
 }
 
+/// The number of a signal, or 0 for a name this platform does not deliver:
+/// Node then keeps the listener as one for an ordinary event of that name.
 pub fn process_signal_number(signal: &JsString) -> f64 {
-    match signal.well_formed_utf8().unwrap_or("") {
-        "SIGINT" => 2.0,
-        "SIGTERM" => 15.0,
-        "SIGWINCH" => 28.0,
-        name => throw_type_error(format!("Unknown signal: {name}")),
+    let name = signal.well_formed_utf8().unwrap_or("");
+    if !os_signal_supported(signal) {
+        return 0.0;
     }
+    let number = match name {
+        "SIGINT" => 2,
+        "SIGTERM" => 15,
+        "SIGWINCH" => 28,
+        #[cfg(unix)]
+        name => {
+            use signal_hook::consts::signal;
+            match name {
+                "SIGHUP" => signal::SIGHUP,
+                "SIGQUIT" => signal::SIGQUIT,
+                "SIGTRAP" => signal::SIGTRAP,
+                "SIGABRT" => signal::SIGABRT,
+                "SIGBUS" => signal::SIGBUS,
+                "SIGUSR1" => signal::SIGUSR1,
+                "SIGUSR2" => signal::SIGUSR2,
+                "SIGPIPE" => signal::SIGPIPE,
+                "SIGALRM" => signal::SIGALRM,
+                "SIGCHLD" => signal::SIGCHLD,
+                "SIGCONT" => signal::SIGCONT,
+                "SIGTSTP" => signal::SIGTSTP,
+                "SIGTTIN" => signal::SIGTTIN,
+                "SIGTTOU" => signal::SIGTTOU,
+                "SIGURG" => signal::SIGURG,
+                "SIGXCPU" => signal::SIGXCPU,
+                "SIGXFSZ" => signal::SIGXFSZ,
+                "SIGVTALRM" => signal::SIGVTALRM,
+                "SIGPROF" => signal::SIGPROF,
+                "SIGIO" => signal::SIGIO,
+                "SIGSYS" => signal::SIGSYS,
+                "SIGKILL" | "SIGSTOP" => throw_error("uv_signal_start EINVAL".into()),
+                name => throw_error_code(format!("js-rust: listeners for {name} are not ported"), "JSR1031"),
+            }
+        }
+        #[cfg(not(unix))]
+        name => throw_error_code(format!("js-rust: listeners for {name} are not ported"), "JSR1031"),
+    };
+    f64::from(number)
 }
 
 pub fn os_signal_supported(signal: &JsString) -> bool {
@@ -41,6 +78,9 @@ pub fn os_signal_supported(signal: &JsString) -> bool {
 
 pub fn process_signal_on(signal: f64, identity: usize, callback: Rc<dyn Fn()>, once: bool) {
     let signal = signal as i32;
+    if signal == 0 {
+        return;
+    }
     PROCESS_SIGNAL_REGISTRATIONS.with(|registrations| {
         let mut registrations = registrations.borrow_mut();
         let index = registrations.iter().position(|entry| entry.signal == signal);

@@ -340,7 +340,7 @@ impl Lowerer<'_> {
         }
 
         let promise_id = self.checker.get_type_at_location(import_call);
-        let type_args = self.checker.get_type_arguments(promise_id).to_vec();
+        let type_args = self.generic_arguments(promise_id);
         let [namespace_id] = type_args.as_slice() else {
             return Err(self.refuse(import_call, "dynamic import has no namespace type argument"));
         };
@@ -812,7 +812,7 @@ impl Lowerer<'_> {
             for field in fields {
                 let value = match self.native_function_binding_value(node, module, &field.name)? {
                     Some(value) => value,
-                    // A member without a native value form (`fs.createWriteStream`
+                    // A member without a native value form (`fs.watch`
                     // as a value) refuses when the import settles: the
                     // awaiting code observes an JSR1031 rejection.
                     None => Expr::LibCall {
@@ -865,7 +865,7 @@ impl Lowerer<'_> {
             )));
         }
         let promise_id = self.checker.get_type_at_location(node);
-        let type_args = self.checker.get_type_arguments(promise_id).to_vec();
+        let type_args = self.generic_arguments(promise_id);
         let [namespace_id] = type_args.as_slice() else {
             return Err(self.refuse(node, "dynamic import has no namespace type argument"));
         };
@@ -1321,7 +1321,38 @@ impl Lowerer<'_> {
                         | SyntaxKind::QuestionQuestionToken
                 ));
         if !either {
-            return Ok(None);
+            // `Promise.all([1, load()])`: a plain entry is already resolved.
+            let Type::Promise { inner } = expected else {
+                return Ok(None);
+            };
+            let plain = match self.ty(element) {
+                Ok(
+                    ty @ (Type::String
+                    | Type::F64
+                    | Type::Bool
+                    | Type::Bigint
+                    | Type::Null
+                    | Type::Undefined
+                    | Type::Array { .. }
+                    | Type::Map { .. }
+                    | Type::Set { .. }
+                    | Type::Bytes { .. }
+                    | Type::Record { .. }
+                    | Type::Object { .. }),
+                ) => ty,
+                _ => return Ok(None),
+            };
+            self.refuse_thenable(&plain, element)?;
+            let value = self.expected_expression(element, (**inner).clone())?;
+            if value.ty() != **inner {
+                return Ok(None);
+            }
+            return Ok(Some(Expr::Intrinsic {
+                name: "promise.resolve".into(),
+                args: vec![value],
+                r#type: expected.clone(),
+                loc: self.loc(element),
+            }));
         }
         let value = self.expected_expression(element, Type::Dyn)?;
         let resolved = Expr::Intrinsic {
@@ -1728,7 +1759,12 @@ impl Lowerer<'_> {
                     && !self.enum_shape(*shape_id)
                     && !self.namespace_capsule(ty))
         };
+        // `return toHex(await hash.digest())` in an erased async method: the
+        // callee's value is adapted after it runs, so any represented result
+        // that is not a thenable can settle the erased promise.
         let compatible = *ret == *result
+            || (parameter_abi::is_javascript(call)
+                && (*result == Type::Dyn || *ret == Type::Dyn))
             || (plain_record(&ret)
                 && (*result == Type::Dyn
                     || (plain_record(result)
@@ -2139,8 +2175,11 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let value = self.expression(node)?;
-        self.refuse_thenable(&value.ty(), node)?;
+        self.refuse_namespace_thenable(&value.ty())?;
         let value = self.coerce(value, Type::Dyn, node)?;
+        if self.generator.is_none() {
+            return Ok(Some(self.returned_promise(value, result, node)));
+        }
         let promise = Expr::Intrinsic {
             name: "promise.resolve".into(),
             args: vec![value],
@@ -2157,11 +2196,41 @@ impl Lowerer<'_> {
         self.coerce(awaited, result.clone(), node).map(Some)
     }
 
+    /// The result of `return promise` in an async body. A function resolves its
+    /// own promise with it, while a generator awaits it before it completes.
+    pub(super) fn returned_promise(&self, value: Expr, result: &Type, node: Node) -> Expr {
+        let loc = self.loc(node);
+        if self.generator.is_some() {
+            return Expr::Await {
+                value: Box::new(value),
+                r#type: result.clone(),
+                loc,
+            };
+        }
+        Expr::Intrinsic {
+            name: "promise.adopt".into(),
+            args: vec![value],
+            r#type: result.clone(),
+            loc,
+        }
+    }
+
     pub(super) fn terminal_await(&mut self, node: Node, result: &Type) -> Result<Expr, String> {
         if node.is_nil() {
             return Err(self.refuse(node, "await continuation lost its syntax node"));
         }
-        let operand = node.expression();
+        let discarded = node.parent().kind() == SyntaxKind::ExpressionStatement;
+        self.await_operand(node, node.expression(), result, discarded)
+    }
+
+    /// Awaits what `operand` evaluates to on behalf of `node`.
+    pub(super) fn await_operand(
+        &mut self,
+        node: Node,
+        operand: Node,
+        result: &Type,
+        discarded: bool,
+    ) -> Result<Expr, String> {
         if operand.is_nil() {
             return Err(self.refuse(node, "await continuation has no operand"));
         }
@@ -2208,7 +2277,8 @@ impl Lowerer<'_> {
             // is an ordinary value or a T | Promise<T> union. Route that
             // owning value through NativeValue: an existing Promise keeps its
             // identity, while a plain value becomes an already-fulfilled one.
-            self.refuse_thenable(&promise.ty(), operand)?;
+            // A thenable's `then` runs from there in its own job.
+            self.refuse_namespace_thenable(&promise.ty())?;
             self.defer_erased_thenable_methods(&promise.ty());
             self.materialize_erased_symbol_methods(&promise.ty())?;
             promise = self.coerce(promise, Type::Dyn, operand)?;
@@ -2228,7 +2298,7 @@ impl Lowerer<'_> {
                 loc: self.loc(operand),
             };
         }
-        if node.parent().kind() == SyntaxKind::ExpressionStatement {
+        if discarded {
             let Type::Promise { inner } = promise.ty() else {
                 unreachable!("await operand was normalized to a native Promise")
             };
@@ -2305,7 +2375,7 @@ impl Lowerer<'_> {
         {
             return None;
         }
-        let args = self.checker.get_type_arguments(id).to_vec();
+        let args = self.generic_arguments(id);
         if args.len() != 1 {
             return None;
         }
@@ -2347,6 +2417,18 @@ impl Lowerer<'_> {
             _ => false,
         }
     }
+    fn refuse_namespace_thenable(&self, ty: &Type) -> Result<(), String> {
+        if !self.namespace_values.non_thenable.contains(ty)
+            && (self.namespace_capsule(ty)
+                || matches!(ty, Type::Union { union_id } if self.unions[*union_id].arms.iter().any(|arm| self.namespace_capsule(arm))))
+        {
+            return Err(format!(
+                "JSRN1001: {}:0..0: module namespace thenable assimilation requires a native namespace descriptor contract; native subset only, no fallback",
+                self.file
+            ));
+        }
+        Ok(())
+    }
     pub(super) fn refuse_thenable(&self, ty: &Type, _node: Node) -> Result<(), String> {
         let refusal = |detail: &str| {
             format!(
@@ -2357,13 +2439,7 @@ impl Lowerer<'_> {
         if self.namespace_values.non_thenable.contains(ty) {
             return Ok(());
         }
-        if self.namespace_capsule(ty)
-            || matches!(ty, Type::Union { union_id } if self.unions[*union_id].arms.iter().any(|arm| self.namespace_capsule(arm)))
-        {
-            return Err(refusal(
-                "module namespace thenable assimilation requires a native namespace descriptor contract",
-            ));
-        }
+        self.refuse_namespace_thenable(ty)?;
         if let Type::Record { shape_id } = ty
             && self.records[*shape_id]
                 .fields
@@ -2534,7 +2610,12 @@ impl Lowerer<'_> {
                 let [sequence] = args.as_slice() else {
                     return Err(self.refuse(node, "Promise.all requires one tuple literal"));
                 };
-                if sequence.kind() != SyntaxKind::ArrayLiteralExpression {
+                let spread = sequence.kind() == SyntaxKind::ArrayLiteralExpression
+                    && sequence
+                        .elements()
+                        .into_iter()
+                        .any(|element| element.kind() == SyntaxKind::SpreadElement);
+                if sequence.kind() != SyntaxKind::ArrayLiteralExpression || spread {
                     let requested = expected.unwrap_or(self.ty(node)?);
                     let result = if matches!(&requested, Type::Promise { inner } if matches!(inner.as_ref(), Type::Array { .. }))
                     {
@@ -2557,7 +2638,20 @@ impl Lowerer<'_> {
                     let Type::Array { elem: result_elem } = inner.as_ref() else {
                         unreachable!()
                     };
-                    let values = self.expression(*sequence)?;
+                    // `[...running, last]`: spread entries decide the length.
+                    let homogeneous = |ty: &Type| {
+                        matches!(ty, Type::Array { elem } if matches!(elem.as_ref(), Type::Promise { .. }))
+                    };
+                    let values = if spread && !self.ty(*sequence).is_ok_and(|ty| homogeneous(&ty)) {
+                        self.expected_expression(
+                            *sequence,
+                            Type::Array {
+                                elem: Box::new(Type::Dyn),
+                            },
+                        )?
+                    } else {
+                        self.expression(*sequence)?
+                    };
                     // `Promise.all(list.map(fn))` over an erased receiver
                     // (grpc-js's bindManyPorts): Promise.all accepts any
                     // iterable, so drain the dynamic value by the iteration
@@ -2580,6 +2674,30 @@ impl Lowerer<'_> {
                             "dynamic Promise.all input needs a native promise array",
                         ));
                     };
+                    let settles_alike = |source: &Type| {
+                        source == result_elem.as_ref()
+                            || result_elem.as_ref() == &Type::Dyn
+                            || matches!(
+                                (source, result_elem.as_ref()),
+                                (Type::Void, Type::Undefined) | (Type::Undefined, Type::Void)
+                            )
+                    };
+                    // The checker can expect other results of JavaScript than
+                    // its promises carry: settle the entries as values.
+                    let differs = matches!(elem.as_ref(), Type::Promise { inner } if !settles_alike(inner));
+                    let (values, elem) = if differs && parameter_abi::is_javascript(node) {
+                        let values = Expr::LibCall {
+                            r#fn: "dyn.iterableToArray".into(),
+                            args: vec![self.coerce(values, Type::Dyn, *sequence)?],
+                            r#type: Type::Array {
+                                elem: Box::new(Type::Dyn),
+                            },
+                            loc: self.loc(*sequence),
+                        };
+                        (values, Box::new(Type::Dyn))
+                    } else {
+                        (values, elem)
+                    };
                     let Type::Promise { inner: source_elem } = elem.as_ref() else {
                         // Promise.all applies Promise.resolve to every iterable
                         // entry. A dynamically accumulated array may therefore
@@ -2598,13 +2716,7 @@ impl Lowerer<'_> {
                             self.coerce(combined, requested, node)?
                         }));
                     };
-                    if source_elem.as_ref() != result_elem.as_ref()
-                        && result_elem.as_ref() != &Type::Dyn
-                        && !matches!(
-                            (source_elem.as_ref(), result_elem.as_ref()),
-                            (Type::Void, Type::Undefined) | (Type::Undefined, Type::Void)
-                        )
-                    {
+                    if !settles_alike(source_elem) {
                         return Err(self.refuse(
                             node,
                             "dynamic Promise.all input/result element layouts differ",
@@ -2621,16 +2733,6 @@ impl Lowerer<'_> {
                     } else {
                         self.coerce(combined, requested, node)?
                     }));
-                }
-                if sequence
-                    .elements()
-                    .into_iter()
-                    .any(|element| element.kind() == SyntaxKind::SpreadElement)
-                {
-                    return Err(self.refuse(
-                        *sequence,
-                        "native heterogeneous Promise.all requires a fixed array literal",
-                    ));
                 }
                 let result = expected.unwrap_or(self.ty(node)?);
                 if result == Type::Dyn {
@@ -2888,7 +2990,7 @@ impl Lowerer<'_> {
                 if symbol.0 != 0
                     && self.checker.sym(symbol).name.as_ref() == "Promise"
                     && self.standard_promise(symbol)
-                    && self.checker.get_type_arguments(id).len() == 1
+                    && self.generic_arguments(id).len() == 1
                 {
                     // A checker-known Promise may have a payload whose class
                     // layout cannot be named at this call site. Keep its

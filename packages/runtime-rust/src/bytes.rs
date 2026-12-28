@@ -23,8 +23,11 @@ byte_element_bytes!(u8, i8, u16, i16, u32, i32, f32, f64);
 fn backed_get<T: ByteElement>(backing: &ByteBacking, offset: usize, index: usize) -> f64 {
     let width = std::mem::size_of::<T>();
     let start = offset + index * width;
-    let bytes = (0..width).map(|k| backing.get(start + k)).collect::<Vec<_>>();
-    T::from_ne_slice(&bytes).to_number()
+    let mut bytes = [0u8; 8];
+    for (k, byte) in bytes[..width].iter_mut().enumerate() {
+        *byte = backing.get(start + k);
+    }
+    T::from_ne_slice(&bytes[..width]).to_number()
 }
 
 fn backed_set<T: ByteElement>(backing: &ByteBacking, offset: usize, index: usize, value: f64) {
@@ -462,11 +465,49 @@ pub fn bytes_alloc<T: ByteElement>(length: f64) -> JsBytes<T> {
 fn bytes_values<T: ByteElement>(bytes: &JsBytes<T>) -> Vec<T> {
     bytes.with(|data| {
         if let Some(backing) = &data.backing {
-            return (data.offset..data.offset + data.length)
-                .map(|index| T::from_number(f64::from(backing.get(index))))
+            return (0..data.length)
+                .map(|index| T::from_number(backed_get::<T>(backing, data.offset, index)))
                 .collect();
         }
         data.storage.borrow()[data.offset..data.offset + data.length].to_vec()
+    })
+}
+
+/// Read a view's elements without assuming that it owns its storage: a view
+/// over an ArrayBuffer (`new Uint8Array(buffer)`) reads through the buffer.
+pub(crate) fn bytes_read<T: ByteElement, R>(
+    bytes: &JsBytes<T>,
+    body: impl FnOnce(&[T]) -> R,
+) -> R {
+    if bytes.with(|data| data.backing.is_some()) {
+        return body(&bytes_values(bytes));
+    }
+    bytes.with(|data| {
+        let storage = data.storage.borrow();
+        body(&storage[data.offset..data.offset + data.length])
+    })
+}
+
+/// Update `count` elements of a view from `start` on, through its ArrayBuffer
+/// when it has one.
+pub(crate) fn bytes_update<T: ByteElement, R>(
+    bytes: &JsBytes<T>,
+    start: usize,
+    count: usize,
+    body: impl FnOnce(&mut [T]) -> R,
+) -> R {
+    if bytes.with(|data| data.backing.is_some()) {
+        let mut window = bytes_values(bytes)[start..start + count].to_vec();
+        let result = body(&mut window);
+        for (index, value) in window.into_iter().enumerate() {
+            bytes_set_usize(bytes, start + index, value.to_number());
+        }
+        return result;
+    }
+    bytes.with(|data| {
+        let mut storage = data.storage.borrow_mut();
+        let start = data.offset + start;
+        body(&mut storage[start..start + count])
     })
 }
 
@@ -654,24 +695,14 @@ pub fn ffi_bytes_copy_in(values: &[u8]) -> JsBytes<u8> {
 pub fn process_stdout_write_bytes(bytes: &JsBytes<u8>, encoding: &JsString) -> bool {
     use std::io::Write;
     let _ = encoding;
-    let _ = bytes.with(|data| {
-        let storage = data.storage.borrow();
-        std::io::stdout()
-            .lock()
-            .write_all(&storage[data.offset..data.offset + data.length])
-    });
+    let _ = bytes_read(bytes, |data| std::io::stdout().lock().write_all(data));
     true
 }
 
 pub fn process_stderr_write_bytes(bytes: &JsBytes<u8>, encoding: &JsString) -> bool {
     use std::io::Write;
     let _ = encoding;
-    let _ = bytes.with(|data| {
-        let storage = data.storage.borrow();
-        std::io::stderr()
-            .lock()
-            .write_all(&storage[data.offset..data.offset + data.length])
-    });
+    let _ = bytes_read(bytes, |data| std::io::stderr().lock().write_all(data));
     true
 }
 
@@ -880,9 +911,8 @@ pub fn bytes_fill_elem<T: ByteElement>(
     let length = bytes.with(|data| data.length);
     let start = bytes_relative_index(start, length, 0);
     let end = bytes_relative_index(end, length, length).max(start);
-    bytes.with(|data| {
-        data.storage.borrow_mut()[data.offset + start..data.offset + end]
-            .fill(T::from_number(value));
+    bytes_update(bytes, start, end - start, |window| {
+        window.fill(T::from_number(value));
     });
     bytes.clone()
 }
@@ -898,26 +928,13 @@ pub fn bytes_join<T: ByteElement>(bytes: &JsBytes<T>, separator: &JsString) -> J
         }
         JsString::from(output)
     }
-    bytes.with(|data| match &data.backing {
-        Some(backing) => join_numbers(
-            (data.offset..data.offset + data.length).map(|index| f64::from(backing.get(index))),
-            separator,
-        ),
-        None => {
-            let storage = data.storage.borrow();
-            join_numbers(
-                storage[data.offset..data.offset + data.length]
-                    .iter()
-                    .map(|value| value.to_number()),
-                separator,
-            )
-        }
+    bytes_read(bytes, |values| {
+        join_numbers(values.iter().map(|value| value.to_number()), separator)
     })
 }
 
 pub fn bytes_to_reversed<T: ByteElement>(bytes: &JsBytes<T>) -> JsBytes<T> {
-    let mut elements =
-        bytes.with(|data| data.storage.borrow()[data.offset..data.offset + data.length].to_vec());
+    let mut elements = bytes_values(bytes);
     elements.reverse();
     bytes_from_elements(elements)
 }
@@ -933,20 +950,15 @@ pub fn bytes_with<T: ByteElement>(bytes: &JsBytes<T>, index: f64, value: f64) ->
     if actual.is_nan() || actual < 0.0 || actual >= length as f64 {
         throw_range_error("Invalid typed array index".to_owned());
     }
-    let mut elements =
-        bytes.with(|data| data.storage.borrow()[data.offset..data.offset + data.length].to_vec());
+    let mut elements = bytes_values(bytes);
     elements[actual as usize] = T::from_number(value);
     bytes_from_elements(elements)
 }
 
 pub fn bytes_to_array<T: ByteElement>(bytes: &JsBytes<T>) -> JsArray<f64> {
-    let elements = bytes.with(|data| {
-        data.storage.borrow()[data.offset..data.offset + data.length]
-            .iter()
-            .map(|value| value.to_number())
-            .collect()
-    });
-    array_new(elements)
+    array_new(bytes_read(bytes, |values| {
+        values.iter().map(|value| value.to_number()).collect()
+    }))
 }
 
 pub fn bytes_u8_values(bytes: &JsBytes<u8>) -> Vec<u8> {
@@ -1019,10 +1031,8 @@ pub fn bytes_equals(left: &JsBytes<u8>, right: &JsBytes<u8>) -> bool {
 }
 
 pub fn bytes_deep_equals<T: ByteElement>(left: &JsBytes<T>, right: &JsBytes<T>) -> bool {
-    let left =
-        left.with(|data| data.storage.borrow()[data.offset..data.offset + data.length].to_vec());
-    let right =
-        right.with(|data| data.storage.borrow()[data.offset..data.offset + data.length].to_vec());
+    let left = bytes_values(left);
+    let right = bytes_values(right);
     left.len() == right.len()
         && left
             .iter()
@@ -1222,9 +1232,7 @@ fn bytes_fill_core(
     if offset < end {
         let offset = (offset as usize).min(length);
         let end = end as usize;
-        bytes.with(|data| {
-            let mut storage = data.storage.borrow_mut();
-            let output = &mut storage[data.offset + offset..data.offset + end];
+        bytes_update(bytes, offset, end.saturating_sub(offset), |output| {
             if pattern.is_empty() {
                 output.fill(0);
             } else {
@@ -1299,9 +1307,8 @@ pub fn bytes_copy_into(
         return 0.0;
     }
     let count = (source_end - source_start).min(target_length - target_start);
-    target.with(|data| {
-        data.storage.borrow_mut()[data.offset + target_start..data.offset + target_start + count]
-            .copy_from_slice(&source_values[source_start..source_start + count]);
+    bytes_update(target, target_start, count, |window| {
+        window.copy_from_slice(&source_values[source_start..source_start + count]);
     });
     count as f64
 }
@@ -1361,9 +1368,8 @@ pub fn bytes_write_str(
             _ => {}
         }
     }
-    bytes.with(|data| {
-        data.storage.borrow_mut()[data.offset + offset..data.offset + offset + count]
-            .copy_from_slice(&encoded[..count]);
+    bytes_update(bytes, offset, count, |window| {
+        window.copy_from_slice(&encoded[..count]);
     });
     count as f64
 }

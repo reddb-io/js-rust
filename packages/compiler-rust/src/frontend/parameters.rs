@@ -78,6 +78,29 @@ mod tests {
     }
 }
 
+/// Whether an identifier spells a property (`call.arguments`,
+/// `{ arguments: value }`, member and binding property names) instead of
+/// reading a binding. Shorthand `{ arguments }` reads the binding.
+pub(super) fn is_property_name(node: Node) -> bool {
+    let parent = node.parent();
+    node.kind() == SyntaxKind::Identifier
+        && !parent.is_nil()
+        && match parent.kind() {
+            SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::PropertyAssignment
+            | SyntaxKind::PropertyDeclaration
+            | SyntaxKind::PropertySignature
+            | SyntaxKind::MethodDeclaration
+            | SyntaxKind::MethodSignature
+            | SyntaxKind::GetAccessor
+            | SyntaxKind::SetAccessor
+            | SyntaxKind::EnumMember => parent.name() == node,
+            SyntaxKind::BindingElement => parent.property_name() == node,
+            SyntaxKind::QualifiedName => parent.right() == node,
+            _ => false,
+        }
+}
+
 pub(super) fn arguments_reference(function: Node) -> Option<Node> {
     arguments_reference_except(function, Node::NIL)
 }
@@ -89,28 +112,9 @@ pub(super) fn arguments_reference_except(function: Node, skip: Node) -> Option<N
             return;
         }
         node.for_each_child(&mut |child: Node| {
-            // Property names spelled `arguments` (`call.arguments`,
-            // `{ arguments: value }`, member and binding property names) are
-            // not references to the function's arguments object. Shorthand
-            // `{ arguments }` still reads the binding and keeps counting.
-            let property_name = child.kind() == SyntaxKind::Identifier
-                && match node.kind() {
-                    SyntaxKind::PropertyAccessExpression
-                    | SyntaxKind::PropertyAssignment
-                    | SyntaxKind::PropertyDeclaration
-                    | SyntaxKind::PropertySignature
-                    | SyntaxKind::MethodDeclaration
-                    | SyntaxKind::MethodSignature
-                    | SyntaxKind::GetAccessor
-                    | SyntaxKind::SetAccessor
-                    | SyntaxKind::EnumMember => node.name() == child,
-                    SyntaxKind::BindingElement => node.property_name() == child,
-                    SyntaxKind::QualifiedName => node.right() == child,
-                    _ => false,
-                };
             if child.kind() == SyntaxKind::Identifier
                 && child.text() == "arguments"
-                && !property_name
+                && !is_property_name(child)
                 && child != skip
             {
                 *found = Some(child);
@@ -286,6 +290,9 @@ impl Lowerer<'_> {
 
     pub(super) fn parameter_type(&mut self, node: Node, ty: Type) -> Result<Type, String> {
         let symbol = self.parameter_symbol(node);
+        if self.reassigned.opened.contains(&node) || self.reassigned.cleared.contains_key(&node) {
+            return Ok(Type::Dyn);
+        }
         if self.javascript_flag_parameter(node, &ty) {
             self.flag_parameters.insert(symbol);
             return Ok(Type::Dyn);
@@ -298,6 +305,21 @@ impl Lowerer<'_> {
             && node.initializer().is_nil()
             && (node.name().kind() == SyntaxKind::ObjectBindingPattern
                 || (symbol != 0 && self.enumerates_argument(node.parent().body(), symbol)))
+        {
+            return Ok(Type::Dyn);
+        }
+        // `function f([a, b])` takes any iterable: the pattern only suggests
+        // an array type. A callback keeps the element type its caller has.
+        if parameter_abi::is_javascript(node)
+            && node.type_().is_nil()
+            && node.dot_dot_dot_token().is_nil()
+            && node.name().kind() == SyntaxKind::ArrayBindingPattern
+            && (matches!(&ty, Type::Array { elem } if **elem == Type::Dyn)
+                || matches!(ty, Type::Generator { .. })
+                || !matches!(
+                    node.parent().kind(),
+                    SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+                ))
         {
             return Ok(Type::Dyn);
         }
@@ -764,21 +786,19 @@ impl Lowerer<'_> {
                 {
                     let source = self.expression(arguments[0].expression())?;
                     if matches!(&source.ty(), Type::Array { elem } if **elem == Type::Dyn) {
+                        // A list shorter than the parameters leaves the rest
+                        // undefined, as any missing argument is.
+                        let source = self.coerce(source, Type::Dyn, node)?;
                         return types
                             .iter()
                             .enumerate()
                             .map(|(position, ty)| {
-                                let value = Expr::ArrayGet {
-                                    arr: Box::new(source.clone()),
-                                    index: Box::new(Expr::NumLit {
-                                        value: position as f64,
-                                        spelling: None,
-                                        r#type: Type::F64,
-                                        loc: self.loc(node),
-                                    }),
-                                    r#type: Type::Dyn,
+                                let key = Expr::StrLit {
+                                    value: position.to_string(),
+                                    r#type: Type::String,
                                     loc: self.loc(node),
                                 };
+                                let value = self.dynamic_get(node, source.clone(), key);
                                 self.coerce(value, ty.clone(), node)
                             })
                             .collect();
@@ -968,7 +988,9 @@ impl Lowerer<'_> {
         if let Some(node) = node
             && node.name().kind() == SyntaxKind::ArrayBindingPattern
         {
-            self.validate_array_parameter(node)?;
+            if !node.initializer().is_nil() || self.validate_array_pattern(node.name()).is_err() {
+                return self.destructuring_parameter(node, param);
+            }
             let mut body = self.bind_parameter(None, param)?;
             let incoming = self.locals.last().unwrap().clone();
             body.extend(self.bind_sequence_pattern(
@@ -976,7 +998,6 @@ impl Lowerer<'_> {
                 self.construction_read(&incoming, node),
                 true,
                 false,
-                None,
             )?);
             return Ok(body);
         }

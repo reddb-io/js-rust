@@ -72,9 +72,7 @@ impl Lowerer<'_> {
         }
         let value = self.expression(arguments[0])?;
         let value = self.primitive_capture(value, arguments[0])?;
-        let error_object = parameter_abi::is_javascript(node)
-            && matches!(value.ty(), Type::Object { class_name } if ir::builtin_error_class(&class_name));
-        if !error_object && !self.reflected_keys(&value.ty()) {
+        if !self.reflected_keys_in_context(&value.ty(), parameter_abi::is_javascript(node)) {
             return Err(self.refuse(
                 arguments[0],
                 "Object.getOwnPropertyNames requires represented own-key storage",
@@ -824,6 +822,17 @@ impl Lowerer<'_> {
         } else {
             target
         };
+        // A closed layout cannot hold an own "__proto__" property
+        // (@aws-sdk/core's XML serde guard), so JavaScript defines it on the
+        // erased object that owns the same storage.
+        let target = if target.ty() != Type::Dyn
+            && parameter_abi::is_javascript(node)
+            && self.literal_property_key(args[1]).as_deref() == Some("__proto__")
+        {
+            self.coerce(target, Type::Dyn, args[0])?
+        } else {
+            target
+        };
         let record = match target.ty() {
             Type::Record { shape_id } => {
                 let record = self.records[shape_id].clone();
@@ -886,7 +895,10 @@ impl Lowerer<'_> {
         };
         let name = self.literal_property_key(args[1]);
         let key = if let Some(name) = name.as_deref() {
-            if name == "__proto__" {
+            // On a runtime object this creates an ordinary own "__proto__"
+            // property (the prototype-pollution guard), which the descriptor
+            // store then reads and writes. A typed layout cannot hold it.
+            if name == "__proto__" && target.ty() != Type::Dyn {
                 return Err(self.refuse(args[1], "prototype property descriptors are not ported"));
             }
             if primitives::primitive_source(args[1]).kind() == SyntaxKind::NumericLiteral {
@@ -1643,6 +1655,16 @@ impl Lowerer<'_> {
             }
         };
         let value = self.primitive_capture(value, node)?;
+        // A caught error, a Map or any other object of JavaScript code answers
+        // with the properties it has at run time.
+        let value = if parameter_abi::is_javascript(node)
+            && matches!(name, "keys" | "values" | "entries")
+            && !self.reflected_keys_in_context(&value.ty(), true)
+        {
+            self.coerce(value, Type::Dyn, args[0])?
+        } else {
+            value
+        };
         if !(if matches!(name, "keys" | "values" | "entries") {
             self.reflected_keys_in_context(&value.ty(), parameter_abi::is_javascript(node))
         } else {

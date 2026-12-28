@@ -1201,22 +1201,15 @@ impl Lowerer<'_> {
         // A represented RegExp selects the existing regex overload, never
         // ToString(search). Ordinary strings retain the literal-search path.
         if string.is_some()
-            && name == "replace"
+            && matches!(name, "replace" | "replaceAll")
             && values.len() == 3
-            && values[1].ty() != Type::Regex
-            && matches!(values[2].ty(), Type::Func { .. })
-            && parameter_abi::is_javascript(node)
+            && (self.open_search(&values[1].ty())
+                || self.open_replacement(&values[2].ty())
+                || values[1].ty() != Type::Regex
+                    && matches!(values[2].ty(), Type::Func { .. })
+                    && parameter_abi::is_javascript(node))
         {
-            let mut it = values.into_iter();
-            let subject = it.next().unwrap();
-            let pattern = self.coerce(it.next().unwrap(), Type::Dyn, node)?;
-            let callback = self.coerce(it.next().unwrap(), Type::Dyn, node)?;
-            return Ok(Some(Expr::LibCall {
-                r#fn: "string.replaceCallback".into(),
-                args: vec![subject, pattern, callback],
-                r#type: Type::String,
-                loc: self.loc(node),
-            }));
+            return self.dynamic_replace(node, name, values).map(Some);
         }
         let regex_replace = string.is_some()
             && matches!(name, "replace" | "replaceAll")
@@ -1335,6 +1328,56 @@ impl Lowerer<'_> {
             r#type: result,
             loc: self.loc(node),
         }))
+    }
+
+    /// Whether only the live value of a search argument tells whether it is a
+    /// string or an object with its own replacement method, such as a RegExp.
+    pub(super) fn open_search(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Dyn => true,
+            Type::Union { union_id } => self.unions[*union_id]
+                .arms
+                .iter()
+                .any(|arm| matches!(arm, Type::Dyn | Type::Regex)),
+            _ => false,
+        }
+    }
+
+    /// Whether a replacement can be either text or a function.
+    pub(super) fn open_replacement(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Dyn => true,
+            Type::Union { union_id } => self.unions[*union_id]
+                .arms
+                .iter()
+                .any(|arm| matches!(arm, Type::Dyn | Type::Func { .. })),
+            _ => false,
+        }
+    }
+
+    /// `text.replace(search, replacement)` that chooses the algorithm at run time.
+    pub(super) fn dynamic_replace(
+        &mut self,
+        node: Node,
+        name: &str,
+        values: Vec<Expr>,
+    ) -> Result<Expr, String> {
+        let mut it = values.into_iter();
+        let mut args = vec![it.next().unwrap()];
+        for value in it {
+            args.push(self.coerce(value, Type::Dyn, node)?);
+        }
+        args.push(Expr::BoolLit {
+            value: name == "replaceAll",
+            r#type: Type::Bool,
+            loc: self.loc(node),
+        });
+        Ok(Expr::LibCall {
+            r#fn: "string.replaceCallback".into(),
+            args,
+            r#type: Type::String,
+            loc: self.loc(node),
+        })
     }
 
     fn array_brand_call(&mut self, node: Node) -> Result<Expr, String> {
@@ -1507,7 +1550,7 @@ impl Lowerer<'_> {
         self.ensure_exception_classes(node)?;
         if receiver.ty() != Type::F64 {
             return Err(self.refuse(
-                node.expression(),
+                node,
                 "Number formatting requires a represented numeric receiver",
             ));
         }

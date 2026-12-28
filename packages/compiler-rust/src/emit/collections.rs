@@ -137,6 +137,17 @@ pub(super) fn expression(
     module: &Emission<'_>,
 ) -> Option<String> {
     Some(match value {
+        Expr::DynFrom { value, .. } if matches!(value.as_ref(), Expr::ArrayGet { .. }) => {
+            let Expr::ArrayGet { arr, index, .. } = value.as_ref() else {
+                unreachable!("matched element read")
+            };
+            format!(
+                "{{ let array = {}; let index = {}; match runtime::array_get_present(&array, index) {{ Some(value) => {}, None => NativeValue::Undefined }} }}",
+                expr(arr, function, module),
+                expr(index, function, module),
+                values::boxed(&value.ty(), "value", module)
+            )
+        }
         Expr::ArrayGet { arr, index, .. } => {
             format!(
                 "{{ let array = {}; let index = {}; runtime::array_get(&array, index) }}",
@@ -613,7 +624,7 @@ pub(super) fn expression(
                         if matches!(arg.ty(), Type::Array { .. }) {
                             format!("runtime::array_concat_from(&result, &arg{i});")
                         } else if arg.ty() == Type::Dyn {
-                            format!("match arg{i} {{ NativeValue::Array(source) => {{ runtime::array_concat_from(&result, &source); }}, value => {{ runtime::array_push(&result, value); }} }}")
+                            format!("match native_array_to_dynamic(&arg{i}) {{ Some(source) => {{ runtime::array_concat_from(&result, &source); }}, None => {{ runtime::array_push(&result, arg{i}); }} }}")
                         } else {
                             format!(
                                 "runtime::array_push(&result, {});",

@@ -41,9 +41,7 @@ pub fn fs_write_sync(fd: f64, bytes: &JsBytes<u8>, offset: f64, length: f64, pos
     let byte_length = bytes.with(|data| data.length);
     let (offset, length) = validate_write_window(byte_length, offset, length);
     validate_write_fd(fd);
-    let input = bytes.with(|data| {
-        data.storage.borrow()[data.offset + offset..data.offset + offset + length].to_vec()
-    });
+    let input = bytes_read(bytes, |data| data[offset..offset + length].to_vec());
     let position = normalized_write_position(position);
     use std::io::Write;
     with_open_file(fd, "write", |file| {

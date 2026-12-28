@@ -5,6 +5,7 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
     output.push_str(include_str!("system_metrics_support.rs"));
     output.push_str(include_str!("legacy_url_support.rs"));
     output.push_str(include_str!("readline_support.rs"));
+    output.push_str(include_str!("process_versions_support.rs"));
     output.push_str("fn native_path_to_file_url(path: &runtime::JsString) -> NativeValue { NativeValue::Url(runtime::url_path_to_file_url(path)) }
 ");
     output.push_str(
@@ -20,11 +21,7 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
     // stream's class prototype carries the native write, so an untampered
     // stream compares equal and a replaced `write` does not.
     output.push_str("thread_local! { static NATIVE_PROCESS_STREAMS: std::cell::RefCell<[Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>; 2]> = const { std::cell::RefCell::new([None, None]) }; }\nfn native_process_stream_value(fd: u8) -> NativeValue { let index = usize::from(fd - 1); NativeValue::Object(NATIVE_PROCESS_STREAMS.with(|streams| { let mut streams = streams.borrow_mut(); streams[index].get_or_insert_with(|| { let mut entries = vec![(runtime::string(\"write\"), NativeValue::ProcessWrite(fd)), (runtime::string(\"fd\"), NativeValue::Number(f64::from(fd)))]; if runtime::process_is_tty(f64::from(fd)) { entries.push((runtime::string(\"isTTY\"), NativeValue::Boolean(true))); } let stream = runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }); native_process_stream_constructor(&stream, fd); stream }).clone() })) }\nfn native_process_stream_constructor(stream: &runtime::Gc<NativeMap<runtime::JsString, NativeValue>>, fd: u8) { let prototype = NativeValue::Object(runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: vec![(runtime::string(\"write\"), NativeValue::ProcessWrite(fd))], hash_index: NativeHashIndex::default() })); let constructor = NativeValue::Object(runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: vec![(runtime::string(\"prototype\"), prototype)], hash_index: NativeHashIndex::default() })); native_define_ordinary_data_descriptor(&NativeValue::Object(stream.clone()), &runtime::string(\"constructor\"), runtime::DataDescriptor { value: Some(constructor), writable: Some(true), enumerable: Some(false), configurable: Some(true) }); }\nfn native_process_stdout_value() -> NativeValue { native_process_stream_value(1) }\nfn native_process_stderr_value() -> NativeValue { native_process_stream_value(2) }\n");
-    let chunk = if module.value_types().contains(&Type::bytes()) {
-        values::box_value(&Type::bytes(), "chunk", module)
-    } else {
-        "NativeValue::String(runtime::bytes_to_string(&chunk, &runtime::string(\"utf8\")))".into()
-    };
+    let chunk = values::box_value(&Type::bytes(), "chunk", module);
     output.push_str("thread_local! { static NATIVE_PROCESS_STDIN: std::cell::RefCell<Option<runtime::Gc<NativeMap<runtime::JsString, NativeValue>>>> = const { std::cell::RefCell::new(None) }; static NATIVE_STDIN_DATA_LISTENERS: std::cell::RefCell<Vec<(NativeValue, std::rc::Rc<dyn Fn(runtime::JsBytes<u8>)>)>> = const { std::cell::RefCell::new(Vec::new()) }; }\n");
     output.push_str("fn native_process_stdin_value() -> NativeValue { NativeValue::Object(NATIVE_PROCESS_STDIN.with(|stream| { let mut stream = stream.borrow_mut(); stream.get_or_insert_with(|| { let mut entries = vec![(runtime::string(\"on\"), NativeValue::ProcessStdinMethod(0)), (runtime::string(\"removeListener\"), NativeValue::ProcessStdinMethod(1)), (runtime::string(\"off\"), NativeValue::ProcessStdinMethod(1)), (runtime::string(\"setRawMode\"), NativeValue::ProcessStdinMethod(2)), (runtime::string(\"resume\"), NativeValue::ProcessStdinMethod(3)), (runtime::string(\"pause\"), NativeValue::ProcessStdinMethod(4)), (runtime::string(\"isPaused\"), NativeValue::ProcessStdinMethod(5))]; if runtime::process_is_tty(0.0) { entries.push((runtime::string(\"isTTY\"), NativeValue::Boolean(true))); entries.push((runtime::string(\"isRaw\"), NativeValue::Boolean(runtime::process_stdin_is_raw()))); } runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries, hash_index: NativeHashIndex::default() }) }).clone() })) }\n");
     output.push_str(&format!("fn native_stdin_on_data(callback: NativeValue) -> NativeValue {{ if !native_value_is_function(&callback) {{ runtime::throw_type_error(\"The listener argument must be of type function\".into()); }} let target = callback.clone(); let listener: std::rc::Rc<dyn Fn(runtime::JsBytes<u8>)> = std::rc::Rc::new(move |chunk| {{ let _ = native_value_call(target.clone(), vec![{chunk}], \"process.stdin data listener\"); }}); runtime::stdin_on_data(listener.clone(), false); NATIVE_STDIN_DATA_LISTENERS.with(|listeners| listeners.borrow_mut().push((callback, listener))); native_process_stdin_value() }}\n"));
@@ -48,7 +45,7 @@ pub(super) fn expression(
         && r#fn == "process.emitWarning"
     {
         return Some(format!(
-            "{{ let warning = {}; let _warning_type_or_options = {}; let _warning_code = {}; let _warning_ctor = {}; let text = match warning {{ NativeValue::Instance(object) if object.with(|value| value.error.is_some()) => error_string(object), value @ (NativeValue::Undefined | NativeValue::Null | NativeValue::BigInt(_) | NativeValue::Number(_) | NativeValue::Boolean(_) | NativeValue::String(_)) => native_value_string(value), _ => runtime::JsString::from(\"[object Object]\"), }}; console(true, &[text.to_utf8_lossy().to_owned()]); }}",
+            "native_process_emit_warning({}, {}, {}, {})",
             expr(&args[0], function, module),
             expr(&args[1], function, module),
             expr(&args[2], function, module),

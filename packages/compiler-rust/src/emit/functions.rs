@@ -78,6 +78,75 @@ pub(super) fn collect_types(
 pub(super) fn type_name(ty: &Type, module: &Emission<'_>) -> String {
     format!("NativeFunction{}", module.function_type_id(ty))
 }
+/// How values of one signature are stored. Signatures share the storage types,
+/// so a program with thousands of closures still has three of them.
+#[derive(Clone, Copy, PartialEq)]
+enum Storage {
+    /// No compiled function has this signature; values forward to another one.
+    Forward,
+    /// Compiled functions without captures.
+    Static,
+    /// At least one compiled function captures variables.
+    Closure,
+}
+
+impl Storage {
+    fn of(targets: &[(usize, &Function)]) -> Self {
+        if targets.is_empty() {
+            Self::Forward
+        } else if targets.iter().all(|(_, function)| function.captures.is_none()) {
+            Self::Static
+        } else {
+            Self::Closure
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Forward => "forward",
+            Self::Static => "static",
+            Self::Closure => "closure",
+        }
+    }
+
+    fn type_name(self) -> &'static str {
+        match self {
+            Self::Forward => "NativeFunctionForward",
+            Self::Static => "NativeFunctionStatic",
+            Self::Closure => "NativeFunctionClosure",
+        }
+    }
+}
+
+/// The compiled functions a value of each signature can call.
+fn targets_by_type<'a>(
+    module: &'a Emission<'_>,
+) -> std::collections::HashMap<Type, Vec<(usize, &'a Function)>> {
+    let mut targets = std::collections::HashMap::<Type, Vec<(usize, &Function)>>::new();
+    for (index, function) in module.functions.iter().enumerate() {
+        if module.callable_function(&function.name) {
+            targets
+                .entry(signature(function))
+                .or_default()
+                .push((index, function));
+        }
+    }
+    targets
+}
+
+/// The Rust types of captured variables, in order of first use.
+pub(super) fn capture_types(module: &Emission<'_>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    module
+        .functions
+        .iter()
+        .filter(|function| module.callable_function(&function.name))
+        .flat_map(|function| function.captures.iter().flatten())
+        .map(|capture| rust_type(capture.r#type.clone(), module))
+        .filter(|ty| seen.insert(ty.clone()))
+        .collect()
+}
+
 /// `function_index_<type>`: the IR function index behind a function value of
 /// each native function type (static targets and capturing closures), used to
 /// answer `fn.name`. Forwarded host functions have no source function.
@@ -95,61 +164,121 @@ fn function_original_static(function: &runtime::Gc<NativeFunctionStatic>) -> Opt
 fn function_index_static(function: &runtime::Gc<NativeFunctionStatic>) -> Option<usize> {
     function.with(|target| match target { NativeFunctionStatic::Target { target, .. } => Some(*target), _ => None })
 }
+fn function_original_closure(function: &runtime::Gc<NativeFunctionClosure>) -> Option<NativeValue> {
+    function.with(|target| match target { NativeFunctionClosure::Forward { original, .. } => original.clone(), _ => None })
+}
+fn function_index_closure(function: &runtime::Gc<NativeFunctionClosure>) -> Option<usize> {
+    function.with(|target| match target { NativeFunctionClosure::Target { target, .. } => Some(*target), _ => None })
+}
 "#);
-    for ty in module.function_types().iter().cloned() {
-        let name = type_name(&ty, module);
-        let targets = module
-            .functions
-            .iter()
-            .enumerate()
-            .filter(|(_, function)| {
-                module.callable_function(&function.name) && signature(function) == ty
-            })
-            .collect::<Vec<_>>();
+    let targets = targets_by_type(module);
+    for ty in module.function_types() {
+        let name = type_name(ty, module);
         // A forwarding wrapper (a value coerced into this function type)
         // answers with the original function value.
-        if targets.iter().all(|(_, function)| function.captures.is_none()) {
-            let kind = if targets.is_empty() { "forward" } else { "static" };
-            writeln!(output, "use self::function_original_{kind} as function_original_{name};").unwrap();
-            writeln!(output, "use self::function_index_{kind} as function_index_{name};").unwrap();
-        } else {
-            writeln!(output, "fn function_original_{name}(function: &runtime::Gc<{name}>) -> Option<NativeValue> {{ function.with(|target| match target {{ {name}::Forward {{ original, .. }} => original.clone(), _ => None }}) }}").unwrap();
-            let mut arms = String::new();
-            if targets.iter().any(|(_, function)| function.captures.is_none()) {
-                arms.push_str(&format!("{name}::Static {{ target, .. }} => Some(*target), "));
-            }
-            for (index, _) in targets.iter().filter(|(_, function)| function.captures.is_some()) {
-                arms.push_str(&format!("{name}::F{index} {{ .. }} => Some({index}), "));
-            }
-            writeln!(output, "fn function_index_{name}(function: &runtime::Gc<{name}>) -> Option<usize> {{ function.with(|target| match target {{ {arms}_ => None }}) }}").unwrap();
-        }
+        let kind = Storage::of(targets.get(ty).map_or(&[], Vec::as_slice)).name();
+        writeln!(output, "use self::function_original_{kind} as function_original_{name};").unwrap();
+        writeln!(output, "use self::function_index_{kind} as function_index_{name};").unwrap();
     }
-    let mut table = String::new();
-    let mut strings = String::new();
-    let mut sources = String::new();
-    for (index, function) in module.functions.iter().enumerate() {
-        if function.name.starts_with("native_standard_string_") {
-            write!(strings, " | {index}").unwrap();
-            write!(table, "{index} => Some((\"String\", 1, true)), ").unwrap();
-        } else if let Some(metadata) = module.function_names.get(&function.name) {
-            write!(
-                table,
-                "{index} => Some(({:?}, {}, {})), ",
-                metadata.name, metadata.length, metadata.ordinary_prototype
-            )
-            .unwrap();
-            write!(sources, "{index} => Some({:?}), ", metadata.source).unwrap();
-        }
+    super::function_table::definitions(module, output);
+}
+
+/// Calls one compiled function from a value of its signature.
+fn target_arm(index: usize, function: &Function, params: &[Type], module: &Emission<'_>) -> String {
+    let captures = function.captures.iter().flatten().enumerate().map(|(i, capture)| {
+        let id = module.capture_id(&rust_type(capture.r#type.clone(), module));
+        format!("native_capture_{id}(captures, {i})")
+    });
+    let args = function
+        .reads_receiver()
+        .then(|| "receiver".to_string())
+        .into_iter()
+        .chain(captures)
+        .chain(params.iter().enumerate().map(|(i, ty)| {
+            if classes::lazy_constructor_capture(function, &function.params[i].local_id, module) {
+                format!(
+                    "NativeClassCapture::Value({})",
+                    values::box_value(ty, &format!("p{i}"), module)
+                )
+            } else {
+                format!("p{i}")
+            }
+        }))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{index} => {}({args}),\n", function_name(&function.name))
+}
+
+/// Calls the function value a wrapper was made from.
+fn forward_call(params: &[Type], ret: &Type, rest: bool, module: &Emission<'_>) -> String {
+    let boxed_args = params
+        .iter()
+        .enumerate()
+        .take(params.len().saturating_sub(usize::from(rest)))
+        .map(|(i, ty)| values::box_value(ty, &format!("p{i}"), module))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let extend = if rest {
+        let index = params.len() - 1;
+        let Type::Array { elem } = &params[index] else {
+            unreachable!("validated rest ABI")
+        };
+        let boxed = values::box_value(elem, "item", module);
+        format!(
+            "args.extend((0..runtime::array_len(&p{index}) as usize).map(|index| {{ let item = runtime::array_get(&p{index}, index as f64); {boxed} }}));"
+        )
+    } else {
+        String::new()
+    };
+    let call = format!(
+        "{{ let mut args = vec![{boxed_args}]; {extend} native_value_call_with_this(original.expect(\"js-rust: cleared function adapter\"), receiver, args, \"function adapter\") }}"
+    );
+    if *ret == Type::Void {
+        format!("{{ {call}; }}")
+    } else {
+        values::checked_owned(ret, &call, module)
     }
-    writeln!(output, "fn native_function_source(index: usize) -> Option<&'static str> {{ match index {{ {sources}_ => None }} }}").unwrap();
-    writeln!(output, "fn native_standard_string_function(index: usize) -> bool {{ matches!(index, usize::MAX{strings}) }}").unwrap();
-    writeln!(output, "fn native_function_metadata(index: usize) -> Option<(&'static str, usize, bool)> {{ match index {{ {table}_ => None }} }}").unwrap();
 }
 
 pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
-    output.push_str("#[derive(Clone)]\nenum NativeFunctionForward { Forward { original: Option<NativeValue>, properties: Option<runtime::Gc<NativeRecordData>> } }\nimpl runtime::Trace for NativeFunctionForward { fn trace(&self, tracer: &mut runtime::Tracer<'_>) { match self { Self::Forward { original, properties } => { if let Some(value) = original { value.trace_native(tracer); } if let Some(edge) = properties { tracer.edge(edge); } } } } }\nimpl runtime::ClearEdges for NativeFunctionForward { fn clear_edges(&mut self) { match self { Self::Forward { original, properties } => { *original = None; *properties = None; } } } }\n");
-    output.push_str("#[derive(Clone)]\nenum NativeFunctionStatic { Forward { original: Option<NativeValue>, properties: Option<runtime::Gc<NativeRecordData>> }, Target { target: usize, properties: Option<runtime::Gc<NativeRecordData>> } }\nimpl runtime::Trace for NativeFunctionStatic { fn trace(&self, tracer: &mut runtime::Tracer<'_>) { match self { Self::Forward { original, properties } => { if let Some(value) = original { value.trace_native(tracer); } if let Some(edge) = properties { tracer.edge(edge); } }, Self::Target { properties, .. } => { if let Some(edge) = properties { tracer.edge(edge); } } } } }\nimpl runtime::ClearEdges for NativeFunctionStatic { fn clear_edges(&mut self) { match self { Self::Forward { original, properties } => { *original = None; *properties = None; }, Self::Target { properties, .. } => { *properties = None; } } } }\n");
     output.push_str(r#"
+#[derive(Clone)]
+enum NativeFunctionForward { Forward { original: Option<NativeValue>, properties: Option<runtime::Gc<NativeRecordData>> } }
+impl runtime::Trace for NativeFunctionForward { fn trace(&self, tracer: &mut runtime::Tracer<'_>) {
+    let Self::Forward { original, properties } = self;
+    if let Some(value) = original { value.trace_native(tracer); }
+    if let Some(edge) = properties { tracer.edge(edge); }
+} }
+impl runtime::ClearEdges for NativeFunctionForward { fn clear_edges(&mut self) {
+    let Self::Forward { original, properties } = self;
+    *original = None; *properties = None;
+} }
+#[derive(Clone)]
+enum NativeFunctionStatic { Forward { original: Option<NativeValue>, properties: Option<runtime::Gc<NativeRecordData>> }, Target { target: usize, properties: Option<runtime::Gc<NativeRecordData>> } }
+impl runtime::Trace for NativeFunctionStatic { fn trace(&self, tracer: &mut runtime::Tracer<'_>) { match self {
+    Self::Forward { original, properties } => { if let Some(value) = original { value.trace_native(tracer); } if let Some(edge) = properties { tracer.edge(edge); } },
+    Self::Target { properties, .. } => { if let Some(edge) = properties { tracer.edge(edge); } }
+} } }
+impl runtime::ClearEdges for NativeFunctionStatic { fn clear_edges(&mut self) { match self {
+    Self::Forward { original, properties } => { *original = None; *properties = None; },
+    Self::Target { properties, .. } => { *properties = None; }
+} } }
+#[derive(Clone)]
+enum NativeFunctionClosure { Forward { original: Option<NativeValue>, properties: Option<runtime::Gc<NativeRecordData>> }, Target { target: usize, captures: Option<std::rc::Rc<[NativeCapture]>>, properties: Option<runtime::Gc<NativeRecordData>> } }
+impl runtime::Trace for NativeFunctionClosure { fn trace(&self, tracer: &mut runtime::Tracer<'_>) { match self {
+    Self::Forward { original, properties } => { if let Some(value) = original { value.trace_native(tracer); } if let Some(edge) = properties { tracer.edge(edge); } },
+    Self::Target { captures, properties, .. } => { for capture in captures.iter().flat_map(|captures| captures.iter()) { capture.trace_capture(tracer); } if let Some(edge) = properties { tracer.edge(edge); } }
+} } }
+impl runtime::ClearEdges for NativeFunctionClosure { fn clear_edges(&mut self) { match self {
+    Self::Forward { original, properties } => { *original = None; *properties = None; },
+    Self::Target { captures, properties, .. } => { *captures = None; *properties = None; }
+} } }
+fn native_closure_new(target: usize, captures: std::rc::Rc<[NativeCapture]>) -> runtime::Gc<NativeFunctionClosure> {
+    runtime::Gc::new(NativeFunctionClosure::Target { target, captures: Some(captures), properties: Some(native_function_properties_new()) })
+}
+fn native_object_new() -> NativeValue { NativeValue::Object(native_function_properties_new()) }
+#[cold]
+fn native_narrowed_tag() -> ! { panic!("invalid narrowed union tag") }
 fn native_function_properties_new() -> runtime::Gc<NativeRecordData> {
     runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() })
 }
@@ -164,373 +293,107 @@ fn properties_static(function: &runtime::Gc<NativeFunctionStatic>) -> runtime::G
             properties.as_ref().expect("js-rust: cleared function properties").clone(),
     })
 }
+fn properties_closure(function: &runtime::Gc<NativeFunctionClosure>) -> runtime::Gc<NativeRecordData> {
+    function.with(|target| match target {
+        NativeFunctionClosure::Forward { properties, .. } | NativeFunctionClosure::Target { properties, .. } =>
+            properties.as_ref().expect("js-rust: cleared function properties").clone(),
+    })
+}
+/// A variable that a closure shares with the function that declares it.
 "#);
-    let mut static_storage = std::collections::HashSet::new();
-    for ty in module.function_types().iter().cloned() {
-        let Type::Func { params, ret, rest } = &ty else {
-            unreachable!()
-        };
-        let name = type_name(&ty, module);
-        let targets = module
-            .functions
-            .iter()
-            .enumerate()
-            .filter(|(_, function)| {
-                module.callable_function(&function.name) && signature(function) == ty
-            })
-            .collect::<Vec<_>>();
-        if targets.is_empty() {
-            writeln!(output, "type {name} = NativeFunctionForward;").unwrap();
-            writeln!(output, "use self::properties_forward as properties_{name};").unwrap();
-            let arguments = params
-                .iter()
-                .enumerate()
-                .map(|(i, ty)| format!(", p{i}: {}", rust_type(ty.clone(), module)))
-                .collect::<String>();
-            let result_type = rust_type((**ret).clone(), module);
-            let forwarded = (0..params.len())
-                .map(|i| format!(", p{i}"))
-                .collect::<String>();
-            writeln!(output, "fn call_{name}(function: runtime::Gc<{name}>{arguments}) -> {result_type} {{ call_{name}_with_this(function, NativeValue::Undefined{forwarded}) }}").unwrap();
-            let mut boxed_args = params
-                .iter()
-                .enumerate()
-                .take(params.len().saturating_sub(usize::from(*rest)))
-                .map(|(i, ty)| values::box_value(ty, &format!("p{i}"), module))
-                .collect::<Vec<_>>();
-            let extend = if *rest {
-                let index = params.len() - 1;
-                let Type::Array { elem } = &params[index] else {
-                    unreachable!("validated rest ABI")
-                };
-                let boxed = values::box_value(elem, "item", module);
-                format!(
-                    "args.extend((0..runtime::array_len(&p{index}) as usize).map(|index| {{ let item = runtime::array_get(&p{index}, index as f64); {boxed} }}));"
-                )
-            } else {
-                String::new()
-            };
-            let boxed_args = boxed_args.drain(..).collect::<Vec<_>>().join(", ");
-            let call = format!(
-                "{{ let mut args = vec![{boxed_args}]; {extend} native_value_call_with_this(original.expect(\"js-rust: cleared function adapter\"), receiver, args, \"function adapter\") }}"
-            );
-            let forward_result = if **ret == Type::Void {
-                format!("{{ {call}; }}")
-            } else {
-                values::checked_owned(ret, &call, module)
-            };
-            writeln!(output, "fn call_{name}_with_this(function: runtime::Gc<{name}>, receiver: NativeValue{arguments}) -> {result_type} {{ let target = function.with(Clone::clone); match target {{ {name}::Forward {{ original, .. }} => {forward_result}, }} }}").unwrap();
-            continue;
+    let captures = module.capture_types();
+    if captures.is_empty() {
+        output.push_str("enum NativeCapture {}\nimpl NativeCapture { fn trace_capture(&self, _: &mut runtime::Tracer<'_>) { match *self {} } }\n");
+    } else {
+        output.push_str("enum NativeCapture {\n");
+        for (id, ty) in captures.iter().enumerate() {
+            writeln!(output, "C{id}(runtime::Gc<NativeCell<{ty}>>),").unwrap();
         }
-        if targets
-            .iter()
-            .all(|(_, function)| function.captures.is_none())
-        {
-            writeln!(output, "type {name} = NativeFunctionStatic;").unwrap();
-            static_storage.insert(ty.clone());
-            writeln!(output, "use self::properties_static as properties_{name};").unwrap();
-            let arguments = params
-                .iter()
-                .enumerate()
-                .map(|(i, ty)| format!(", p{i}: {}", rust_type(ty.clone(), module)))
-                .collect::<String>();
-            let result_type = rust_type((**ret).clone(), module);
-            let forwarded = (0..params.len())
-                .map(|i| format!(", p{i}"))
-                .collect::<String>();
-            writeln!(output, "fn call_{name}(function: runtime::Gc<{name}>{arguments}) -> {result_type} {{ call_{name}_with_this(function, NativeValue::Undefined{forwarded}) }}").unwrap();
-            let mut boxed_args = params
-                .iter()
-                .enumerate()
-                .take(params.len().saturating_sub(usize::from(*rest)))
-                .map(|(i, ty)| values::box_value(ty, &format!("p{i}"), module))
-                .collect::<Vec<_>>();
-            let extend = if *rest {
-                let index = params.len() - 1;
-                let Type::Array { elem } = &params[index] else {
-                    unreachable!("validated rest ABI")
-                };
-                let boxed = values::box_value(elem, "item", module);
-                format!(
-                    "args.extend((0..runtime::array_len(&p{index}) as usize).map(|index| {{ let item = runtime::array_get(&p{index}, index as f64); {boxed} }}));"
-                )
-            } else {
-                String::new()
-            };
-            let boxed_args = boxed_args.drain(..).collect::<Vec<_>>().join(", ");
-            let forward_call = format!(
-                "{{ let mut args = vec![{boxed_args}]; {extend} native_value_call_with_this(original.expect(\"js-rust: cleared function adapter\"), receiver, args, \"function adapter\") }}"
-            );
-            let forward_result = if **ret == Type::Void {
-                format!("{{ {forward_call}; }}")
-            } else {
-                values::checked_owned(ret, &forward_call, module)
-            };
-            writeln!(output, "fn call_{name}_with_this(function: runtime::Gc<{name}>, receiver: NativeValue{arguments}) -> {result_type} {{ let target = function.with(Clone::clone); match target {{ {name}::Forward {{ original, .. }} => {forward_result}, {name}::Target {{ target, .. }} => match target {{").unwrap();
-            for (index, function) in &targets {
-                let args = function
-                    .reads_receiver()
-                    .then(|| "receiver".to_string())
-                    .into_iter()
-                    .chain((0..params.len()).map(|i| {
-                        if classes::lazy_constructor_capture(
-                            function,
-                            &function.params[i].local_id,
-                            module,
-                        ) {
-                            format!(
-                                "NativeClassCapture::Value({})",
-                                values::box_value(&params[i], &format!("p{i}"), module)
-                            )
-                        } else {
-                            format!("p{i}")
-                        }
-                    }))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                writeln!(
-                    output,
-                    "{index} => {}({args}),",
-                    function_name(&function.name)
-                )
-                .unwrap();
-            }
-            output.push_str("_ => unreachable!(\"validated static function target\"), }, } }\n");
-            continue;
-        }
-        writeln!(output, "#[derive(Clone)]\nenum {name} {{").unwrap();
-        output.push_str("Forward { original: Option<NativeValue>, properties: Option<runtime::Gc<NativeRecordData>> },\n");
-        let static_targets = targets
-            .iter()
-            .filter(|(_, function)| function.captures.is_none())
-            .copied()
-            .collect::<Vec<_>>();
-        if !static_targets.is_empty() {
-            output.push_str(
-                "Static { target: usize, properties: Option<runtime::Gc<NativeRecordData>> },\n",
-            );
-        }
-        if targets.is_empty() {
-            output.push_str("Unreachable,\n");
-        }
-        for (index, function) in targets
-            .iter()
-            .filter(|(_, function)| function.captures.is_some())
-        {
-            writeln!(
-                output,
-                "F{index} {{ properties: Option<runtime::Gc<NativeRecordData>>,"
-            )
-            .unwrap();
-            for (i, capture) in function.captures.iter().flatten().enumerate() {
-                writeln!(
-                    output,
-                    "c{i}: Option<runtime::Gc<NativeCell<{}>>>,",
-                    rust_type(capture.r#type.clone(), module)
-                )
-                .unwrap();
-            }
-            output.push_str("},\n");
-        }
-        writeln!(output, "}}\nimpl runtime::Trace for {name} {{ fn trace(&self, tracer: &mut runtime::Tracer<'_>) {{ match self {{").unwrap();
-        output.push_str("Self::Forward { original, properties } => { if let Some(value) = original { value.trace_native(tracer); } if let Some(edge) = properties { tracer.edge(edge); } },\n");
-        if !static_targets.is_empty() {
-            output.push_str("Self::Static { properties, .. } => { if let Some(edge) = properties { tracer.edge(edge); } },\n");
-        }
-        if targets.is_empty() {
-            output.push_str("Self::Unreachable => {},\n");
-        }
-        for (index, function) in targets
-            .iter()
-            .filter(|(_, function)| function.captures.is_some())
-        {
-            let fields = (0..function.captures.as_ref().map_or(0, Vec::len))
-                .map(|i| format!("c{i}"))
-                .chain(std::iter::once("properties".into()))
-                .collect::<Vec<_>>();
-            writeln!(output, "Self::F{index} {{ {} }} => {{", fields.join(", ")).unwrap();
-            for field in fields {
-                writeln!(
-                    output,
-                    "if let Some(edge) = {field} {{ tracer.edge(edge); }}"
-                )
-                .unwrap();
-            }
-            output.push_str("},\n");
-        }
-        writeln!(output, "}} }} }}\nimpl runtime::ClearEdges for {name} {{ fn clear_edges(&mut self) {{ match self {{").unwrap();
-        output.push_str("Self::Forward { original, properties } => { *original = None; *properties = None; },\n");
-        if !static_targets.is_empty() {
-            output.push_str("Self::Static { properties, .. } => { *properties = None; },\n");
-        }
-        if targets.is_empty() {
-            output.push_str("Self::Unreachable => {},\n");
-        }
-        for (index, function) in targets
-            .iter()
-            .filter(|(_, function)| function.captures.is_some())
-        {
-            let fields = (0..function.captures.as_ref().map_or(0, Vec::len))
-                .map(|i| format!("c{i}"))
-                .chain(std::iter::once("properties".into()))
-                .collect::<Vec<_>>();
-            writeln!(output, "Self::F{index} {{ {} }} => {{", fields.join(", ")).unwrap();
-            for field in fields {
-                writeln!(output, "*{field} = None;").unwrap();
-            }
-            output.push_str("},\n");
+        output.push_str("}\nimpl NativeCapture { fn trace_capture(&self, tracer: &mut runtime::Tracer<'_>) { match self {\n");
+        for id in 0..captures.len() {
+            writeln!(output, "Self::C{id}(edge) => tracer.edge(edge),").unwrap();
         }
         output.push_str("} } }\n");
-        writeln!(output, "fn properties_{name}(function: &runtime::Gc<{name}>) -> runtime::Gc<NativeRecordData> {{ function.with(|target| match target {{").unwrap();
-        writeln!(output, "{name}::Forward {{ properties, .. }} => properties.as_ref().expect(\"js-rust: cleared function properties\").clone(),").unwrap();
-        if !static_targets.is_empty() {
-            writeln!(output, "{name}::Static {{ properties, .. }} => properties.as_ref().expect(\"js-rust: cleared function properties\").clone(),").unwrap();
-        }
-        if targets.is_empty() {
-            writeln!(
-                output,
-                "{name}::Unreachable => unreachable!(\"js-rust: unallocated function properties\"),"
-            )
-            .unwrap();
-        }
-        for (index, _) in targets
-            .iter()
-            .filter(|(_, function)| function.captures.is_some())
-        {
-            writeln!(output, "{name}::F{index} {{ properties, .. }} => properties.as_ref().expect(\"js-rust: cleared function properties\").clone(),").unwrap();
-        }
-        output.push_str("}) }\n");
+    }
+    output.push_str("fn native_cleared_capture() -> ! { panic!(\"js-rust: cleared function capture\") }\n");
+    for (id, ty) in captures.iter().enumerate() {
+        writeln!(output, "fn native_capture_{id}(captures: &[NativeCapture], index: usize) -> runtime::Gc<NativeCell<{ty}>> {{ match captures.get(index) {{ Some(NativeCapture::C{id}(cell)) => cell.clone(), _ => native_cleared_capture() }} }}").unwrap();
+    }
+    let targets = targets_by_type(module);
+    for ty in module.function_types() {
+        let Type::Func { params, ret, rest } = ty else {
+            unreachable!()
+        };
+        let name = type_name(ty, module);
+        let targets = targets.get(ty).map_or(&[][..], Vec::as_slice);
+        let storage = Storage::of(targets);
+        let shared = storage.type_name();
+        writeln!(output, "type {name} = {shared};").unwrap();
+        writeln!(output, "use self::properties_{} as properties_{name};", storage.name()).unwrap();
         let arguments = params
             .iter()
             .enumerate()
             .map(|(i, ty)| format!(", p{i}: {}", rust_type(ty.clone(), module)))
             .collect::<String>();
-        let result = rust_type((**ret).clone(), module);
         let forwarded = (0..params.len())
             .map(|i| format!(", p{i}"))
             .collect::<String>();
+        let result = rust_type((**ret).clone(), module);
+        let forward = forward_call(params, ret, *rest, module);
         writeln!(output, "fn call_{name}(function: runtime::Gc<{name}>{arguments}) -> {result} {{ call_{name}_with_this(function, NativeValue::Undefined{forwarded}) }}").unwrap();
-        writeln!(output, "fn call_{name}_with_this(function: runtime::Gc<{name}>, receiver: NativeValue{arguments}) -> {result} {{ let target = function.with(Clone::clone); match target {{").unwrap();
-        {
-            let mut boxed_args = params
-                .iter()
-                .enumerate()
-                .take(params.len().saturating_sub(usize::from(*rest)))
-                .map(|(i, ty)| values::box_value(ty, &format!("p{i}"), module))
-                .collect::<Vec<_>>();
-            let extend = if *rest {
-                let index = params.len() - 1;
-                let Type::Array { elem } = &params[index] else {
-                    unreachable!("validated rest ABI")
-                };
-                let boxed = values::box_value(elem, "item", module);
-                format!(
-                    "args.extend((0..runtime::array_len(&p{index}) as usize).map(|index| {{ let item = runtime::array_get(&p{index}, index as f64); {boxed} }}));"
-                )
-            } else {
-                String::new()
-            };
-            let boxed_args = boxed_args.drain(..).collect::<Vec<_>>().join(", ");
-            let call = format!(
-                "{{ let mut args = vec![{boxed_args}]; {extend} native_value_call_with_this(original.expect(\"js-rust: cleared function adapter\"), receiver, args, \"function adapter\") }}"
-            );
-            let result = if **ret == Type::Void {
-                format!("{{ {call}; }}")
-            } else {
-                values::checked_owned(ret, &call, module)
-            };
-            writeln!(output, "{name}::Forward {{ original, .. }} => {result},").unwrap();
-        }
-        if targets.is_empty() {
-            output.push_str("Self::Unreachable => unreachable!(\"js-rust: signature without an allocated function\"),\n".replace("Self::", &format!("{name}::")).as_str());
-        }
-        if !static_targets.is_empty() {
-            writeln!(output, "{name}::Static {{ target, .. }} => match target {{").unwrap();
-            for (index, function) in &static_targets {
-                let args = function
-                    .reads_receiver()
-                    .then(|| "receiver".to_string())
-                    .into_iter()
-                    .chain((0..params.len()).map(|i| {
-                        if classes::lazy_constructor_capture(
-                            function,
-                            &function.params[i].local_id,
-                            module,
-                        ) {
-                            format!(
-                                "NativeClassCapture::Value({})",
-                                values::box_value(&params[i], &format!("p{i}"), module)
-                            )
-                        } else {
-                            format!("p{i}")
-                        }
-                    }))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                writeln!(
-                    output,
-                    "{index} => {}({args}),",
-                    function_name(&function.name)
-                )
-                .unwrap();
+        let head = format!(
+            "fn call_{name}_with_this(function: runtime::Gc<{name}>, receiver: NativeValue{arguments}) -> {result} {{"
+        );
+        let (bind, pass, accept) = match storage {
+            Storage::Forward => {
+                writeln!(output, "{head} let original = function.with(|target| match target {{ {shared}::Forward {{ original, .. }} => original.clone() }}); {forward} }}").unwrap();
+                continue;
             }
-            output.push_str("_ => unreachable!(\"validated static function target\"), },\n");
+            Storage::Static => (
+                format!("let target = match function.with(|target| match target {{ {shared}::Forward {{ original, .. }} => Err(original.clone()), {shared}::Target {{ target, .. }} => Ok(*target) }}) {{ Ok(target) => target, Err(original) => return {forward} }};"),
+                "",
+                "",
+            ),
+            Storage::Closure => (
+                format!("let (target, captures) = match function.with(|target| match target {{ {shared}::Forward {{ original, .. }} => Err(original.clone()), {shared}::Target {{ target, captures, .. }} => Ok((*target, captures.clone())) }}) {{ Ok(target) => target, Err(original) => return {forward} }}; let captures = captures.as_deref().unwrap_or_default();"),
+                "captures, ",
+                "captures: &[NativeCapture], ",
+            ),
+        };
+        // A signature that thousands of functions share gets one function per
+        // group of them, which bounds the work and memory of compiling it.
+        const GROUP: usize = 128;
+        let arm = |(index, function): &(usize, &Function)| {
+            target_arm(*index, function, params, module)
+        };
+        let unknown = "_ => unreachable!(\"validated function target\"),";
+        if targets.len() <= GROUP {
+            let arms = targets.iter().map(arm).collect::<String>();
+            writeln!(output, "{head} {bind} match target {{\n{arms}{unknown} }} }}").unwrap();
+            continue;
         }
-        for (index, function) in targets
-            .iter()
-            .filter(|(_, function)| function.captures.is_some())
-        {
-            let captures = (0..function.captures.as_ref().map_or(0, Vec::len))
-                .map(|i| format!("c{i}"))
-                .collect::<Vec<_>>();
-            let args = function
-                .reads_receiver()
-                .then(|| "receiver".to_string())
-                .into_iter()
-                .chain(
-                    captures
-                        .iter()
-                        .map(|c| format!("{c}.expect(\"js-rust: cleared function capture\")")),
-                )
-                .chain((0..params.len()).map(|i| {
-                    if classes::lazy_constructor_capture(
-                        function,
-                        &function.params[i].local_id,
-                        module,
-                    ) {
-                        format!(
-                            "NativeClassCapture::Value({})",
-                            values::box_value(&params[i], &format!("p{i}"), module)
-                        )
-                    } else {
-                        format!("p{i}")
-                    }
-                }))
-                .collect::<Vec<_>>()
-                .join(", ");
-            writeln!(
-                output,
-                "{name}::F{index} {{ {}.. }} => {}({args}),",
-                captures
-                    .iter()
-                    .map(|c| format!("{c}, "))
-                    .collect::<String>(),
-                function_name(&function.name)
-            )
-            .unwrap();
+        let mut groups = String::new();
+        for (group, targets) in targets.chunks(GROUP).enumerate() {
+            let arms = targets.iter().map(arm).collect::<String>();
+            writeln!(output, "fn call_{name}_group_{group}(target: usize, {accept}receiver: NativeValue{arguments}) -> {result} {{ match target {{\n{arms}{unknown} }} }}").unwrap();
+            let (first, last) = (targets[0].0, targets[targets.len() - 1].0);
+            writeln!(groups, "{first}..={last} => call_{name}_group_{group}(target, {pass}receiver{forwarded}),").unwrap();
         }
-        output.push_str("} }\n");
+        writeln!(output, "{head} {bind} match target {{\n{groups}{unknown} }} }}").unwrap();
     }
     for (index, function) in module.functions.iter().enumerate().filter(|(_, function)| {
         module.callable_function(&function.name) && function.captures.is_none()
     }) {
         let ty = signature(function);
         let name = type_name(&ty, module);
-        let variant = if static_storage.contains(&ty) { "Target" } else { "Static" };
+        let captures = match Storage::of(&targets[&ty]) {
+            Storage::Closure => "captures: None, ",
+            _ => "",
+        };
         // Each caller used to compile its own lazy closure and allocation.
         // Only the factory is shared. Every declaration keeps its own slot.
         writeln!(output, "thread_local! {{ static FN_{index}: std::cell::RefCell<Option<runtime::Gc<{name}>>> = const {{ std::cell::RefCell::new(None) }}; }}").unwrap();
-        writeln!(output, "fn native_function_{index}() -> runtime::Gc<{name}> {{ FN_{index}.with(|slot| slot.borrow_mut().get_or_insert_with(|| runtime::Gc::new({name}::{variant} {{ target: {index}, properties: Some(native_function_properties_new()) }})).clone()) }}").unwrap();
+        writeln!(output, "fn native_function_{index}() -> runtime::Gc<{name}> {{ FN_{index}.with(|slot| slot.borrow_mut().get_or_insert_with(|| runtime::Gc::new({name}::Target {{ target: {index}, {captures}properties: Some(native_function_properties_new()) }})).clone()) }}").unwrap();
     }
     output.push_str("fn clear_function_storage() {\n");
     for (index, _) in module.functions.iter().enumerate().filter(|(_, function)| {
@@ -544,28 +407,19 @@ fn properties_static(function: &runtime::Gc<NativeFunctionStatic>) -> runtime::G
     }
     output.push_str("}\n");
 }
-pub(super) fn closure(
-    fn_name: &str,
-    captures: &[String],
-    ty: &Type,
-    module: &Emission<'_>,
-) -> String {
-    let index = module
-        .functions
-        .iter()
-        .position(|f| f.name == fn_name)
-        .unwrap();
-    let name = type_name(ty, module);
-    if module.functions[index].captures.is_none() {
+pub(super) fn closure(fn_name: &str, captures: &[String], module: &Emission<'_>) -> String {
+    let index = module.function_index(fn_name);
+    let Some(types) = &module.functions[index].captures else {
         return format!("native_function_{index}()");
-    }
-    let fields = captures
+    };
+    let captures = captures
         .iter()
-        .enumerate()
-        .map(|(i, id)| format!("c{i}: Some({id}.clone())"))
+        .zip(types)
+        .map(|(id, capture)| {
+            let kind = module.capture_id(&rust_type(capture.r#type.clone(), module));
+            format!("NativeCapture::C{kind}({id}.clone())")
+        })
         .collect::<Vec<_>>()
         .join(", ");
-    format!(
-        "runtime::Gc::new({name}::F{index} {{ properties: Some(native_function_properties_new()), {fields} }})"
-    )
+    format!("native_closure_new({index}, std::rc::Rc::new([{captures}]))")
 }

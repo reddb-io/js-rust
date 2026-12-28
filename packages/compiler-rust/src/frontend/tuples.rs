@@ -140,7 +140,7 @@ impl Lowerer<'_> {
 
     pub(super) fn tuple_type(&mut self, id: TypeId) -> Option<Type> {
         let target = self.checker.ty(id).target();
-        let source = self.checker.get_type_arguments(id).to_vec();
+        let source = self.generic_arguments(id);
         let elements = source
             .into_iter()
             .map(|element| self.type_id(element))
@@ -168,6 +168,14 @@ impl Lowerer<'_> {
             .intersects(ElementFlags::NON_REQUIRED)
         {
             return None;
+        }
+        // An empty tuple has no slot to lay out. Overloads such as
+        // `Promise.all<T extends unknown[] | []>` infer it for a `[]` that the
+        // program goes on to fill.
+        if elements.is_empty() {
+            return Some(Type::Array {
+                elem: Box::new(Type::Dyn),
+            });
         }
         self.intern_tuple(elements)
     }

@@ -31,7 +31,6 @@ pub struct Builtin {
 #[serde(rename_all = "kebab-case")]
 pub enum Stage {
     NativePartial,
-    RuntimeOnly,
     Planned,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -105,26 +104,6 @@ impl Api {
             evidence,
         }
     }
-    fn runtime_only(
-        module: &'static str,
-        member: &'static str,
-        access: Access,
-        runtime_candidates: &'static [&'static str],
-        contract: &'static str,
-    ) -> Self {
-        Self {
-            module,
-            member,
-            stage: Stage::RuntimeOnly,
-            access,
-            lowering: Lowering::Unported,
-            operations: vec![],
-            runtime_candidates,
-            special: None,
-            contract,
-            evidence: &[],
-        }
-    }
     fn special(
         module: &'static str,
         member: &'static str,
@@ -167,10 +146,15 @@ mod dns;
 mod events;
 mod fetch;
 mod filesystem;
+pub use filesystem::{FS_FUNCTIONS, fs_function};
+pub use stream::{STREAM_CLASSES, uses_streams};
+mod functions;
+pub use functions::{GLOBAL_MEMBERS, NODE_FUNCTIONS};
 mod http;
 mod math;
 mod module;
 mod net;
+mod node_exports;
 mod number;
 mod path;
 mod platform;
@@ -243,15 +227,88 @@ pub fn direct_value_members(module: &str) -> Vec<&'static str> {
         .map(|api| api.member)
         .collect()
 }
+/// The modules whose functions work on Node streams.
+pub fn stream_module(module: &str) -> bool {
+    matches!(module, "stream" | "stream/consumers" | "stream/promises")
+}
+/// Functions that are one value of the runtime, complete with their properties.
+pub fn hosted_function(module: &str, member: &str) -> bool {
+    match module {
+        "fs" => fs_function(member),
+        "util" if matches!(member, "inspect" | "format" | "formatWithOptions") => true,
+        _ => functions::node_function(module, member),
+    }
+}
 /// Every callable member a builtin module's API table names, in table order.
+/// Methods of the module's objects are spelled with a `%`.
 pub fn call_members(module: &str) -> Vec<&'static str> {
     let mut members = Vec::new();
     for api in apis() {
-        if api.module == module && api.access == Access::Call && !members.contains(&api.member) {
+        if api.module == module
+            && api.access == Access::Call
+            && !api.member.starts_with('%')
+            && !members.contains(&api.member)
+        {
             members.push(api.member);
         }
     }
     members
+}
+const NODE_VALUES: &str = include_str!("builtins/node_values.txt");
+
+/// The members Node's module has, in Node's order. See the generated table for
+/// the spelling.
+pub fn node_exports(module: &str) -> Option<&'static str> {
+    node_exports::EXPORTS
+        .iter()
+        .find(|(name, _)| *name == module)
+        .map(|(_, members)| *members)
+}
+/// The recorded constant objects of a module, in the generated text form.
+pub fn node_values(module: &str) -> std::string::String {
+    // Both file system modules export one constants object.
+    let module = if module == "fs/promises" { "fs" } else { module };
+    let mut selected = false;
+    let mut values = std::string::String::new();
+    for line in NODE_VALUES.lines() {
+        if let Some(path) = line.strip_prefix('[').and_then(|line| line.split(']').next()) {
+            selected = path == module
+                || path.strip_prefix(module).is_some_and(|rest| rest.starts_with('.'));
+        }
+        if selected && !line.is_empty() {
+            values.push_str(line);
+            values.push('\n');
+        }
+    }
+    values
+}
+/// Whether a module member is a constant with a natively known value.
+pub fn node_constant(module: &str, member: &str) -> bool {
+    match (module, member) {
+        ("os", "EOL" | "devNull") | ("zlib" | "fs/promises", "constants") => true,
+        ("fs/promises", _) => false,
+        ("zlib", _) if member.starts_with("Z_") => node_exports(module).is_some_and(|members| {
+            members.split(' ').any(|name| name.trim_matches(['-', '=']) == member)
+        }),
+        _ => node_values(module)
+            .lines()
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+            .any(|line| line.split_once('=').is_some_and(|(name, _)| name == member)),
+    }
+}
+/// Data members of a module that lower to a native read without arguments.
+pub fn property_members(module: &str) -> Vec<&'static str> {
+    apis()
+        .iter()
+        .filter(|api| {
+            api.module == module
+                && api.stage == Stage::NativePartial
+                && api.access == Access::Property
+                && api.operations.first().is_some_and(|operation| operation.args.is_empty())
+        })
+        .map(|api| api.member)
+        .collect()
 }
 pub fn entry(module: &str, member: &str) -> Option<&'static Api> {
     apis()
@@ -305,7 +362,7 @@ pub fn manifest() -> serde_json::Value {
     })).collect::<Vec<_>>();
     serde_json::json!({"schemaVersion": 1, "engine": "none", "fallback": false,
         "nodeOracle": "24.15.0", "bunOracle": null,
-        "scope": "Tracked native API families only; runtime-only entries are reuse candidates, planned entries are not supported. The Node compatibility census remains in internal/compatibility.",
+        "scope": "Tracked native API families only. Planned entries are not supported. The Node compatibility census remains in internal/compatibility.",
         "apis": apis(), "stringIntrinsics": strings})
 }
 

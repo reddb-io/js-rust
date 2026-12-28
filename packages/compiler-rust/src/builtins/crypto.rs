@@ -300,6 +300,13 @@ pub(super) fn apis() -> Vec<Api> {
                     Type::String,
                     "crypto_hash_digest_string_handle"
                 ),
+                // `.copy()` forks the running state.
+                call!(
+                    "crypto.hashCopy",
+                    [Type::CryptoHash],
+                    Type::CryptoHash,
+                    "crypto_hash_copy"
+                ),
                 // `.digest()` without an encoding returns the raw Buffer.
                 call!(
                     "crypto.hashDigestBuffer",

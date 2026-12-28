@@ -27,6 +27,15 @@ fn binary(op: &str, left: Expr, right: Expr, loc: &Loc) -> Expr {
     }
 }
 
+/// The name, pattern or reference that receives each value of a loop.
+fn loop_target(declaration: Node) -> Node {
+    if declaration.kind() == SyntaxKind::VariableDeclaration {
+        declaration.name()
+    } else {
+        declaration
+    }
+}
+
 fn iteration_requires_close(body: &[Stmt], nested_break_targets: usize) -> bool {
     body.iter().any(|stmt| match stmt {
         // A return from any nested loop still leaves the containing function.
@@ -136,155 +145,6 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    /// Statement-position `yield*` in an async generator drives the async
-    /// iterator protocol one promise at a time. Keeping this as ordinary
-    /// Await/Yield IR lets the existing async-generator continuation planner
-    /// retain the iterator and loop state across both suspension kinds.
-    pub(super) fn async_yield_star_statement(
-        &mut self,
-        statement: Node,
-    ) -> Result<Option<Vec<Stmt>>, String> {
-        if statement.kind() != SyntaxKind::ExpressionStatement {
-            return Ok(None);
-        }
-        let yield_node = statement.expression();
-        if yield_node.kind() != SyntaxKind::YieldExpression
-            || yield_node.asterisk_token().is_nil()
-            || !self.is_async_function
-        {
-            return Ok(None);
-        }
-        let Some(channels) = self.generator.clone() else {
-            return Ok(None);
-        };
-        let source_node = yield_node.expression();
-        // A public interface can structurally map AsyncGenerator to a record
-        // even though its live value implements Symbol.asyncIterator (the
-        // Recker response facade is one such boundary). Known synchronous
-        // iterables retain the ordinary YieldStar path; every other async-body
-        // delegate is checked by the async-iterator protocol at runtime.
-        if matches!(
-            self.ty(source_node),
-            Ok(Type::Generator { r#async: false, .. }
-                | Type::Array { .. }
-                | Type::Set { .. }
-                | Type::String)
-        ) {
-            return Ok(None);
-        }
-
-        let loc = self.loc(statement);
-        let source_value = self.expression(source_node)?;
-        let source = self.coerce(source_value, Type::Dyn, source_node)?;
-        let iterator = self.iteration_local("yield* async iterator", Type::Dyn, false);
-        let active = self.iteration_local("yield* async iterator active", Type::Bool, true);
-        let step = self.iteration_local("yield* async iterator step", Type::Dyn, false);
-
-        let next = Expr::DynInvoke {
-            recv: Box::new(read(&iterator, &loc)),
-            method: "next".into(),
-            callee_name: "AsyncIterator.next".into(),
-            optional: false,
-            args: vec![],
-            r#type: Type::Dyn,
-            loc: loc.clone(),
-        };
-        let awaited = Expr::Await {
-            value: Box::new(self.coerce(
-                next,
-                Type::Promise {
-                    inner: Box::new(Type::Dyn),
-                },
-                yield_node,
-            )?),
-            r#type: Type::Dyn,
-            loc: loc.clone(),
-        };
-        let done_value = self.dynamic_get(
-            yield_node,
-            read(&step, &loc),
-            Expr::StrLit {
-                value: "done".into(),
-                r#type: Type::String,
-                loc: loc.clone(),
-            },
-        );
-        let done = self.coerce(done_value, Type::Bool, yield_node)?;
-        let item_value = self.dynamic_get(
-            yield_node,
-            read(&step, &loc),
-            Expr::StrLit {
-                value: "value".into(),
-                r#type: Type::String,
-                loc: loc.clone(),
-            },
-        );
-        let item = self.coerce(item_value, channels.yield_type.clone(), yield_node)?;
-        let resume_type = if channels.next_type == Type::Undefined {
-            Type::Void
-        } else {
-            channels.next_type
-        };
-        let loop_body = vec![
-            Stmt::VarDecl {
-                local_id: step.id,
-                init: awaited,
-                loc: loc.clone(),
-            },
-            Stmt::If {
-                cond: done,
-                then: vec![Stmt::Assign {
-                    local_id: active.id.clone(),
-                    value: Expr::BoolLit {
-                        value: false,
-                        r#type: Type::Bool,
-                        loc: loc.clone(),
-                    },
-                    initializes_global: false,
-                    loc: loc.clone(),
-                }],
-                else_: Some(vec![Stmt::Expression {
-                    expr: Expr::Yield {
-                        value: Box::new(item),
-                        r#type: resume_type,
-                        loc: loc.clone(),
-                    },
-                    loc: loc.clone(),
-                }]),
-                loc: loc.clone(),
-            },
-        ];
-        Ok(Some(vec![Stmt::Block {
-            body: vec![
-                Stmt::VarDecl {
-                    local_id: iterator.id,
-                    init: Expr::LibCall {
-                        r#fn: "dyn.asyncIterator".into(),
-                        args: vec![source],
-                        r#type: Type::Dyn,
-                        loc: loc.clone(),
-                    },
-                    loc: loc.clone(),
-                },
-                Stmt::VarDecl {
-                    local_id: active.id.clone(),
-                    init: Expr::BoolLit {
-                        value: true,
-                        r#type: Type::Bool,
-                        loc: loc.clone(),
-                    },
-                    loc: loc.clone(),
-                },
-                Stmt::While {
-                    cond: read(&active, &loc),
-                    body: loop_body,
-                    loc: loc.clone(),
-                },
-            ],
-            loc,
-        }]))
-    }
-
     /// Whether a JavaScript loop body assigns to a name its head declares.
     fn loop_binding_reassigned(&mut self, pattern: Node, body: Node) -> bool {
         if !parameter_abi::is_javascript(pattern) {
@@ -371,7 +231,16 @@ impl Lowerer<'_> {
         item: Expr,
         mutable: bool,
     ) -> Result<Vec<Stmt>, String> {
-        self.validate_object_iteration_pattern(pattern)?;
+        if self.validate_object_iteration_pattern(pattern).is_err() {
+            return self.destructure(
+                pattern,
+                item,
+                destructuring::Target::Declare {
+                    mutable,
+                    module: false,
+                },
+            );
+        }
         let source = self.iteration_local("iteration item", item.ty(), false);
         let mut body = vec![Stmt::VarDecl {
             local_id: source.id.clone(),
@@ -484,10 +353,7 @@ impl Lowerer<'_> {
             }
             declarations[0].name()
         } else {
-            return Err(self.refuse(
-                head,
-                "for-in assignment targets other than an identifier are not ported",
-            ));
+            head
         };
 
         let value = self.expression(node.expression())?;
@@ -538,6 +404,8 @@ impl Lowerer<'_> {
                 init: key_value,
                 loc: loc.clone(),
             }]
+        } else if binding_node.kind() != SyntaxKind::Identifier {
+            self.write_target(binding_node, key_value)?
         } else {
             let symbol = self.symbol(binding_node);
             let binding = self.binding(binding_node)?;
@@ -590,7 +458,7 @@ impl Lowerer<'_> {
                         Stmt::VarDecl {
                             local_id: keys.id,
                             init: Expr::LibCall {
-                                r#fn: "dyn.objKeys".into(),
+                                r#fn: "dyn.forInKeys".into(),
                                 args: vec![read(&source, &loc)],
                                 r#type: Type::Dyn,
                                 loc: loc.clone(),
@@ -619,44 +487,21 @@ impl Lowerer<'_> {
     pub(super) fn for_of_statement(&mut self, node: Node) -> Result<Vec<Stmt>, String> {
         let asynchronous = !node.await_modifier().is_nil();
         let head = node.initializer();
-        let hoisted = head.kind() == SyntaxKind::VariableDeclarationList
-            && !head.flags().intersects(NodeFlags::LET | NodeFlags::CONST);
-        if head.kind() != SyntaxKind::VariableDeclarationList
-            || (hoisted && (!parameter_abi::is_javascript(node) || asynchronous))
-        {
-            return Err(self.refuse(head, "for-of requires a lexical let/const binding or a synchronous JavaScript var binding"));
-        }
-        let declarations = head.declarations().nodes().into_iter().collect::<Vec<_>>();
-        if declarations.len() != 1
-            || !matches!(
-                declarations[0].name().kind(),
-                SyntaxKind::Identifier
-                    | SyntaxKind::ArrayBindingPattern
-                    | SyntaxKind::ObjectBindingPattern
-            )
-            || !declarations[0].initializer().is_nil()
-            || !declarations[0].type_().is_nil()
-        {
-            return Err(self.refuse(
-                head,
-                "for-of requires one identifier or flat array/object binding",
-            ));
-        }
-        let declaration = declarations[0];
-        if declaration.name().kind() == SyntaxKind::ArrayBindingPattern {
-            self.validate_array_pattern(declaration.name())?;
-        }
+        let declaration = if head.kind() == SyntaxKind::VariableDeclarationList {
+            let declarations = head.declarations().nodes().into_iter().collect::<Vec<_>>();
+            if declarations.len() != 1
+                || !declarations[0].initializer().is_nil()
+                || !declarations[0].type_().is_nil()
+            {
+                return Err(self.refuse(head, "for-of requires one binding without annotation"));
+            }
+            declarations[0]
+        } else {
+            head
+        };
         let loc = self.loc(node);
-        let stream_snapshot = asynchronous && self.fs_read_stream_origin(node.expression());
         let process_stdin = asynchronous && self.process_member(node.expression(), "stdin");
         let expression_type = self.checker.get_type_at_location(node.expression());
-        if hoisted {
-            if declaration.name().kind() != SyntaxKind::Identifier || !self.checker.is_array_type(expression_type) {
-                return Err(self.refuse(head, "var for-of requires an identifier and array source"));
-            }
-            let source = self.expression(node.expression())?;
-            return self.erased_for_of(node, declaration, head, source);
-        }
         let web_stream = asynchronous && self.web_stream_owning_type(expression_type);
         if !asynchronous
             && let Some(source) = self.set_iterator_source(node.expression())?
@@ -678,7 +523,7 @@ impl Lowerer<'_> {
         } else {
             self.primitive_operand(node.expression())?
         };
-        if asynchronous && !stream_snapshot {
+        if asynchronous {
             return self.erased_for_await(
                 node,
                 declaration,
@@ -747,6 +592,9 @@ impl Lowerer<'_> {
         }
         if let Type::Set { elem } = value.ty() {
             return self.set_for_of(node, declaration, head, value, *elem);
+        }
+        if !head.flags().intersects(NodeFlags::LET | NodeFlags::CONST) {
+            return self.erased_for_of(node, declaration, head, value);
         }
         if let Type::Generator {
             r#async: false,
@@ -839,7 +687,6 @@ impl Lowerer<'_> {
                     (read(&binding, &self.loc(pattern)), (*yield_type).clone()),
                     mutable,
                     false,
-                    None,
                 )?
             } else if pattern.kind() == SyntaxKind::Identifier {
                 let symbol = self.symbol(pattern);
@@ -895,7 +742,10 @@ impl Lowerer<'_> {
         if matches!(value.ty(), Type::Dyn | Type::Union { .. }) {
             return self.erased_for_of(node, declaration, head, value);
         }
-        if matches!(value.ty(), Type::Object { .. }) {
+        // JavaScript iterates whatever the value's own iterator yields.
+        let iterator_record = parameter_abi::is_javascript(node)
+            && matches!(value.ty(), Type::Record { shape_id } if !self.records[shape_id].tuple);
+        if iterator_record || matches!(value.ty(), Type::Object { .. }) {
             self.materialize_erased_symbol_methods(&value.ty())?;
             let value = self.coerce(value, Type::Dyn, node.expression())?;
             return self.erased_for_of(node, declaration, head, value);
@@ -1021,7 +871,6 @@ impl Lowerer<'_> {
                 (item, element.clone()),
                 !head.flags().intersects(NodeFlags::CONST),
                 false,
-                None,
             )?
         } else {
             let binding = self.iteration_local(
@@ -1110,6 +959,10 @@ impl Lowerer<'_> {
         }
         let loc = self.loc(node);
         let source = self.coerce(value, Type::Dyn, node.expression())?;
+        // An ordinary iterable takes part too: `next` awaits its items.
+        let iterable = self.iteration_local("async iterable", Type::Dyn, false);
+        let synchronous = self.iteration_local("sync iterable", Type::Bool, false);
+        let settles = !process_stdin && !web_stream;
         let iterator = self.iteration_local("async iterator", Type::Dyn, false);
         let active = self.iteration_local("async iterator active", Type::Bool, true);
         let item_type = if process_stdin {
@@ -1119,10 +972,10 @@ impl Lowerer<'_> {
         };
         let step = self.iteration_local("async iterator step", item_type.clone(), false);
         let binding = self.iteration_local(
-            if declaration.name().kind() == SyntaxKind::Identifier {
-                declaration.name().text()
+            if loop_target(declaration).kind() == SyntaxKind::Identifier {
+                loop_target(declaration).text()
             } else {
-                "async iterator value".into()
+                "async iterator value"
             },
             item_type.clone(),
             !head.flags().intersects(NodeFlags::CONST),
@@ -1132,7 +985,10 @@ impl Lowerer<'_> {
         let saved_var_types = self.var_types.clone();
         let stable_facts = self.immutable_var_facts();
         self.var_defined = stable_facts.clone();
-        let mut binding_body = match declaration.name().kind() {
+        let mut binding_body = match loop_target(declaration).kind() {
+            _ if !head.flags().intersects(NodeFlags::LET | NodeFlags::CONST) => {
+                self.write_target(loop_target(declaration), read(&binding, &loc))?
+            }
             SyntaxKind::ObjectBindingPattern => self.bind_object_iteration(
                 declaration.name(),
                 read(&binding, &loc),
@@ -1143,7 +999,6 @@ impl Lowerer<'_> {
                 (read(&binding, &loc), Type::Dyn),
                 !head.flags().intersects(NodeFlags::CONST),
                 false,
-                None,
             )?,
             SyntaxKind::Identifier => {
                 let symbol = self.symbol(declaration.name());
@@ -1207,8 +1062,18 @@ impl Lowerer<'_> {
             let promise_type = Type::Promise {
                 inner: Box::new(Type::Dyn),
             };
+            let next = if settles {
+                Expr::LibCall {
+                    r#fn: "dyn.forAwaitNext".into(),
+                    args: vec![read(&iterator, &loc), read(&synchronous, &loc)],
+                    r#type: promise_type,
+                    loc: loc.clone(),
+                }
+            } else {
+                self.coerce(next, promise_type, node)?
+            };
             let awaited = Expr::Await {
-                value: Box::new(self.coerce(next, promise_type, node)?),
+                value: Box::new(next),
                 r#type: Type::Dyn,
                 loc: loc.clone(),
             };
@@ -1265,13 +1130,24 @@ impl Lowerer<'_> {
         } else {
             Stmt::Expression {
                 expr: Expr::Await {
-                    value: Box::new(Expr::Intrinsic {
-                        name: "promise.resolve".into(),
-                        args: vec![close_call],
-                        r#type: Type::Promise {
-                            inner: Box::new(Type::Dyn),
-                        },
-                        loc: loc.clone(),
+                    value: Box::new(if settles {
+                        Expr::LibCall {
+                            r#fn: "dyn.forAwaitClose".into(),
+                            args: vec![read(&iterator, &loc), read(&synchronous, &loc)],
+                            r#type: Type::Promise {
+                                inner: Box::new(Type::Dyn),
+                            },
+                            loc: loc.clone(),
+                        }
+                    } else {
+                        Expr::Intrinsic {
+                            name: "promise.resolve".into(),
+                            args: vec![close_call],
+                            r#type: Type::Promise {
+                                inner: Box::new(Type::Dyn),
+                            },
+                            loc: loc.clone(),
+                        }
                     }),
                     r#type: Type::Dyn,
                     loc: loc.clone(),
@@ -1315,11 +1191,12 @@ impl Lowerer<'_> {
         if !returning {
             close_iteration_breaks(&mut source_body, 0, &break_close);
         }
-        let mut present = vec![Stmt::VarDecl {
+        let mut present = Vec::new();
+        present.push(Stmt::VarDecl {
             local_id: binding.id,
             init: item,
             loc: loc.clone(),
-        }];
+        });
         present.append(&mut binding_body);
         present.extend(source_body);
         let caught = self.iteration_local("async iterator body error", Type::Caught, false);
@@ -1432,8 +1309,28 @@ impl Lowerer<'_> {
         } else {
             iteration
         };
-        Ok(vec![Stmt::Block {
-            body: vec![
+        let mut body = Vec::new();
+        let source = if settles {
+            body.push(Stmt::VarDecl {
+                local_id: iterable.id.clone(),
+                init: source,
+                loc: loc.clone(),
+            });
+            body.push(Stmt::VarDecl {
+                local_id: synchronous.id.clone(),
+                init: Expr::LibCall {
+                    r#fn: "dyn.forAwaitSync".into(),
+                    args: vec![read(&iterable, &loc)],
+                    r#type: Type::Bool,
+                    loc: loc.clone(),
+                },
+                loc: loc.clone(),
+            });
+            read(&iterable, &loc)
+        } else {
+            source
+        };
+        body.extend([
                 Stmt::VarDecl {
                     local_id: iterator.id,
                     init: if process_stdin {
@@ -1450,7 +1347,7 @@ impl Lowerer<'_> {
                         }
                     } else {
                         Expr::LibCall {
-                            r#fn: "dyn.asyncIterator".into(),
+                            r#fn: "dyn.forAwaitIterator".into(),
                             args: vec![source],
                             r#type: Type::Dyn,
                             loc: loc.clone(),
@@ -1468,9 +1365,8 @@ impl Lowerer<'_> {
                     loc: loc.clone(),
                 },
                 iteration,
-            ],
-            loc,
-        }])
+        ]);
+        Ok(vec![Stmt::Block { body, loc }])
     }
 
     fn set_for_of(
@@ -1567,7 +1463,9 @@ impl Lowerer<'_> {
             },
         ];
         let mutable = !head.flags().intersects(NodeFlags::CONST);
-        if declaration.name().kind() == SyntaxKind::ObjectBindingPattern {
+        if !head.flags().intersects(NodeFlags::LET | NodeFlags::CONST) {
+            body.extend(self.write_target(loop_target(declaration), item)?);
+        } else if declaration.name().kind() == SyntaxKind::ObjectBindingPattern {
             body.extend(self.bind_object_iteration(declaration.name(), item, mutable)?);
         } else if declaration.name().kind() == SyntaxKind::ArrayBindingPattern {
             body.extend(self.bind_sequence_pattern_value(
@@ -1575,7 +1473,6 @@ impl Lowerer<'_> {
                 (item, element.clone()),
                 mutable,
                 false,
-                None,
             )?);
         } else {
             let binding = self.iteration_local(declaration.name().text(), element.clone(), mutable);
@@ -1641,6 +1538,7 @@ impl Lowerer<'_> {
                 expr: Expr::DynIterN {
                     value: Box::new(read(&source, &loc)),
                     count: 0,
+                    message: None,
                     r#type: Type::Dyn,
                     loc: loc.clone(),
                 },
@@ -1698,7 +1596,7 @@ impl Lowerer<'_> {
         let saved_var_types = self.var_types.clone();
         let stable_facts = self.immutable_var_facts();
         self.var_defined = stable_facts.clone();
-        let pattern = declaration.name();
+        let pattern = loop_target(declaration);
         let mutable = !head.flags().intersects(NodeFlags::CONST);
         let binding = self.iteration_local(
             if pattern.kind() == SyntaxKind::Identifier {
@@ -1709,23 +1607,14 @@ impl Lowerer<'_> {
             Type::Dyn,
             mutable,
         );
-        let pattern_body = if pattern.kind() == SyntaxKind::ObjectBindingPattern {
+        let pattern_body = if !head.flags().intersects(NodeFlags::LET | NodeFlags::CONST) {
+            // Every iteration writes the same cell. Closures and reads after
+            // the loop must see that cell, including empty loops.
+            self.write_target(pattern, read(&binding, &loc))?
+        } else if pattern.kind() == SyntaxKind::ObjectBindingPattern {
             self.bind_object_iteration(pattern, read(&binding, &loc), mutable)?
         } else if pattern.kind() == SyntaxKind::ArrayBindingPattern {
-            self.bind_sequence_pattern(pattern, read(&binding, &loc), mutable, false, None)?
-        } else if !head.flags().intersects(NodeFlags::LET | NodeFlags::CONST) {
-            // Every iteration writes the same hoisted cell. Closures and
-            // reads after the loop must see that cell, including empty loops.
-            let local = self.binding(pattern)?;
-            let value = self.coerce(read(&binding, &loc), local.r#type.clone(), pattern)?;
-            let symbol = self.symbol(pattern);
-            self.var_assignment_fact(symbol, &value);
-            vec![Stmt::Assign {
-                local_id: local.id,
-                initializes_global: false,
-                value,
-                loc: loc.clone(),
-            }]
+            self.bind_sequence_pattern(pattern, read(&binding, &loc), mutable, false)?
         } else {
             let symbol = self.symbol(pattern);
             self.bindings.insert(symbol, binding.clone());

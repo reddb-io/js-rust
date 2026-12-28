@@ -1,12 +1,10 @@
-// Node's internal zlib binding (ssh2: `createInflate()._handle.constructor`)
-// over the runtime's streaming deflate/inflate handle, plus `zlib.constants`
-// and `createInflate`/`createDeflate` objects whose `_handle` is an
-// initialized handle. Their stream methods (write/pipe/on...) are not ported
-// and throw JSR1031.
+// Node's internal zlib binding (`zlib.createInflate()._handle`), the options
+// of the zlib streams and functions, and `zlib.constants`.
 struct NativeZlibState {
     handle: runtime::JsZlibHandle,
     props: runtime::Gc<NativeRecordData>,
     write_state: NativeValue,
+    callback: NativeValue,
 }
 
 impl runtime::Trace for NativeZlibState {
@@ -14,12 +12,14 @@ impl runtime::Trace for NativeZlibState {
         tracer.edge(&self.handle);
         tracer.edge(&self.props);
         self.write_state.trace_native(tracer);
+        self.callback.trace_native(tracer);
     }
 }
 
 impl runtime::ClearEdges for NativeZlibState {
     fn clear_edges(&mut self) {
         self.write_state = NativeValue::Undefined;
+        self.callback = NativeValue::Undefined;
     }
 }
 
@@ -28,21 +28,18 @@ enum NativeZlib {
     HandleClass,
     Handle(runtime::Gc<NativeZlibState>),
     Method(runtime::Gc<NativeZlibState>, u8),
-    StreamRefused(u8),
 }
 
 impl NativeTrace for NativeZlib {
     fn trace_native(&self, tracer: &mut runtime::Tracer<'_>) {
         match self {
             NativeZlib::Handle(state) | NativeZlib::Method(state, _) => tracer.edge(state),
-            NativeZlib::HandleClass | NativeZlib::StreamRefused(_) => {}
+            NativeZlib::HandleClass => {}
         }
     }
 }
 
 const NATIVE_ZLIB_HANDLE_METHODS: [&str; 7] = ["write", "writeSync", "close", "init", "params", "reset", "jsref"];
-const NATIVE_ZLIB_STREAM_METHODS: [&str; 10] =
-    ["write", "end", "pipe", "on", "once", "flush", "params", "close", "destroy", "removeListener"];
 
 thread_local! {
     static NATIVE_ZLIB_CONSTANTS_OBJECT: std::cell::RefCell<Option<NativeValue>> = const { std::cell::RefCell::new(None) };
@@ -75,7 +72,6 @@ fn native_zlib_same(left: &NativeZlib, right: &NativeZlib) -> bool {
         (NativeZlib::HandleClass, NativeZlib::HandleClass) => true,
         (NativeZlib::Handle(a), NativeZlib::Handle(b)) => a.ptr_eq(b),
         (NativeZlib::Method(a, i), NativeZlib::Method(b, j)) => a.ptr_eq(b) && i == j,
-        (NativeZlib::StreamRefused(a), NativeZlib::StreamRefused(b)) => a == b,
         _ => false,
     }
 }
@@ -91,42 +87,132 @@ fn native_zlib_new_handle(mode: f64) -> NativeValue {
         handle: runtime::zlib_handle_new(mode),
         props,
         write_state: NativeValue::Undefined,
+        callback: NativeValue::Undefined,
     })))
 }
 
-/// `createInflate([options])` / `createDeflate([options])` (mode 2 / 1).
-fn native_zlib_create(mode: f64, options: NativeValue) -> NativeValue {
-    if !matches!(options, NativeValue::Undefined) {
-        runtime::throw_error_code("js-rust: zlib stream options are not ported".into(), "JSR1031");
-    }
-    let handle = native_zlib_new_handle(mode);
+/// A handle that is ready to work, as `new Zlib(mode)` and `init` leave it.
+fn native_zlib_open_handle(
+    settings: runtime::ZlibSettings,
+    write_state: NativeValue,
+    callback: NativeValue,
+) -> NativeValue {
+    let handle = native_zlib_new_handle(f64::from(settings.mode));
     if let NativeValue::Zlib(NativeZlib::Handle(state)) = &handle {
-        // DEFLATE (1) and DEFLATERAW (5) start at Z_DEFAULT_COMPRESSION.
-        let level = if mode == 1.0 || mode == 5.0 { -1.0 } else { 0.0 };
         let native = state.with(|data| data.handle.clone());
-        runtime::zlib_handle_init(&native, 15.0, level, 8.0, 0.0);
-        // The stream installs its error callback on the handle.
-        let props = state.with(|data| data.props.clone());
-        native_record_set(&props, runtime::string("onerror"), NativeValue::Undefined);
+        runtime::zlib_handle_init(&native, settings);
+        state.with_mut(|data| {
+            data.write_state = write_state;
+            data.callback = callback;
+        });
     }
-    let mut entries = vec![(runtime::string("_handle"), handle)];
-    for (index, name) in NATIVE_ZLIB_STREAM_METHODS.iter().enumerate() {
-        entries.push((runtime::string(name), NativeValue::Zlib(NativeZlib::StreamRefused(index as u8))));
-    }
-    NativeValue::Object(runtime::Gc::new(NativeMap {
-        null_prototype: false,
-        symbol_properties: None,
-        entries,
-        hash_index: NativeHashIndex::default(),
-    }))
+    handle
 }
 
-fn native_zlib_create_inflate(options: NativeValue) -> NativeValue {
-    native_zlib_create(2.0, options)
+/// The options of the zlib streams and of the one-shot functions.
+struct NativeZlibOptions {
+    settings: runtime::ZlibSettings,
+    chunk_size: f64,
+    flush: f64,
+    finish_flush: f64,
+    max_output: f64,
+    info: NativeValue,
+    rejects_garbage: bool,
 }
-
-fn native_zlib_create_deflate(options: NativeValue) -> NativeValue {
-    native_zlib_create(1.0, options)
+fn native_zlib_too_large(most: f64) -> ! {
+    runtime::throw_range_error_code(
+        format!("Cannot create a Buffer larger than {most} bytes"),
+        "ERR_BUFFER_TOO_LARGE",
+    )
+}
+fn native_zlib_out_of_range(name: &str, expected: &str, value: &NativeValue) -> ! {
+    runtime::throw_range_error_code(
+        format!(
+            "The value of \"{name}\" is out of range. It must be {expected}. Received {}",
+            native_util_inspect(std::slice::from_ref(value))
+        ),
+        "ERR_OUT_OF_RANGE",
+    )
+}
+/// `validateFiniteNumber`: `None` for `undefined` and `NaN`.
+fn native_zlib_finite(name: &str, value: &NativeValue) -> Option<f64> {
+    match value {
+        NativeValue::Undefined => None,
+        NativeValue::Number(number) if number.is_nan() => None,
+        NativeValue::Number(number) if number.is_finite() => Some(*number),
+        NativeValue::Number(_) => native_zlib_out_of_range(name, "a finite number", value),
+        _ => native_fs_invalid(name, "of type number", value),
+    }
+}
+/// `checkRangesOrGetDefault`.
+fn native_zlib_range(name: &str, value: &NativeValue, lower: f64, upper: f64) -> Option<f64> {
+    let number = native_zlib_finite(name, value)?;
+    if number < lower || number > upper {
+        native_zlib_out_of_range(name, &format!(">= {lower} and <= {upper}"), value);
+    }
+    Some(number)
+}
+/// Checks the options in the order of Node.
+fn native_zlib_options(mode: u8, options: &NativeValue) -> NativeZlibOptions {
+    const LARGEST: f64 = 9_007_199_254_740_991.0;
+    let mut checked = NativeZlibOptions {
+        settings: runtime::ZlibSettings::new(mode),
+        chunk_size: 16384.0,
+        flush: 0.0,
+        finish_flush: 4.0,
+        max_output: LARGEST,
+        info: NativeValue::Undefined,
+        rejects_garbage: false,
+    };
+    if !native_value_test(options, "truthy") {
+        return checked;
+    }
+    let option = |name: &str| native_value_get(options.clone(), runtime::string(name));
+    let range = |name: &str, lower: f64, upper: f64| {
+        native_zlib_range(&format!("options.{name}"), &option(name), lower, upper)
+    };
+    let settings = &mut checked.settings;
+    let window = option("windowBits");
+    let from_stream = matches!(window, NativeValue::Undefined | NativeValue::Null)
+        || matches!(window, NativeValue::Number(0.0));
+    if from_stream && matches!(mode, 2 | 4 | 7) {
+        settings.window_bits = 0;
+    } else {
+        let smallest = if mode == 3 { 9.0 } else { 8.0 };
+        // Raw deflate has no window of 256 bytes.
+        let window = match window {
+            NativeValue::Number(8.0) if mode == 5 => Some(9.0),
+            window => native_zlib_range("options.windowBits", &window, smallest, 15.0),
+        };
+        settings.window_bits = window.map_or(15, |bits| bits as i32);
+    }
+    settings.level = range("level", -1.0, 9.0).map_or(-1, |level| level as i32);
+    settings.mem_level = range("memLevel", 1.0, 9.0).map_or(8, |level| level as i32);
+    settings.strategy = range("strategy", 0.0, 4.0).map_or(0, |strategy| strategy as i32);
+    settings.dictionary = match option("dictionary") {
+        NativeValue::Undefined => None,
+        dictionary => Some(native_file_handle_bytes(dictionary.clone()).unwrap_or_else(|| {
+            native_fs_invalid(
+                "options.dictionary",
+                "an instance of Buffer, TypedArray, DataView, or ArrayBuffer",
+                &dictionary,
+            )
+        })),
+    }
+    .filter(|dictionary| runtime::bytes_len(dictionary) > 0.0);
+    let chunk_size = option("chunkSize");
+    if let Some(size) = native_zlib_finite("options.chunkSize", &chunk_size) {
+        if size < 64.0 {
+            native_zlib_out_of_range("options.chunkSize", ">= 64", &chunk_size);
+        }
+        checked.chunk_size = size;
+    }
+    checked.flush = range("flush", 0.0, 5.0).unwrap_or(0.0);
+    checked.finish_flush = range("finishFlush", 0.0, 5.0).unwrap_or(4.0);
+    checked.max_output = range("maxOutputLength", 1.0, LARGEST).unwrap_or(LARGEST);
+    checked.info = option("info");
+    checked.rejects_garbage = matches!(option("rejectGarbageAfterEnd"), NativeValue::Boolean(true));
+    checked
 }
 
 fn native_zlib_construct(zlib: &NativeZlib, args: Vec<NativeValue>) -> Option<NativeValue> {
@@ -165,10 +251,6 @@ fn native_zlib_get(zlib: &NativeZlib, key: &runtime::JsString) -> NativeValue {
             "name" => NativeValue::String(runtime::string(NATIVE_ZLIB_HANDLE_METHODS[*index as usize])),
             _ => NativeValue::Undefined,
         },
-        NativeZlib::StreamRefused(index) => match key.well_formed_utf8().unwrap_or("") {
-            "name" => NativeValue::String(runtime::string(NATIVE_ZLIB_STREAM_METHODS[*index as usize])),
-            _ => NativeValue::Undefined,
-        },
     }
 }
 
@@ -188,93 +270,100 @@ fn native_zlib_own_keys(zlib: &NativeZlib) -> Vec<runtime::JsString> {
     }
 }
 
-fn native_zlib_call(zlib: NativeZlib, args: Vec<NativeValue>) -> NativeValue {
-    let arg = |index: usize| args.get(index).cloned().unwrap_or(NativeValue::Undefined);
-    let number = |index: usize| native_compare_number(&arg(index));
-    match zlib {
-        NativeZlib::HandleClass => {
-            runtime::throw_type_error("Class constructor Zlib cannot be invoked without 'new'".into())
+/// What a step of the codec ended with: the space it left goes to the state
+/// that JavaScript reads, an error to `onerror`.
+fn native_zlib_written(
+    state: &runtime::Gc<NativeZlibState>,
+    outcome: Result<(f64, f64), runtime::ZlibFailure>,
+) -> bool {
+    match outcome {
+        Ok((output, input)) => {
+            let write_state = state.with(|data| data.write_state.clone());
+            native_value_set(write_state.clone(), runtime::string("0"), NativeValue::Number(output));
+            native_value_set(write_state, runtime::string("1"), NativeValue::Number(input));
+            true
         }
-        NativeZlib::Handle(_) => runtime::throw_type_error("value is not a function".into()),
-        NativeZlib::StreamRefused(index) => runtime::throw_error_code(
-            format!(
-                "js-rust: zlib stream method {} is not ported (use the synchronous zlib APIs)",
-                NATIVE_ZLIB_STREAM_METHODS[index as usize]
-            ),
-            "JSR1031",
-        ),
-        NativeZlib::Method(state, index) => {
-            let handle = state.with(|data| data.handle.clone());
-            match NATIVE_ZLIB_HANDLE_METHODS[index as usize] {
-                "init" => {
-                    // init(windowBits, level, memLevel, strategy, writeState,
-                    //      processCallback, dictionary)
-                    if !matches!(arg(6), NativeValue::Undefined) {
-                        runtime::throw_error_code("js-rust: zlib handle dictionaries are not ported".into(), "JSR1031");
-                    }
-                    runtime::zlib_handle_init(&handle, number(0), number(1), number(2), number(3));
-                    state.with_mut(|data| data.write_state = arg(4));
-                    NativeValue::Undefined
-                }
-                "writeSync" => {
-                    // writeSync(flush, in, in_off, in_len, out, out_off, out_len)
-                    let input = native_value_bytes(&arg(1)).unwrap_or_else(|| runtime::bytes_empty());
-                    let Some(output) = native_value_bytes(&arg(4)) else {
-                        runtime::throw_type_error("zlib handle output must be a Buffer".into());
-                    };
-                    match runtime::zlib_handle_write_sync(&handle, number(0), &input, number(2), number(3), &output, number(5), number(6)) {
-                        Ok((avail_out, avail_in)) => {
-                            let write_state = state.with(|data| data.write_state.clone());
-                            native_value_set(write_state.clone(), runtime::string("0"), NativeValue::Number(avail_out));
-                            native_value_set(write_state, runtime::string("1"), NativeValue::Number(avail_in));
-                        }
-                        Err((message, errno, code)) => {
-                            let receiver = NativeValue::Zlib(NativeZlib::Handle(state.clone()));
-                            let onerror = native_zlib_get(&NativeZlib::Handle(state.clone()), &runtime::string("onerror"));
-                            if native_value_is_function(&onerror) {
-                                native_value_call_with_this(
-                                    onerror,
-                                    receiver,
-                                    vec![
-                                        NativeValue::String(runtime::JsString::from(message)),
-                                        NativeValue::Number(errno),
-                                        NativeValue::String(runtime::JsString::from(code)),
-                                    ],
-                                    "zlib onerror",
-                                );
-                            }
-                        }
-                    }
-                    NativeValue::Undefined
-                }
-                "close" => {
-                    runtime::zlib_handle_close(&handle);
-                    NativeValue::Undefined
-                }
-                "reset" => {
-                    runtime::zlib_handle_reset(&handle);
-                    NativeValue::Undefined
-                }
-                "jsref" => NativeValue::Undefined,
-                other => runtime::throw_error_code(format!("js-rust: zlib handle {other} is not ported"), "JSR1031"),
+        Err(failure) => {
+            let handle = NativeZlib::Handle(state.clone());
+            let report = native_zlib_get(&handle, &runtime::string("onerror"));
+            if native_value_is_function(&report) {
+                let args = vec![
+                    NativeValue::String(runtime::JsString::from(failure.message)),
+                    NativeValue::Number(failure.errno),
+                    NativeValue::String(runtime::string(failure.code)),
+                ];
+                native_value_call_with_this(report, NativeValue::Zlib(handle), args, "zlib onerror");
             }
+            false
         }
     }
 }
 
-// Streaming gzip/brotli/zstd codecs are not ported (explicit refusals).
-fn native_zlib_gzip_refused(_options: NativeValue) -> NativeValue {
-    runtime::throw_error_code("js-rust: zlib.createGzip streams are not ported".to_owned(), "JSR1031")
+fn native_zlib_call(zlib: NativeZlib, args: Vec<NativeValue>) -> NativeValue {
+    let arg = |index: usize| args.get(index).cloned().unwrap_or(NativeValue::Undefined);
+    let number = |index: usize| native_compare_number(&arg(index));
+    let (state, index) = match zlib {
+        NativeZlib::Method(state, index) => (state, index),
+        NativeZlib::HandleClass => {
+            runtime::throw_type_error("Class constructor Zlib cannot be invoked without 'new'".into())
+        }
+        NativeZlib::Handle(_) => runtime::throw_type_error("value is not a function".into()),
+    };
+    let handle = state.with(|data| data.handle.clone());
+    match NATIVE_ZLIB_HANDLE_METHODS[index as usize] {
+        "init" => {
+            // init(windowBits, level, memLevel, strategy, writeState,
+            //      processCallback, dictionary)
+            let whole = |index: usize| number(index) as i32;
+            let settings = runtime::ZlibSettings {
+                window_bits: whole(0),
+                level: whole(1),
+                mem_level: whole(2),
+                strategy: whole(3),
+                dictionary: native_value_bytes(&arg(6)).filter(|bytes| runtime::bytes_len(bytes) > 0.0),
+                // The handle keeps the mode it was created with.
+                ..runtime::ZlibSettings::new(0)
+            };
+            runtime::zlib_handle_init(&handle, settings);
+            state.with_mut(|data| {
+                data.write_state = arg(4);
+                data.callback = arg(5);
+            });
+        }
+        name @ ("write" | "writeSync") => {
+            // write(flush, in, in_off, in_len, out, out_off, out_len)
+            let input = native_value_bytes(&arg(1)).unwrap_or_else(|| runtime::bytes_empty());
+            let Some(output) = native_value_bytes(&arg(4)) else {
+                runtime::throw_type_error("zlib handle output must be a Buffer".into());
+            };
+            let outcome = runtime::zlib_handle_write_sync(
+                &handle, number(0), &input, number(2), number(3), &output, number(5), number(6),
+            );
+            if name == "writeSync" {
+                native_zlib_written(&state, outcome);
+                return NativeValue::Undefined;
+            }
+            runtime::async_work(|| (), move |_| {
+                if native_zlib_written(&state, outcome) {
+                    let callback = state.with(|data| data.callback.clone());
+                    let handle = NativeValue::Zlib(NativeZlib::Handle(state));
+                    native_value_call_with_this(callback, handle, Vec::new(), "zlib callback");
+                }
+            });
+        }
+        "params" => {
+            if let Err(failure) = runtime::zlib_handle_params(&handle, number(0), number(1)) {
+                native_zlib_written(&state, Err(failure));
+            }
+        }
+        "close" => runtime::zlib_handle_close(&handle),
+        "reset" => runtime::zlib_handle_reset(&handle),
+        _ => {}
+    }
+    NativeValue::Undefined
 }
 
-fn native_zlib_gunzip_refused(_options: NativeValue) -> NativeValue {
-    runtime::throw_error_code("js-rust: zlib.createGunzip streams are not ported".to_owned(), "JSR1031")
-}
-
-fn native_zlib_unzip_refused(_options: NativeValue) -> NativeValue {
-    runtime::throw_error_code("js-rust: zlib.createUnzip streams are not ported".to_owned(), "JSR1031")
-}
-
+// The brotli and zstd codecs are not ported (explicit refusals).
 fn native_zlib_brotli_compress_refused(_options: NativeValue) -> NativeValue {
     runtime::throw_error_code("js-rust: zlib.createBrotliCompress streams are not ported".to_owned(), "JSR1031")
 }
@@ -289,13 +378,4 @@ fn native_zlib_zstd_compress_refused(_options: NativeValue) -> NativeValue {
 
 fn native_zlib_zstd_decompress_refused(_options: NativeValue) -> NativeValue {
     runtime::throw_error_code("js-rust: zlib.createZstdDecompress streams are not ported".to_owned(), "JSR1031")
-}
-
-
-fn native_zlib_create_inflate_raw(options: NativeValue) -> NativeValue {
-    native_zlib_create(6.0, options)
-}
-
-fn native_zlib_create_deflate_raw(options: NativeValue) -> NativeValue {
-    native_zlib_create(5.0, options)
 }

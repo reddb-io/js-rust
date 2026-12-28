@@ -91,6 +91,7 @@ impl Lowerer<'_> {
             fields: vec![],
             captures: vec![],
             methods: vec![],
+            static_names: vec![],
             method_names: vec!["valueOf".into()],
             symbol_methods: vec![],
             symbol_brand: None,

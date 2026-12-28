@@ -145,14 +145,189 @@ fn native_readable_stream_new(source: NativeValue, high_water_mark: f64) -> Nati
     runtime::web_stream_start(&stream, &started);
     NativeValue::WebBytesStream(stream)
 }
+/// A canonical array index property key.
+fn native_canonical_index(key: &runtime::JsString) -> Option<usize> {
+    let text = key.well_formed_utf8()?;
+    if text.is_empty()
+        || (text.len() > 1 && text.starts_with('0'))
+        || !text.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Integer-indexed reads and the view members of a `class X extends
+/// Uint8Array` instance come from its typed array.
+fn native_byte_subclass_get(value: &NativeValue, key: &runtime::JsString) -> Option<NativeValue> {
+    let index = native_canonical_index(key);
+    if index.is_none() {
+        let name = key.well_formed_utf8()?;
+        if !matches!(name, "length" | "byteLength" | "byteOffset")
+            || native_byte_subclass_declares(value, name)
+        {
+            return None;
+        }
+    }
+    let bytes = native_byte_subclass_bytes(value)?;
+    Some(match index {
+        Some(index) if index < runtime::bytes_len_usize(&bytes) => {
+            NativeValue::Number(runtime::bytes_get_usize(&bytes, index))
+        }
+        Some(_) => NativeValue::Undefined,
+        None => native_value_get(native_bytes_value(bytes), key.clone()),
+    })
+}
+
+/// Whether `method` on this instance is the typed array one it inherits.
+fn native_byte_subclass_inherits(value: &NativeValue, method: &str) -> bool {
+    matches!(value, NativeValue::Instance(_))
+        && matches!(
+            method,
+            "set" | "subarray" | "slice" | "fill" | "copyWithin" | "indexOf" | "includes" | "at"
+                | "join" | "toString"
+        )
+        && native_byte_subclass_bytes(value).is_some()
+        && !native_byte_subclass_declares(value, method)
+}
+
+/// Typed array methods inherited by a `class X extends Uint8Array` instance.
+/// `subarray` and `slice` construct the receiver's own class over the result,
+/// and the methods that return `this` keep the instance.
+fn native_byte_subclass_invoke(
+    recv: &NativeValue,
+    method: &str,
+    args: &[NativeValue],
+) -> Option<NativeValue> {
+    let bytes = native_byte_subclass_bytes(recv)?;
+    if matches!(method, "subarray" | "slice") {
+        let part = native_bytes_invoke(&bytes, method, args)
+            .and_then(|part| native_value_bytes(&part))?;
+        let constructor = native_value_get(recv.clone(), runtime::string("constructor"));
+        return Some(native_byte_subclass_species(
+            constructor,
+            NativeValue::ArrayBuffer(runtime::bytes_array_buffer(&part)),
+            NativeValue::Number(runtime::bytes_byte_offset(&part)),
+            NativeValue::Number(runtime::bytes_len(&part)),
+        ));
+    }
+    let value = match native_bytes_invoke(&bytes, method, args) {
+        Some(value) => value,
+        None => native_typed_invoke(&native_bytes_value(bytes), method, args)?,
+    };
+    Some(if matches!(method, "fill" | "copyWithin") {
+        recv.clone()
+    } else {
+        value
+    })
+}
+
+/// Integer-indexed writes reach the typed array; out of range ones are ignored.
+fn native_byte_subclass_set(
+    value: &NativeValue,
+    key: &runtime::JsString,
+    field: &NativeValue,
+) -> bool {
+    let Some(index) = native_canonical_index(key) else {
+        return false;
+    };
+    let Some(bytes) = native_byte_subclass_bytes(value) else {
+        return false;
+    };
+    let number = native_compare_number(field);
+    if index < runtime::bytes_len_usize(&bytes) {
+        runtime::bytes_set_usize(&bytes, index, number);
+    }
+    true
+}
+
+/// The `{ read, written }` result of `TextEncoder.prototype.encodeInto`.
+fn native_text_encode_into(
+    source: &runtime::JsString,
+    destination: &runtime::JsBytes<u8>,
+) -> NativeValue {
+    let (read, written) = runtime::text_encode_into(source, destination);
+    let mut entries = Vec::with_capacity(2);
+    js_data_set(&mut entries, runtime::string("read"), NativeValue::Number(read));
+    js_data_set(
+        &mut entries,
+        runtime::string("written"),
+        NativeValue::Number(written),
+    );
+    NativeValue::Object(runtime::Gc::new(NativeMap {
+        null_prototype: false,
+        symbol_properties: None,
+        entries,
+        hash_index: NativeHashIndex::default(),
+    }))
+}
+
+/// Reading an `AsyncLocalStorage` method as a value would need a bound native
+/// function; refuse loudly instead of yielding `undefined`.
+fn native_async_storage_read_guard(value: &NativeValue, key: &runtime::JsString) {
+    if native_async_storage_handle(value).is_some()
+        && matches!(
+            key.well_formed_utf8(),
+            Some("run" | "getStore" | "enterWith" | "exit" | "disable")
+        )
+    {
+        runtime::throw_error_code(
+            "js-rust JSR1031: an AsyncLocalStorage method read as a value is not ported".into(),
+            "JSR1031",
+        );
+    }
+}
+
+/// The context operations of an erased `AsyncLocalStorage`.
+fn native_async_storage_invoke(
+    handle: f64,
+    method: &str,
+    args: &[NativeValue],
+) -> Option<NativeValue> {
+    let argument = |index: usize| args.get(index).cloned().unwrap_or(NativeValue::Undefined);
+    Some(match method {
+        "getStore" => {
+            runtime::async_local_get::<NativeValue>(handle).unwrap_or(NativeValue::Undefined)
+        }
+        "enterWith" => {
+            runtime::async_local_enter_with::<NativeValue>(handle, argument(0));
+            NativeValue::Undefined
+        }
+        "run" => {
+            let callback = argument(1);
+            let rest = args.iter().skip(2).cloned().collect();
+            let _context = runtime::async_local_run::<NativeValue>(handle, argument(0));
+            native_value_call(callback, rest, "AsyncLocalStorage.run")
+        }
+        "exit" => {
+            let rest = args.iter().skip(1).cloned().collect();
+            let _context = runtime::async_local_exit::<NativeValue>(handle);
+            native_value_call(argument(0), rest, "AsyncLocalStorage.exit")
+        }
+        "disable" => {
+            runtime::async_local_disable::<NativeValue>(handle);
+            NativeValue::Undefined
+        }
+        _ => return None,
+    })
+}
+
 fn native_value_method(recv: NativeValue, method: &str) -> NativeValue {
     if native_map_subclass_storage(&recv, method).is_some() {
+        return recv;
+    }
+    if native_byte_subclass_inherits(&recv, method) {
+        return recv;
+    }
+    if matches!(method, "run" | "getStore" | "enterWith" | "exit" | "disable")
+        && native_async_storage_handle(&recv).is_some()
+    {
         return recv;
     }
     if native_dom_event_method(&recv, method) || native_emitter_method(&recv, method) {
         return recv;
     }
-    if native_value_is_async_generator(&recv) && matches!(method, "next" | "return") {
+    if native_value_is_async_generator(&recv) && matches!(method, "next" | "return" | "throw") {
         return recv;
     }
     if let Some(bytes) = native_value_bytes(&recv)
@@ -184,9 +359,6 @@ fn native_value_method(recv: NativeValue, method: &str) -> NativeValue {
         return value;
     }
     if native_value_is_set(&recv) && native_set_method_name(method) {
-        return recv;
-    }
-    if method == "destroy" && native_value_is_stream(&recv) {
         return recv;
     }
     if native_value_is_typed_map(&recv) && matches!(method, "get" | "set" | "has" | "delete" | "clear" | "keys" | "values" | "entries" | "forEach") {
@@ -285,6 +457,11 @@ fn native_value_invoke(
         let result = native_value_invoke(inner_holder, inner, method, args, name);
         return if method == "set" { recv } else { result };
     }
+    if let Some(handle) = native_async_storage_handle(&recv)
+        && let Some(value) = native_async_storage_invoke(handle, method, &args)
+    {
+        return value;
+    }
     // keys/values/entries/forEach on any erased Map representation.
     if matches!(method, "keys" | "values" | "entries" | "forEach")
         && let Some(cursor) = native_map_cursor(&recv)
@@ -306,6 +483,11 @@ fn native_value_invoke(
     }
     if let Some(bytes) = native_value_bytes(&recv)
         && let Some(value) = native_bytes_invoke(&bytes, method, &args)
+    {
+        return value;
+    }
+    if native_byte_subclass_inherits(&recv, method)
+        && let Some(value) = native_byte_subclass_invoke(&recv, method, &args)
     {
         return value;
     }
@@ -348,11 +530,6 @@ fn native_value_invoke(
         return NativeValue::Boolean(runtime::regex_test(regex, &text));
     }
     if let Some(value) = native_typed_map_invoke(&recv, method, &args) {
-        return value;
-    }
-    if method == "destroy"
-        && let Some(value) = native_value_stream_destroy(&recv, &args)
-    {
         return value;
     }
     if let Some(value) = native_set_invoke(&recv, method, &args) {

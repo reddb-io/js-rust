@@ -1,8 +1,128 @@
+/// Values past the dense prefix, reachable in index order.
+///
+/// The tree maps an index to a position in `values` instead of owning the
+/// value. The standard library's B-tree is thousands of functions per value
+/// type, and a program can have hundreds of array types; this way it is
+/// compiled once. Methods stay small for the same reason.
+struct SparseTail<T> {
+    positions: std::collections::BTreeMap<usize, usize>,
+    values: Vec<(usize, T)>,
+}
+
+impl<T> SparseTail<T> {
+    fn new() -> Self {
+        Self {
+            positions: std::collections::BTreeMap::new(),
+            values: Vec::new(),
+        }
+    }
+
+    fn contains(&self, index: usize) -> bool {
+        self.positions.contains_key(&index)
+    }
+
+    fn get(&self, index: usize) -> Option<&T> {
+        let position = *self.positions.get(&index)?;
+        Some(&self.values[position].1)
+    }
+
+    fn insert(&mut self, index: usize, value: T) {
+        if let Some(position) = self.positions.get(&index) {
+            self.values[*position].1 = value;
+        } else {
+            self.positions.insert(index, self.values.len());
+            self.values.push((index, value));
+        }
+    }
+
+    fn remove(&mut self, index: usize) -> Option<T> {
+        let position = self.positions.remove(&index)?;
+        let (_, value) = self.values.swap_remove(position);
+        if let Some((moved, _)) = self.values.get(position) {
+            self.positions.insert(*moved, position);
+        }
+        Some(value)
+    }
+
+    fn truncate(&mut self, length: usize) {
+        while let Some(index) = last_position(&self.positions) {
+            if index < length {
+                break;
+            }
+            self.remove(index);
+        }
+    }
+
+    /// Drop index zero and move every other value down by one.
+    fn shift(&mut self) {
+        self.remove(0);
+        shift_positions(&mut self.positions);
+        for (index, _) in &mut self.values {
+            *index -= 1;
+        }
+    }
+
+    /// The first value at `start` or later.
+    fn next(&self, start: usize) -> Option<(usize, &T)> {
+        let (index, position) = next_position(&self.positions, start)?;
+        Some((index, &self.values[position].1))
+    }
+
+    /// The last value at `limit` or earlier.
+    fn previous(&self, limit: usize) -> Option<(usize, &T)> {
+        let (index, position) = previous_position(&self.positions, limit)?;
+        Some((index, &self.values[position].1))
+    }
+}
+
+type SparsePositions = std::collections::BTreeMap<usize, usize>;
+type SparseIndices = std::collections::BTreeSet<usize>;
+
+fn last_position(positions: &SparsePositions) -> Option<usize> {
+    positions.keys().next_back().copied()
+}
+
+fn next_position(positions: &SparsePositions, start: usize) -> Option<(usize, usize)> {
+    let (index, position) = positions.range(start..).next()?;
+    Some((*index, *position))
+}
+
+fn previous_position(positions: &SparsePositions, limit: usize) -> Option<(usize, usize)> {
+    let (index, position) = positions.range(..=limit).next_back()?;
+    Some((*index, *position))
+}
+
+fn shift_positions(positions: &mut SparsePositions) {
+    *positions = std::mem::take(positions)
+        .into_iter()
+        .map(|(index, position)| (index - 1, position))
+        .collect();
+}
+
+fn shift_indices(indices: &mut SparseIndices) {
+    *indices = std::mem::take(indices)
+        .into_iter()
+        .filter_map(|index| index.checked_sub(1))
+        .collect();
+}
+
+fn slice_indices(indices: &SparseIndices, start: usize, end: usize) -> SparseIndices {
+    indices.range(start..end).map(|index| index - start).collect()
+}
+
+fn next_index(indices: &SparseIndices, start: usize) -> Option<usize> {
+    indices.range(start..).next().copied()
+}
+
+fn previous_index(indices: &SparseIndices, limit: usize) -> Option<usize> {
+    indices.range(..=limit).next_back().copied()
+}
+
 impl<T: ArrayElement> ArrayData<T> {
     fn stored_value(&self, index: usize) -> Option<&T> {
         self.elements
             .get(index)
-            .or_else(|| self.sparse.as_ref()?.tail_values.get(&index))
+            .or_else(|| self.sparse.as_ref()?.tail_values.get(index))
     }
 }
 
@@ -47,17 +167,13 @@ pub fn array_next_present<T: ArrayElement>(array: &JsArray<T>, start: f64) -> f6
         if index < sparse.states.len() {
             return index as f64;
         }
-        let undefined = sparse.tail_undefined.range(index..).next().copied();
-        let value = sparse
-            .tail_values
-            .range(index..)
-            .next()
-            .map(|(index, _)| *index);
-        undefined
-            .into_iter()
-            .chain(value)
-            .min()
-            .map_or(len, |index| index as f64)
+        let undefined = next_index(&sparse.tail_undefined, index);
+        let value = next_position(&sparse.tail_values.positions, index);
+        match (undefined, value) {
+            (Some(undefined), Some((value, _))) => undefined.min(value) as f64,
+            (Some(index), None) | (None, Some((index, _))) => index as f64,
+            (None, None) => len,
+        }
     })
 }
 
@@ -85,18 +201,13 @@ pub fn array_previous_present<T: ArrayElement>(array: &JsArray<T>, start: f64) -
         let prefix = (0..=limit.min(sparse.states.len().saturating_sub(1)))
             .rev()
             .find(|index| data.slot_state(*index) != ARRAY_HOLE);
-        let undefined = sparse.tail_undefined.range(..=limit).next_back().copied();
-        let value = sparse
-            .tail_values
-            .range(..=limit)
-            .next_back()
-            .map(|(index, _)| *index);
-        prefix
-            .into_iter()
-            .chain(undefined)
-            .chain(value)
-            .max()
-            .map_or(-1.0, |index| index as f64)
+        let undefined = previous_index(&sparse.tail_undefined, limit);
+        let value = previous_position(&sparse.tail_values.positions, limit).map(|(index, _)| index);
+        // `None` orders before every index.
+        match prefix.max(undefined).max(value) {
+            Some(index) => index as f64,
+            None => -1.0,
+        }
     })
 }
 
@@ -140,7 +251,7 @@ pub fn array_set<T: ArrayElement>(array: &JsArray<T>, index: f64, value: T) {
                 return;
             }
             for gap in stored..at {
-                if let Some(existing) = sparse.tail_values.remove(&gap) {
+                if let Some(existing) = sparse.tail_values.remove(gap) {
                     data.elements.push(existing);
                     sparse.states.push(ARRAY_VALUE);
                 } else {
@@ -154,7 +265,7 @@ pub fn array_set<T: ArrayElement>(array: &JsArray<T>, index: f64, value: T) {
             }
             data.elements.push(value);
             sparse.tail_undefined.remove(&at);
-            sparse.tail_values.remove(&at);
+            sparse.tail_values.remove(at);
             sparse.states.push(ARRAY_VALUE);
             sparse.length = length.max(at + 1);
         }
@@ -187,20 +298,22 @@ pub fn array_slice<T: ArrayElement>(array: &JsArray<T>, start: f64, end: f64) ->
         } else {
             (Vec::new(), Vec::new())
         };
-        let tail_undefined = sparse
-            .tail_undefined
-            .range(start.max(data.elements.len())..end)
-            .map(|index| index - start)
-            .collect();
-        let tail_values = sparse
-            .tail_values
-            .range(start.max(data.elements.len())..end)
-            .map(|(index, value)| (index - start, value.clone()))
-            .collect();
+        // Tail entries only exist past the stored elements, and `end` may lie
+        // before the first of them.
+        let tail_undefined = slice_indices(&sparse.tail_undefined, start, end);
+        let mut tail_values = SparseTail::new();
+        let mut next = start;
+        while let Some((index, value)) = sparse.tail_values.next(next) {
+            if index >= end {
+                break;
+            }
+            tail_values.insert(index - start, value.clone());
+            next = index + 1;
+        }
         let mut copy = ArrayData {
             elements,
             auxiliary: None,
-            properties: None,
+            properties: None, symbols: None,
             view: None,
             sparse: Some(Box::new(ArraySparse {
                 length: end - start,
@@ -227,7 +340,7 @@ pub fn array_includes_missing_by<T: ArrayElement>(
                 && data.sparse.as_ref().is_some_and(|sparse| {
                     sparse.states.contains(&ARRAY_UNDEFINED)
                         || sparse.states.contains(&ARRAY_HOLE)
-                        || sparse.length > sparse.states.len() + sparse.tail_values.len()
+                        || sparse.length > sparse.states.len() + sparse.tail_values.values.len()
                 })
         })
     {
@@ -243,25 +356,41 @@ pub fn array_own_index_keys<T: ArrayElement>(array: &JsArray<T>) -> Vec<JsString
         return view.own_index_keys();
     }
     array.with(|data| {
-        let mut indices = if let Some(view) = &data.view {
-            (0..view.len() as usize).collect::<Vec<_>>()
-        } else {
-            (0..data.elements.len())
-                .filter(|index| data.slot_state(*index) != ARRAY_HOLE)
-                .collect()
+        let stored = data.elements.len();
+        let Some(sparse) = &data.sparse else {
+            return index_keys(stored, None);
         };
-        if data.view.is_none()
-            && let Some(sparse) = &data.sparse
-        {
-            indices.extend(sparse.tail_undefined.iter().copied());
-            indices.extend(sparse.tail_values.keys().copied());
-        }
-        indices.sort_unstable();
-        indices
-            .into_iter()
-            .map(|index| index.to_string().into())
-            .collect()
+        let positions = &sparse.tail_values.positions;
+        index_keys(
+            stored,
+            Some((&sparse.states, &sparse.tail_undefined, positions)),
+        )
     })
+}
+
+/// Key lists do not depend on the element type. Sharing this body keeps a
+/// program with hundreds of array types from compiling one copy per type.
+fn index_keys(
+    stored: usize,
+    sparse: Option<(&[u8], &SparseIndices, &SparsePositions)>,
+) -> Vec<JsString> {
+    let mut indices = Vec::new();
+    match sparse {
+        None => indices.extend(0..stored),
+        Some((states, undefined, positions)) => {
+            indices.extend(
+                (0..stored)
+                    .filter(|index| states.get(*index).is_some_and(|state| *state != ARRAY_HOLE)),
+            );
+            indices.extend(undefined.iter().copied());
+            indices.extend(positions.keys().copied());
+        }
+    }
+    indices.sort_unstable();
+    indices
+        .into_iter()
+        .map(|index| index.to_string().into())
+        .collect()
 }
 
 /// Concat preserves holes, unlike iterator-based push/spread.
@@ -284,12 +413,11 @@ pub fn array_concat_from<T: ArrayElement>(array: &JsArray<T>, source: &JsArray<T
             .collect::<Vec<_>>();
         if let Some(sparse) = &data.sparse {
             slots.extend(sparse.tail_undefined.iter().map(|index| (*index, None)));
-            slots.extend(
-                sparse
-                    .tail_values
-                    .iter()
-                    .map(|(index, value)| (*index, Some(value.clone()))),
-            );
+            let mut next = 0;
+            while let Some((index, value)) = sparse.tail_values.next(next) {
+                slots.push((index, Some(value.clone())));
+                next = index + 1;
+            }
         }
         (data.logical_len() as f64, slots)
     });

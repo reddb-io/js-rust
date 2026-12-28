@@ -19,6 +19,36 @@ fn native_global_object() -> NativeValue {
     value
 }
 
+/// The global `crypto` (Web Crypto) as a value. Its `subtle` carries no
+/// methods on the erased path, so feature detection selects a fallback.
+fn native_webcrypto_value() -> NativeValue {
+    let value = NATIVE_WEBCRYPTO.with(|slot| {
+        slot.borrow_mut()
+            .get_or_insert_with(|| {
+                let empty = || {
+                    runtime::Gc::new(NativeMap {
+                        null_prototype: false,
+                        symbol_properties: None,
+                        entries: Vec::new(),
+                        hash_index: NativeHashIndex::default(),
+                    })
+                };
+                let store = empty();
+                let owner = NativeValue::Object(store.clone());
+                for name in ["getRandomValues", "randomUUID"] {
+                    let key = runtime::string(name);
+                    if let Some(function) = native_standard_function(NATIVE_STANDARD_CRYPTO, &key) {
+                        native_value_set(owner.clone(), key, function);
+                    }
+                }
+                native_value_set(owner, runtime::string("subtle"), NativeValue::Object(empty()));
+                store
+            })
+            .clone()
+    });
+    NativeValue::Object(value)
+}
+
 fn native_install_global(global: &NativeValue, name: &str, value: NativeValue, enumerable: bool) {
     native_define_ordinary_data_descriptor(
         global,
@@ -42,7 +72,21 @@ fn native_install_globals(global: &NativeValue) {
         ("setInterval", NativeValue::WebConstructor(114)),
         ("setTimeout", NativeValue::WebConstructor(113)),
         ("queueMicrotask", NativeValue::WebConstructor(112)),
+        ("structuredClone", NativeValue::Host("globalThis", "structuredClone")),
+    ];
+    for (name, value) in enumerable {
+        native_install_global(global, name, value, true);
+    }
+    for name in ["atob", "btoa"] {
+        let key = runtime::string(name);
+        if let Some(function) = native_standard_function(NATIVE_STANDARD_GLOBAL, &key) {
+            native_install_global(global, name, function, true);
+        }
+    }
+    let enumerable = [
+        ("performance", native_performance_value()),
         ("fetch", NativeValue::Fetch),
+        ("crypto", native_webcrypto_value()),
         ("navigator", native_navigator_value()),
     ];
     for (name, value) in enumerable {
@@ -53,6 +97,8 @@ fn native_install_globals(global: &NativeValue) {
         ("process", native_process_value()),
         ("WeakRef", NativeValue::WebConstructor(54)),
         ("FinalizationRegistry", NativeValue::WebConstructor(55)),
+        ("AbortController", NativeValue::Host("globalThis", "AbortController")),
+        ("Iterator", NativeValue::Host("globalThis", "Iterator")),
         ("AbortSignal", NativeValue::AbortSignalConstructor),
         ("RegExp", NativeValue::RegexConstructor),
         ("unescape", NativeValue::LegacyUnescape),

@@ -103,10 +103,19 @@ fn native_set_instance_prototype(
     runtime::weak_map_set(&key, &key, NativeInstancePrototype(prototype));
 }
 fn native_set_object_prototype(value: NativeValue, prototype: NativeValue) -> NativeValue {
+    if native_value_is_instance(&value) {
+        return native_set_instance_class_prototype(value, &prototype);
+    }
     let Some(object) = native_getter_store(&value) else {
         runtime::throw_type_error("Object.setPrototypeOf target must be an object".into())
     };
-    if !matches!(prototype, NativeValue::Null) && native_getter_store(&prototype).is_none() {
+    // Array.prototype is itself an array.
+    if !matches!(prototype, NativeValue::Null)
+        && native_getter_store(&prototype).is_none()
+        && !native_value_is_array(&prototype)
+        && !native_value_is_function(&prototype)
+        && !native_value_is_instance(&prototype)
+    {
         runtime::throw_type_error("Object prototype may only be an Object or null".into());
     }
     let mut parent = native_getter_store(&prototype);
@@ -119,6 +128,39 @@ fn native_set_object_prototype(value: NativeValue, prototype: NativeValue) -> Na
     object.with_mut(|data| data.null_prototype = matches!(prototype, NativeValue::Null));
     native_set_instance_prototype(&object, prototype);
     value
+}
+/// Whether an object inherits from the prototype of a built-in constructor
+/// that did not create it, as `Object.create(Array.prototype)` does.
+fn native_inherits_builtin(value: &NativeValue, constructor: &NativeValue) -> bool {
+    let parent = |value: &NativeValue| {
+        native_getter_store(value).and_then(|store| native_instance_prototype(&store))
+    };
+    let Some(mut current) = parent(value) else {
+        return false;
+    };
+    let prototype = native_value_get(constructor.clone(), runtime::string("prototype"));
+    loop {
+        if native_value_eq(&current, &prototype) {
+            return true;
+        }
+        match parent(&current) {
+            Some(next) => current = next,
+            None => return false,
+        }
+    }
+}
+fn native_array_prototype_has_key(key: &runtime::JsString) -> bool {
+    matches!(
+        key.well_formed_utf8(),
+        Some(
+            "at" | "concat" | "copyWithin" | "entries" | "every" | "fill" | "filter" | "find" | "findIndex"
+                | "findLast" | "findLastIndex" | "flat" | "flatMap" | "forEach" | "includes" | "indexOf"
+                | "join" | "keys" | "lastIndexOf" | "length" | "map" | "pop" | "push" | "reduce"
+                | "reduceRight" | "reverse" | "shift" | "slice" | "some" | "sort" | "splice"
+                | "toReversed" | "toSorted" | "toSpliced" | "unshift" | "values" | "with"
+        )
+    ) || native_value_has_own(native_array_prototype_value(), key.clone())
+        || native_object_prototype_has_key(key)
 }
 fn native_null_constructor() -> NativeValue {
     let prototype = NativeValue::Object(runtime::Gc::new(NativeMap { null_prototype: true, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() }));
@@ -150,7 +192,8 @@ fn native_function_has_key(value: &NativeValue, key: &runtime::JsString) -> bool
     }
     if native_function_properties(value).is_some_and(|store| {
         store.with(|data| data.entries.iter().any(|(own, _)| own == key))
-    }) {
+    }) || native_value_has_static(value, key)
+    {
         return true;
     }
     if let NativeValue::Callable(function) = value {
@@ -166,14 +209,6 @@ fn native_function_has_key(value: &NativeValue, key: &runtime::JsString) -> bool
 
 fn native_callable_get(function: runtime::Gc<NativeCallable>, key: runtime::JsString) -> NativeValue {
     let special = matches!(key.well_formed_utf8(), Some("name" | "length" | "prototype"));
-    if !special {
-        if let Some(value) =
-            native_function_inherited(&NativeValue::Callable(function.clone()), &key)
-        {
-            return value;
-        }
-        native_function_data_key(&key);
-    }
     let own = function.with(|data| {
         data.properties.as_ref().expect("js-rust: cleared callable properties").with(|data| {
             data.entries.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
@@ -186,8 +221,15 @@ fn native_callable_get(function: runtime::Gc<NativeCallable>, key: runtime::JsSt
         if let Some(prototype) = function.with(|data| data.properties.as_ref().and_then(native_instance_prototype))
             && !matches!(prototype, NativeValue::Null)
         {
-            return native_prototype_get(prototype, &key, NativeValue::Callable(function));
+            let inherited = native_prototype_get(prototype, &key, NativeValue::Callable(function.clone()));
+            if !matches!(inherited, NativeValue::Undefined) {
+                return inherited;
+            }
         }
+        if let Some(value) = native_function_inherited(&NativeValue::Callable(function), &key) {
+            return value;
+        }
+        native_function_missing_key(&key);
         return NativeValue::Undefined;
     }
     // During a CommonJS cycle a consumer may see the exported function
@@ -203,7 +245,7 @@ fn native_callable_get(function: runtime::Gc<NativeCallable>, key: runtime::JsSt
                 let string = function.with(native_callable_target_index).is_some_and(native_standard_string_function);
                 let prototype = native_function_prototype(NativeValue::Callable(function));
                 if string {
-                    for key in NATIVE_STRING_METHOD_NAMES {
+                    for key in NATIVE_STRING_METHOD_NAMES.iter().chain(NATIVE_STRING_HOST_METHODS) {
                         if !key.is_empty() {
                             let key = runtime::string(key);
                             native_define_ordinary_data_descriptor(&prototype, &key, runtime::DataDescriptor {
@@ -228,6 +270,9 @@ fn native_callable_get(function: runtime::Gc<NativeCallable>, key: runtime::JsSt
 }
 
 fn native_function_prototype(constructor: NativeValue) -> NativeValue {
+    if matches!(constructor, NativeValue::WebConstructor(_)) {
+        return native_value_get(constructor, runtime::string("prototype"));
+    }
     let Some(store) = native_function_properties(&constructor) else {
         runtime::throw_type_error("value is not a constructor".into());
     };
@@ -294,6 +339,18 @@ fn native_value_instanceof(value: NativeValue, constructor: NativeValue) -> bool
     native_value_instanceof_ordinary(value, constructor)
 }
 
+/// The class instance an ordinary object inherits from, as the result of
+/// `Object.create(error)` does.
+fn native_inherited_instance(value: &NativeValue) -> Option<NativeValue> {
+    if native_value_is_instance(value) {
+        return None;
+    }
+    let mut current = value.clone();
+    while let NativeValue::Object(object) | NativeValue::Record(_, object) = &current {
+        current = native_instance_prototype(object)?;
+    }
+    native_value_is_instance(&current).then_some(current)
+}
 fn native_ordinary_instanceof(value: &NativeValue, constructor: &NativeValue) -> bool {
     let Some(object) = native_getter_store(value) else {
         return false;
@@ -301,6 +358,14 @@ fn native_ordinary_instanceof(value: &NativeValue, constructor: &NativeValue) ->
     let Some(store) = native_function_properties(constructor) else {
         return false;
     };
+    native_prototype_chain_holds(&object, &store)
+}
+/// Whether the `prototype` that a constructor's property store holds is on
+/// `object`'s prototype chain.
+fn native_prototype_chain_holds(
+    object: &runtime::Gc<NativeRecordData>,
+    store: &runtime::Gc<NativeRecordData>,
+) -> bool {
     let Some(target) = store.with(|data| {
         data.entries
             .iter()
@@ -312,7 +377,7 @@ fn native_ordinary_instanceof(value: &NativeValue, constructor: &NativeValue) ->
     let Some(target) = native_getter_store(&target) else {
         return false;
     };
-    let mut current = native_instance_prototype(&object);
+    let mut current = native_instance_prototype(object);
     while let Some(prototype) = current.as_ref().and_then(native_getter_store) {
         if prototype.ptr_eq(&target) {
             return true;
@@ -335,7 +400,25 @@ fn native_constructor_result_is_object(value: &NativeValue) -> bool {
     )
 }
 
+/// Arrow functions, methods and async functions are callable but have no
+/// `[[Construct]]`.
+fn native_value_is_constructor(value: &NativeValue) -> bool {
+    match value {
+        NativeValue::Callable(function) => match function.with(native_callable_original) {
+            Some(original) => native_value_is_constructor(&original),
+            None => function
+                .with(native_callable_target_index)
+                .and_then(native_function_metadata)
+                .is_none_or(|(_, _, ordinary)| ordinary),
+        },
+        _ => native_value_is_function(value),
+    }
+}
+
 fn native_construct_callable(constructor: NativeValue, args: Vec<NativeValue>) -> NativeValue {
+    if let NativeValue::Host(owner, name) = constructor {
+        return native_host_construct(owner, name);
+    }
     if matches!(constructor, NativeValue::WebConstructor(52)) {
         let map = native_new_weak_map();
         if let Some(source) = args.first().filter(|v| !matches!(v, NativeValue::Null | NativeValue::Undefined)) {
@@ -363,6 +446,9 @@ fn native_construct_callable(constructor: NativeValue, args: Vec<NativeValue>) -
         return error;
     }
     if let Some(value) = native_standard_construct(&constructor, &args) {
+        return value;
+    }
+    if let Some(value) = native_construct_class(&constructor, &args) {
         return value;
     }
     if matches!(constructor, NativeValue::ObjectConstructor) {
@@ -415,6 +501,13 @@ fn native_construct_callable(constructor: NativeValue, args: Vec<NativeValue>) -
     }
     if !native_value_is_function(&constructor) {
         runtime::throw_type_error("value is not a constructor".into());
+    }
+    if !native_value_is_constructor(&constructor) {
+        let name = native_value_string(native_value_get(constructor, runtime::string("name")));
+        runtime::throw_type_error(format!(
+            "{} is not a constructor",
+            if name.is_empty() { "value".into() } else { name.to_utf8_lossy().to_owned() }
+        ));
     }
     let prototype = match native_function_prototype(constructor.clone()) {
         value if native_getter_store(&value).is_some() => value,

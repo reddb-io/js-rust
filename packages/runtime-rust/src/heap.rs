@@ -79,7 +79,11 @@ pub struct Gc<T>
 where
     T: Trace + ClearEdges + 'static,
 {
-    inner: Option<Rc<Node<T>>>,
+    // `ManuallyDrop` keeps the payload type out of the drop check of rustc.
+    // Most types of a program reach each other through these handles, and
+    // rustc would walk that whole graph for each type a function drops. The
+    // `Drop` implementation below takes the reference out.
+    inner: ManuallyDrop<Option<Rc<Node<T>>>>,
 }
 
 impl<T> Gc<T>
@@ -94,13 +98,13 @@ where
         });
         LIVE_NODES.with(|count| count.set(count.get() + 1));
         Self {
-            inner: Some(Rc::new(Node {
+            inner: ManuallyDrop::new(Some(Rc::new(Node {
                 id,
                 candidate: Cell::new(false),
                 weak_key: Cell::new(false),
                 collection_slot: Cell::new(usize::MAX),
                 value: RefCell::new(value),
-            })),
+            }))),
         }
     }
 
@@ -151,7 +155,7 @@ where
     T: Trace + ClearEdges + 'static,
 {
     pub fn upgrade(&self) -> Option<Gc<T>> {
-        self.inner.upgrade().map(|inner| Gc { inner: Some(inner) })
+        self.inner.upgrade().map(|inner| Gc { inner: ManuallyDrop::new(Some(inner)) })
     }
 }
 
@@ -172,7 +176,7 @@ where
 {
     fn clone(&self) -> Self {
         Self {
-            inner: Some(self.rc().clone()),
+            inner: ManuallyDrop::new(Some(self.rc().clone())),
         }
     }
 }

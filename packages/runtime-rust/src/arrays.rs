@@ -66,8 +66,10 @@ struct ArraySparse<T: ArrayElement> {
     length: usize,
     states: Vec<u8>,
     tail_undefined: std::collections::BTreeSet<usize>,
-    tail_values: std::collections::BTreeMap<usize, T>,
+    tail_values: SparseTail<T>,
 }
+
+type ArraySymbolProperty = (JsSymbol, Rc<dyn Any>);
 
 pub struct ArrayData<T: ArrayElement> {
     elements: Vec<T>,
@@ -76,6 +78,11 @@ pub struct ArrayData<T: ArrayElement> {
     // the `sparse` field below; a bare `Vec` would widen every `ArrayData`.
     #[allow(clippy::box_collection)]
     properties: Option<Box<Vec<(JsString, T)>>>,
+    // Symbol-keyed own properties (`schema[marker] = true`). Their values are
+    // independent of the element type; an untraced owner only delays
+    // collecting a value that refers back to this array.
+    #[allow(clippy::box_collection)]
+    symbols: Option<Box<Vec<ArraySymbolProperty>>>,
     view: Option<Rc<dyn ArrayView<T>>>,
     sparse: Option<Box<ArraySparse<T>>>,
 }
@@ -85,7 +92,7 @@ impl<T: ArrayElement> Trace for ArrayData<T> {
         for element in &self.elements {
             element.trace_element(tracer);
         }
-        if let Some(sparse) = &self.sparse { for value in sparse.tail_values.values() { value.trace_element(tracer); } }
+        if let Some(sparse) = &self.sparse { for (_, value) in &sparse.tail_values.values { value.trace_element(tracer); } }
         if let Some(view) = &self.view { view.trace(tracer); }
         if let Some(ArrayAux::Raw(raw) | ArrayAux::FrozenTemplate { raw: Some(raw) }) = self.auxiliary.as_deref() {
             tracer.edge(raw);
@@ -101,6 +108,7 @@ impl<T: ArrayElement> ClearEdges for ArrayData<T> {
         self.elements.clear();
         self.auxiliary = None;
         self.properties = None;
+        self.symbols = None;
         self.view = None;
         self.sparse = None;
     }
@@ -117,7 +125,7 @@ impl<T: ArrayElement> ArrayData<T> {
             None => ARRAY_HOLE,
             Some(sparse) if index >= sparse.length => ARRAY_HOLE,
             Some(sparse) if index < sparse.states.len() => sparse.states[index],
-            Some(sparse) if sparse.tail_values.contains_key(&index) => ARRAY_VALUE,
+            Some(sparse) if sparse.tail_values.contains(index) => ARRAY_VALUE,
             Some(sparse) if sparse.tail_undefined.contains(&index) => ARRAY_UNDEFINED,
             Some(_) => ARRAY_HOLE,
         }
@@ -129,7 +137,7 @@ impl<T: ArrayElement> ArrayData<T> {
             Box::new(ArraySparse {
                 length,
                 states: vec![ARRAY_VALUE; length],
-                tail_undefined: std::collections::BTreeSet::new(), tail_values: std::collections::BTreeMap::new(),
+                tail_undefined: std::collections::BTreeSet::new(), tail_values: SparseTail::new(),
             })
         })
     }
@@ -139,7 +147,7 @@ impl<T: ArrayElement> ArrayData<T> {
     fn normalize_sparse(&mut self) {
         let dense = self.sparse.as_ref().is_some_and(|sparse| {
             sparse.length == self.elements.len()
-                && sparse.tail_undefined.is_empty() && sparse.tail_values.is_empty()
+                && sparse.tail_undefined.is_empty() && sparse.tail_values.values.is_empty()
                 && sparse.states.iter().all(|state| *state == ARRAY_VALUE)
         });
         if dense {
@@ -300,7 +308,7 @@ pub fn array_new<T: ArrayElement>(elements: Vec<T>) -> JsArray<T> {
     Gc::new(ArrayData {
         elements,
         auxiliary: None,
-        properties: None,
+        properties: None, symbols: None,
         view: None,
         sparse: None,
     })
@@ -314,7 +322,7 @@ pub fn array_new_with_raw<T: ArrayElement>(
     Gc::new(ArrayData {
         elements,
         auxiliary: Some(Rc::new(ArrayAux::Raw(raw))),
-        properties: None,
+        properties: None, symbols: None,
         view: None,
         sparse: None,
     })
@@ -412,6 +420,25 @@ pub fn array_property_get<T: ArrayElement>(array: &JsArray<T>, key: &JsString) -
         properties.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone())))
 }
 
+pub fn array_symbol_get<T: ArrayElement>(array: &JsArray<T>, key: &JsSymbol) -> Option<Rc<dyn Any>> {
+    if let Some(view) = array_view(array) { return view.symbol_get(key); }
+    array.with(|data| data.symbols.as_ref().and_then(|symbols|
+        symbols.iter().find(|(name, _)| symbol_ptr_eq(name, key)).map(|(_, value)| value.clone())))
+}
+
+pub fn array_symbol_set<T: ArrayElement>(array: &JsArray<T>, key: JsSymbol, value: Rc<dyn Any>) {
+    array_require_template_writable(array);
+    if let Some(view) = array_view(array) { view.symbol_set(key, value); return; }
+    array.with_mut(|data| {
+        let symbols = data.symbols.get_or_insert_with(|| Box::new(Vec::new()));
+        if let Some((_, current)) = symbols.iter_mut().find(|(name, _)| symbol_ptr_eq(name, &key)) {
+            *current = value;
+        } else {
+            symbols.push((key, value));
+        }
+    });
+}
+
 pub fn array_property_has<T: ArrayElement>(array: &JsArray<T>, key: &JsString) -> bool {
     if let Some(view) = array_view(array) { return view.property_has(key); }
     array.with(|data| data.properties.as_ref().is_some_and(|properties|
@@ -421,9 +448,15 @@ pub fn array_property_has<T: ArrayElement>(array: &JsArray<T>, key: &JsString) -
 pub fn array_property_keys<T: ArrayElement>(array: &JsArray<T>) -> Vec<JsString> {
     if let Some(view) = array_view(array) { return view.property_keys(); }
     array.with(|data| {
-        data.properties.as_ref().map_or_else(Vec::new, |properties| {
-            properties.iter().map(|(name, _)| name.clone()).collect()
-        })
+        // A plain loop: iterator adapters would add a dozen instantiations
+        // for each element type, and the resulting list never contains one.
+        let mut keys = Vec::new();
+        if let Some(properties) = &data.properties {
+            for (name, _) in properties.iter() {
+                keys.push(name.clone());
+            }
+        }
+        keys
     })
 }
 
@@ -490,8 +523,8 @@ pub fn array_set_length<T: ArrayElement>(array: &JsArray<T>, length: f64) {
         }
         let sparse = data.sparse_mut();
         sparse.states.truncate(length);
-        sparse.tail_undefined.retain(|index| *index < length);
-        sparse.tail_values.retain(|index, _| *index < length);
+        drop(sparse.tail_undefined.split_off(&length));
+        sparse.tail_values.truncate(length);
         sparse.length = length;
         data.normalize_sparse();
     });
@@ -508,7 +541,7 @@ pub fn array_set_undefined<T: ArrayElement>(array: &JsArray<T>, index: f64) {
     array.with_mut(|data| {
         let stored = data.elements.len();
         let sparse = data.sparse_mut();
-        sparse.tail_values.remove(&index);
+        sparse.tail_values.remove(index);
         if index < stored {
             sparse.states[index] = ARRAY_UNDEFINED;
         } else {
@@ -530,7 +563,7 @@ pub fn array_delete<T: ArrayElement>(array: &JsArray<T>, index: f64) {
     array.with_mut(|data| {
         let stored = data.elements.len();
         let sparse = data.sparse_mut();
-        sparse.tail_values.remove(&index);
+        sparse.tail_values.remove(index);
         if index < stored {
             sparse.states[index] = ARRAY_HOLE;
         } else {
@@ -555,7 +588,7 @@ pub fn array_with_undefined<T: ArrayElement>(array: &JsArray<T>, index: f64) -> 
         let mut sparse = ArraySparse {
             length,
             states: data.sparse.as_ref().map_or_else(|| vec![ARRAY_VALUE; data.elements.len()], |sparse| sparse.states.clone()),
-            tail_undefined: std::collections::BTreeSet::new(), tail_values: std::collections::BTreeMap::new(),
+            tail_undefined: std::collections::BTreeSet::new(), tail_values: SparseTail::new(),
         };
         for state in sparse.states.iter_mut() {
             if *state == ARRAY_HOLE {
@@ -566,7 +599,7 @@ pub fn array_with_undefined<T: ArrayElement>(array: &JsArray<T>, index: f64) -> 
             throw_error_code("array.with over a huge sparse array is not supported yet".to_owned(), "JSR3001");
         }
         sparse.tail_undefined.extend(sparse.states.len()..length);
-        Gc::new(ArrayData { elements: data.elements.clone(), auxiliary: None, properties: None, view: None, sparse: Some(Box::new(sparse)) })
+        Gc::new(ArrayData { elements: data.elements.clone(), auxiliary: None, properties: None, symbols: None, view: None, sparse: Some(Box::new(sparse)) })
     });
     array_set_undefined(&copy, actual);
     copy
@@ -752,7 +785,7 @@ pub fn array_fill<T: ArrayElement>(
             if tail_start - stored <= ARRAY_DENSE_LIMIT {
                 for index in stored..end {
                     let filled = index >= tail_start;
-                    let previous = sparse.tail_values.remove(&index);
+                    let previous = sparse.tail_values.remove(index);
                     let undefined = sparse.tail_undefined.remove(&index);
                     let state = if filled || previous.is_some() {
                         ARRAY_VALUE
@@ -921,11 +954,8 @@ pub fn array_shift_optional<T: ArrayElement>(array: &JsArray<T>) -> Option<T> {
         if !data.elements.is_empty() { data.elements.remove(0); }
         if let Some(sparse) = data.sparse.as_mut() {
             if !sparse.states.is_empty() { sparse.states.remove(0); }
-            sparse.tail_values = std::mem::take(&mut sparse.tail_values).into_iter()
-                .filter_map(|(index, value)| index.checked_sub(1).map(|index| (index, value)))
-                .collect();
-            sparse.tail_undefined = std::mem::take(&mut sparse.tail_undefined).into_iter()
-                .filter_map(|index| index.checked_sub(1)).collect();
+            sparse.tail_values.shift();
+            shift_indices(&mut sparse.tail_undefined);
             sparse.length -= 1;
         }
         data.normalize_sparse();
@@ -964,9 +994,9 @@ fn array_from_slots<T: ArrayElement>(slots: Vec<Option<T>>) -> JsArray<T> {
         return Gc::new(ArrayData {
             elements: Vec::new(),
             auxiliary: None,
-            properties: None,
+            properties: None, symbols: None,
             view: None,
-            sparse: Some(Box::new(ArraySparse { length, states: Vec::new(), tail_undefined: (0..length).collect(), tail_values: std::collections::BTreeMap::new() })),
+            sparse: Some(Box::new(ArraySparse { length, states: Vec::new(), tail_undefined: (0..length).collect(), tail_values: SparseTail::new() })),
         });
     };
     if slots.iter().all(Option::is_some) {
@@ -978,9 +1008,9 @@ fn array_from_slots<T: ArrayElement>(slots: Vec<Option<T>>) -> JsArray<T> {
     Gc::new(ArrayData {
         elements,
         auxiliary: None,
-        properties: None,
+        properties: None, symbols: None,
         view: None,
-        sparse: Some(Box::new(ArraySparse { length, states, tail_undefined: std::collections::BTreeSet::new(), tail_values: std::collections::BTreeMap::new() })),
+        sparse: Some(Box::new(ArraySparse { length, states, tail_undefined: std::collections::BTreeSet::new(), tail_values: SparseTail::new() })),
     })
 }
 
@@ -1068,8 +1098,19 @@ where
             let dense = (start..data.elements.len())
                 .find(|index| data.slot_state(*index) == ARRAY_VALUE && equal(&data.elements[*index], needle))
                 .map(|index| index as f64);
-            return dense.or_else(|| data.sparse.as_ref()?.tail_values.range(start..)
-                .find(|(_, value)| equal(value, needle)).map(|(index, _)| *index as f64)).unwrap_or(-1.0);
+            if let Some(index) = dense {
+                return index;
+            }
+            if let Some(sparse) = &data.sparse {
+                let mut next = start;
+                while let Some((index, value)) = sparse.tail_values.next(next) {
+                    if equal(value, needle) {
+                        return index as f64;
+                    }
+                    next = index + 1;
+                }
+            }
+            return -1.0;
         }
         let elements = data.elements();
         let start = array_relative_index(from_index, elements.len());
@@ -1109,16 +1150,16 @@ where
         }
         let start = start as usize;
         if sparse {
-            let tail = data.sparse.as_ref().and_then(|sparse| {
-                sparse
-                    .tail_values
-                    .range(..=start)
-                    .rev()
-                    .find(|(_, value)| equal(value, needle))
-                    .map(|(index, _)| *index as f64)
-            });
-            if let Some(index) = tail {
-                return index;
+            if let Some(sparse) = &data.sparse {
+                let mut limit = Some(start);
+                while let Some((index, value)) =
+                    limit.and_then(|limit| sparse.tail_values.previous(limit))
+                {
+                    if equal(value, needle) {
+                        return index as f64;
+                    }
+                    limit = index.checked_sub(1);
+                }
             }
             if data.elements.is_empty() {
                 return -1.0;
@@ -1146,7 +1187,7 @@ where
         if data.sparse.is_some() && data.view.is_none() {
             return (0..data.elements.len())
                 .any(|index| data.slot_state(index) == ARRAY_VALUE && equal(&data.elements[index], needle)) ||
-                data.sparse.as_ref().is_some_and(|sparse| sparse.tail_values.values().any(|value| equal(value, needle)));
+                data.sparse.as_ref().is_some_and(|sparse| sparse.tail_values.values.iter().any(|(_, value)| equal(value, needle)));
         }
         data.elements().iter().any(|element| equal(element, needle))
     })

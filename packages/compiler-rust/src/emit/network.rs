@@ -32,6 +32,28 @@ pub(super) fn expression(
             expr(&args[0], function, module)
         ));
     }
+    if r#fn == "http.agentInit" || r#fn == "https.agentInit" {
+        return Some(format!(
+            "native_http_agent_init({}, {}, {})",
+            expr(&args[0], function, module),
+            expr(&args[1], function, module),
+            r#fn == "https.agentInit"
+        ));
+    }
+    if (r#fn == "http.agentMethod" || r#fn == "https.agentMethod")
+        && let Expr::StrLit { value: name, .. } = &args[0]
+    {
+        return Some(format!(
+            "native_http_agent_method({:?}, {name:?}, {}, {})",
+            if r#fn == "https.agentMethod" {
+                "https.Agent"
+            } else {
+                "http.Agent"
+            },
+            expr(&args[1], function, module),
+            expr(&args[2], function, module)
+        ));
+    }
     if r#fn == "http.request" || r#fn == "https.request" {
         return Some(format!(
             "native_http_client_request({}, {}, {})",

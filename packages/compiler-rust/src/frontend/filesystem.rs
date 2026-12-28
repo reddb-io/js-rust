@@ -193,6 +193,10 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
+        // Constants without a typed form are read from the constants object.
+        if parameter_abi::is_javascript(node) && name == "O_NOFOLLOW" && !nofollow_fallback {
+            return Ok(None);
+        }
         if name == "O_NOFOLLOW" && !nofollow_fallback {
             return Err(self.refuse(
                 node,
@@ -210,7 +214,7 @@ impl Lowerer<'_> {
                 | "O_APPEND"
                 | "O_NOFOLLOW"
         ) {
-            return Err(self.refuse(node, "filesystem constant is not ported"));
+            return Ok(None);
         }
         Ok(Some(Expr::LibCall {
             r#fn: "fs.openFlagConstant".into(),
@@ -631,6 +635,12 @@ impl Lowerer<'_> {
         }
         let api = builtins::source("fs", member).expect("descriptor registry");
         let operation = &api.operations[0];
+        // A descriptor or view without a static type is checked at the call.
+        for (arg, ty) in args.iter_mut().zip(&operation.args) {
+            if arg.ty() == Type::Dyn && *ty != Type::Dyn {
+                *arg = self.coerce(arg.clone(), ty.clone(), node)?;
+            }
+        }
         if args.len() != operation.args.len()
             || args
                 .iter()

@@ -69,31 +69,101 @@ struct Definition {
     captures: Vec<(u32, Node, Type)>,
 }
 
+/// Classes in declaration order. A name never changes once it is registered.
+#[derive(Clone, Default)]
+struct Definitions {
+    list: Vec<Snapshot<Definition>>,
+    names: HashMap<String, usize>,
+}
+
+impl Definitions {
+    fn push(&mut self, definition: Definition) {
+        self.names.entry(definition.name.clone()).or_insert(self.list.len());
+        self.list.push(definition.into());
+    }
+
+    fn named(&self, name: &str) -> Option<usize> {
+        self.names.get(name).copied()
+    }
+}
+
+impl std::ops::Deref for Definitions {
+    type Target = [Snapshot<Definition>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Definitions {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.list
+    }
+}
+
+/// The layout of each class once its members are known.
+#[derive(Clone, Default)]
+pub(super) struct Layouts(Vec<Option<Snapshot<ir::Class>>>);
+
+impl Layouts {
+    fn push(&mut self, layout: Option<ir::Class>) {
+        self.0.push(layout.map(Snapshot::from));
+    }
+
+    pub(super) fn into_classes(self) -> impl Iterator<Item = ir::Class> {
+        self.0.into_iter().flatten().map(Snapshot::into_inner)
+    }
+}
+
+impl std::ops::Deref for Layouts {
+    type Target = [Option<Snapshot<ir::Class>>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Layouts {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct ClassGraph {
-    definitions: Vec<Definition>,
-    symbols: HashMap<u32, usize>,
-    pub layouts: Vec<Option<ir::Class>>,
-    pending: VecDeque<usize>,
-    layout_active: HashSet<usize>,
-    layout_deferred: VecDeque<usize>,
-    methods: HashMap<(usize, String), Signature>,
-    borrowed_methods: HashMap<(usize, String, String), Signature>,
-    static_methods: HashMap<(usize, usize, String), Signature>,
-    static_extracted_methods: HashMap<(usize, usize, String), Signature>,
-    static_accessors: HashMap<(usize, usize, String), Signature>,
-    symbol_nodes: HashMap<(usize, ir::SymbolMethodKey), Node>,
-    symbol_signatures: HashMap<(usize, ir::SymbolMethodKey), Signature>,
-    accessors: HashMap<(usize, String, bool), Signature>,
-    private_slots: HashMap<u32, private_slots::Slot>,
-    private_method_signatures: HashMap<String, Signature>,
-    prototype_fields: HashMap<(usize, String), Node>,
-    method_queue: VecDeque<Signature>,
-    deferred_erased_methods: Vec<(Node, String)>,
-    dynamic_extracted_names: HashSet<String>,
-    pub(super) dynamic_writes: std::collections::BTreeSet<String>,
-    deferred_interface_methods: Vec<(TypeId, Vec<String>)>,
-    boxed_slots: Vec<(String, ir::Global)>,
+    definitions: Snapshot<Definitions>,
+    symbols: Snapshot<HashMap<u32, usize>>,
+    pub layouts: Snapshot<Layouts>,
+    pending: Snapshot<VecDeque<usize>>,
+    layout_active: Snapshot<HashSet<usize>>,
+    layout_deferred: Snapshot<VecDeque<usize>>,
+    methods: Snapshot<HashMap<(usize, String), Signature>>,
+    borrowed_methods: Snapshot<HashMap<(usize, String, String), Signature>>,
+    static_methods: Snapshot<HashMap<(usize, usize, String), Signature>>,
+    static_extracted_methods: Snapshot<HashMap<(usize, usize, String), Signature>>,
+    static_accessors: Snapshot<HashMap<(usize, usize, String), Signature>>,
+    /// Whether an assignment replaces the static method of a class.
+    replaced_statics: Snapshot<HashMap<(usize, String), bool>>,
+    /// Bodies of static members read through an untyped class value, with
+    /// the declaring class.
+    static_values: Snapshot<HashMap<String, usize>>,
+    /// The name of the class whose static value body is being lowered. It
+    /// reads the class that the function value was created for.
+    own_class_symbol: Option<u32>,
+    symbol_nodes: Snapshot<HashMap<(usize, ir::SymbolMethodKey), Node>>,
+    symbol_signatures: Snapshot<HashMap<(usize, ir::SymbolMethodKey), Signature>>,
+    accessors: Snapshot<HashMap<(usize, String, bool), Signature>>,
+    private_slots: Snapshot<HashMap<u32, private_slots::Slot>>,
+    private_method_signatures: Snapshot<HashMap<String, Signature>>,
+    prototype_fields: Snapshot<HashMap<(usize, String), Node>>,
+    /// The classes that each `prototype_fields` name is assigned on.
+    prototype_names: Snapshot<HashMap<String, Vec<usize>>>,
+    method_queue: Snapshot<VecDeque<Signature>>,
+    deferred_erased_methods: Snapshot<Vec<(Node, String)>>,
+    dynamic_extracted_names: Snapshot<HashSet<String>>,
+    pub(super) dynamic_writes: Snapshot<std::collections::BTreeSet<String>>,
+    deferred_interface_methods: Snapshot<Vec<(TypeId, Vec<String>)>>,
+    boxed_slots: Snapshot<Vec<(String, ir::Global)>>,
 }
 
 impl ClassGraph {
@@ -262,6 +332,66 @@ impl ClassGraph {
         demanded
     }
 
+    /// Members that untyped accesses can reach: by a name in `invoked` on a
+    /// class in `boxed`, and by any name on a class in `computed`, whose key
+    /// is only known at runtime. Each has its owning class and name.
+    pub(in crate::frontend) fn base_name(&self, class_name: &str) -> Option<String> {
+        let index = self.definition_index_for_name(class_name)?;
+        let base = self.definitions[index].base?;
+        Some(self.definitions[base].name.clone())
+    }
+
+    pub(in crate::frontend) fn erased_member_demand(
+        &self,
+        kind: ErasedMember,
+        boxed: &std::collections::BTreeSet<String>,
+        invoked: &std::collections::BTreeSet<String>,
+        computed: &std::collections::BTreeSet<String>,
+    ) -> Vec<(usize, Node, String)> {
+        let mut demanded = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for index in 0..self.definitions.len() {
+            let mut chain = vec![index];
+            while let Some(base) = self.definitions[chain[chain.len() - 1]].base {
+                if chain.contains(&base) {
+                    break;
+                }
+                chain.push(base);
+            }
+            let reaches = |classes: &std::collections::BTreeSet<String>| {
+                chain
+                    .iter()
+                    .any(|index| classes.contains(&self.definitions[*index].name))
+            };
+            let any_name = reaches(computed);
+            if !any_name && !reaches(boxed) {
+                continue;
+            }
+            // The first declaration on the chain is the one a read finds.
+            let mut names = std::collections::HashSet::new();
+            for owner in chain {
+                let node = self.definitions[owner].node;
+                if node.is_nil() {
+                    continue;
+                }
+                for member in node.members().into_iter().rev() {
+                    if !kind.declares(member) {
+                        continue;
+                    }
+                    let name = member.name().text();
+                    if (any_name || invoked.contains(name))
+                        && names.insert(name.to_string())
+                        && !member.modifier_flags().intersects(ModifierFlags::ABSTRACT)
+                        && seen.insert(declarations::Key::of(member))
+                    {
+                        demanded.push((owner, member, name.to_string()));
+                    }
+                }
+            }
+        }
+        demanded
+    }
+
     pub(in crate::frontend) fn defer_dynamic_method_for_type(
         &mut self,
         source: &Type,
@@ -294,9 +424,7 @@ impl ClassGraph {
     }
 
     pub(in crate::frontend) fn definition_index_for_name(&self, name: &str) -> Option<usize> {
-        self.definitions
-            .iter()
-            .position(|definition| definition.name == name)
+        self.definitions.named(name)
     }
 
     pub(in crate::frontend) fn definition_name_at(
@@ -398,33 +526,6 @@ impl ClassGraph {
             .map(|definition| (definition.name.clone(), definition.captures.clone()))
     }
 
-    pub(in crate::frontend) fn mutable_capture_descriptor(
-        &self,
-        receiver_class: &str,
-        symbol: u32,
-    ) -> Option<(usize, String, Type)> {
-        let mut owner = self
-            .definitions
-            .iter()
-            .position(|definition| definition.name == receiver_class);
-        for _ in 0..=self.definitions.len() {
-            let index = owner?;
-            let definition = &self.definitions[index];
-            if let Some(capture) = definition
-                .captures
-                .iter()
-                .position(|(captured, _, _)| *captured == symbol)
-            {
-                return Some((
-                    capture,
-                    definition.name.clone(),
-                    definition.captures[capture].2.clone(),
-                ));
-            }
-            owner = definition.base;
-        }
-        None
-    }
 
     pub(super) fn describe(&self, name: &str) -> String {
         let Some(definition) = self
@@ -481,6 +582,12 @@ impl ClassGraph {
         }
         false
     }
+    /// The instance type of the class a named class extends.
+    pub(super) fn base_type(&self, class_name: &str) -> Option<Type> {
+        let class = &self.definitions[self.definitions.named(class_name)?];
+        class.base.map(|base| self.object(base))
+    }
+
     fn object(&self, index: usize) -> Type {
         Type::Object {
             class_name: self.definitions[index].name.clone(),
@@ -540,6 +647,7 @@ impl Lowerer<'_> {
                 })?
                 .fields
                 .clone();
+            let file = self.classes.definitions[index].file.clone();
             let layout = self.classes.layouts[index]
                 .as_mut()
                 .expect("checked materialized derived layout");
@@ -548,8 +656,13 @@ impl Lowerer<'_> {
                     && existing.r#type != field.r#type
                 {
                     return Err(format!(
-                        "inherited class field layout differs: class={} field={}",
-                        layout.name, field.name
+                        "inherited class field layout differs: class={} ({} in {}) field={} declared {:?} inherited {:?}",
+                        layout.name,
+                        layout.js_name,
+                        file,
+                        field.name,
+                        existing.r#type,
+                        field.r#type
                     ));
                 }
             }
@@ -701,9 +814,15 @@ impl Lowerer<'_> {
                 }
             }
             for index in owners {
+                let name = left.name().text().to_string();
+                self.classes
+                    .prototype_names
+                    .entry(name.clone())
+                    .or_default()
+                    .push(index);
                 self.classes
                     .prototype_fields
-                    .insert((index, left.name().text().into()), assignment);
+                    .insert((index, name), assignment);
             }
         }
     }
@@ -792,7 +911,7 @@ impl Lowerer<'_> {
             self.classes.symbols.insert(symbol, index);
             return Some(index);
         }
-        if self.standard_node_readable(symbol) {
+        if let Some(class) = self.standard_node_stream(symbol) {
             let site = (!info.value_declaration.is_nil())
                 .then_some(info.value_declaration)
                 .or_else(|| {
@@ -801,50 +920,8 @@ impl Lowerer<'_> {
                         .copied()
                         .find(|node| !node.is_nil())
                 })
-                .expect("standard Readable declaration");
-            let index = self.node_readable_class(site);
-            self.classes.symbols.insert(symbol, index);
-            return Some(index);
-        }
-        if self.standard_node_duplex(symbol) {
-            let site = (!info.value_declaration.is_nil())
-                .then_some(info.value_declaration)
-                .or_else(|| {
-                    info.declarations
-                        .iter()
-                        .copied()
-                        .find(|node| !node.is_nil())
-                })
-                .expect("standard Duplex declaration");
-            let index = self.node_duplex_class(site);
-            self.classes.symbols.insert(symbol, index);
-            return Some(index);
-        }
-        if self.standard_node_writable(symbol) {
-            let site = (!info.value_declaration.is_nil())
-                .then_some(info.value_declaration)
-                .or_else(|| {
-                    info.declarations
-                        .iter()
-                        .copied()
-                        .find(|node| !node.is_nil())
-                })
-                .expect("standard Writable declaration");
-            let index = self.node_writable_class(site);
-            self.classes.symbols.insert(symbol, index);
-            return Some(index);
-        }
-        if self.standard_node_transform(symbol) {
-            let site = (!info.value_declaration.is_nil())
-                .then_some(info.value_declaration)
-                .or_else(|| {
-                    info.declarations
-                        .iter()
-                        .copied()
-                        .find(|node| !node.is_nil())
-                })
-                .expect("standard Transform declaration");
-            let index = self.node_transform_class(site);
+                .expect("standard stream declaration");
+            let index = self.node_stream_class(site, class);
             self.classes.symbols.insert(symbol, index);
             return Some(index);
         }
@@ -905,6 +982,7 @@ impl Lowerer<'_> {
                         methods: vec![],
                         symbol_methods: vec![],
                         symbol_brand: None,
+                        static_names: vec![],
                         method_names: if weak {
                             vec!["get".into(), "set".into(), "has".into(), "delete".into()]
                         } else {
@@ -1010,6 +1088,7 @@ impl Lowerer<'_> {
                 methods: vec![],
                 symbol_methods: vec![],
                 symbol_brand: None,
+                static_names: vec![],
                 method_names: vec![],
                 loc: Loc {
                     file: "<builtin>".into(),
@@ -1050,6 +1129,24 @@ impl Lowerer<'_> {
             && self.symbol(node) == 0
         {
             return Some(self.codec_class(node.text()));
+        }
+        // `const { TextDecoder } = require("util")` names the same classes.
+        let native = self.native_symbol(node);
+        if let Some(("util", member)) = self
+            .native_functions
+            .get(&native)
+            .map(|(module, member)| (*module, member.as_str()))
+            && matches!(member, "TextEncoder" | "TextDecoder")
+        {
+            let name = member.to_owned();
+            return Some(self.codec_class(&name));
+        }
+        if let Some((module @ ("http" | "https"), "Agent")) = self
+            .native_functions
+            .get(&native)
+            .map(|(module, member)| (*module, member.as_str()))
+        {
+            return Some(self.node_http_agent_class(node, module == "https"));
         }
         let identity = if node.kind() == SyntaxKind::PropertyAccessExpression
             && (self.module_namespace(node.expression())
@@ -1124,10 +1221,34 @@ impl Lowerer<'_> {
         } else {
             receiver
         };
-        if call.kind() != SyntaxKind::CallExpression || !call.arguments().is_empty() {
+        let factory = self.bundled_module_factory(call)?;
+        let exports = factory.parameters().into_iter().next()?.name();
+        Some((
+            factory.body().statements().into_iter().collect(),
+            exports.text().to_owned(),
+        ))
+    }
+
+    /// The function that evaluates the lazy module a `require_x()` call reads.
+    fn bundled_module_factory(&mut self, call: Node) -> Option<Node> {
+        if call.kind() != SyntaxKind::CallExpression
+            || !call.arguments().is_empty()
+            || call.expression().kind() != SyntaxKind::Identifier
+        {
             return None;
         }
-        let wrapper = initializer(self, call.expression())?;
+        let symbol = self.symbol(call.expression());
+        if symbol == 0 {
+            return None;
+        }
+        let declaration = self.checker.sym(SymbolId(symbol)).value_declaration;
+        if declaration.is_nil()
+            || declaration.kind() != SyntaxKind::VariableDeclaration
+            || declaration.initializer().is_nil()
+        {
+            return None;
+        }
+        let wrapper = primitives::primitive_source(declaration.initializer());
         if wrapper.kind() != SyntaxKind::CallExpression
             || wrapper.expression().kind() != SyntaxKind::Identifier
             || wrapper.expression().text() != "__commonJS"
@@ -1142,14 +1263,8 @@ impl Lowerer<'_> {
         let [factory] = properties.as_slice() else {
             return None;
         };
-        if factory.kind() != SyntaxKind::MethodDeclaration || factory.body().is_nil() {
-            return None;
-        }
-        let exports = factory.parameters().into_iter().next()?.name();
-        Some((
-            factory.body().statements().into_iter().collect(),
-            exports.text().to_owned(),
-        ))
+        (factory.kind() == SyntaxKind::MethodDeclaration && !factory.body().is_nil())
+            .then_some(*factory)
     }
 
     /// Resolve a constructor-producing expression through the instance type
@@ -1161,30 +1276,8 @@ impl Lowerer<'_> {
             return Some(index);
         }
         let ty = self.checker.get_type_at_location(node);
-        let signatures = self
-            .checker
-            .get_signatures_of_type(ty, SignatureKind::CONSTRUCT);
-        let mut results = Vec::with_capacity(signatures.len());
-        for signature in signatures {
-            results.push(self.checker.get_return_type_of_signature(signature));
-        }
-        let symbols = results
-            .into_iter()
-            .map(|result| self.checker.ty(result).symbol().0)
-            .collect::<Vec<_>>();
-        let mut identity = None;
-        for symbol in symbols {
-            let Some(index) = self.builtin_class(symbol) else {
-                identity = None;
-                break;
-            };
-            if identity.is_some_and(|existing| existing != index) {
-                return None;
-            }
-            identity = Some(index);
-        }
-        if identity.is_some() {
-            return identity;
+        if let Some(index) = self.constructed_class(ty) {
+            return Some(index);
         }
 
         if node.kind() != SyntaxKind::CallExpression
@@ -1241,6 +1334,7 @@ impl Lowerer<'_> {
         if values.is_empty() {
             return None;
         }
+        let mut identity = None;
         for value in values {
             let index = if let Some(index) = self.class_symbol(value) {
                 index
@@ -1276,7 +1370,9 @@ impl Lowerer<'_> {
             return None;
         }
         let declaration = self.checker.sym(SymbolId(symbol)).value_declaration;
-        if declaration.kind() != SyntaxKind::VariableDeclaration {
+        if declaration.kind() != SyntaxKind::VariableDeclaration
+            || declaration.initializer().is_nil()
+        {
             return None;
         }
         let initializer = primitives::primitive_source(declaration.initializer());
@@ -1530,20 +1626,10 @@ impl Lowerer<'_> {
                             let specifier = specifier.text();
                             let member = declaration.property_name_or_name().text();
                             let class = match (specifier.as_ref(), member) {
-                                ("stream" | "node:stream", "Transform" | "PassThrough") => {
-                                    Some(node_streams::TRANSFORM)
-                                }
-                                ("stream" | "node:stream", "Duplex") => Some(node_streams::DUPLEX),
-                                ("stream" | "node:stream", "Readable") => {
-                                    Some(node_streams::READABLE)
-                                }
-                                ("stream" | "node:stream", "Writable") => {
-                                    Some(node_streams::WRITABLE)
-                                }
                                 ("console" | "node:console", "Console") => {
                                     Some(node_console::CLASS)
                                 }
-                                _ => None,
+                                (module, member) => node_streams::exported(module, member),
                             };
                             if let Some(class) = class {
                                 return Some(class.into());
@@ -1556,12 +1642,8 @@ impl Lowerer<'_> {
         let native = self.native_symbol(constructor);
         if let Some((module, member)) = self.native_functions.get(&native) {
             let class = match (*module, member.as_str()) {
-                ("stream", "Transform" | "PassThrough") => Some(node_streams::TRANSFORM),
-                ("stream", "Duplex") => Some(node_streams::DUPLEX),
-                ("stream", "Readable") => Some(node_streams::READABLE),
-                ("stream", "Writable") => Some(node_streams::WRITABLE),
                 ("console", "Console") => Some(node_console::CLASS),
-                _ => None,
+                (module, member) => node_streams::exported(module, member),
             };
             if let Some(class) = class {
                 return Some(class.into());
@@ -1629,6 +1711,26 @@ impl Lowerer<'_> {
         Some(selected.name.clone())
     }
 
+    /// Whether `symbol` is the variable of `var path = require("path")` in a
+    /// function. The checker takes it for an alias of the module.
+    pub(super) fn required_variable(&self, symbol: u32) -> bool {
+        self.commonjs.local_symbols.contains(&symbol)
+            && self
+                .checker
+                .sym(SymbolId(symbol))
+                .value_declaration
+                .is_nil()
+    }
+
+    /// Where the variable, function or class that `symbol` names is declared.
+    fn binding_declaration(&self, symbol: u32) -> Node {
+        let info = self.checker.sym(SymbolId(symbol));
+        match info.declarations[..] {
+            [declaration] if self.required_variable(symbol) => declaration,
+            _ => info.value_declaration,
+        }
+    }
+
     fn resolve_class(&mut self, index: usize) -> Result<(), String> {
         let file = std::mem::replace(&mut self.file, self.classes.definitions[index].file.clone());
         let result = self.resolve_class_inner(index);
@@ -1656,75 +1758,7 @@ impl Lowerer<'_> {
         {
             return None;
         }
-        // Some(value) for a plain `name = value` write, None for any other.
-        fn write(node: Node) -> Option<Option<Node>> {
-            let mut current = node;
-            loop {
-                let parent = current.parent();
-                if parent.is_nil() {
-                    return None;
-                }
-                match parent.kind() {
-                    SyntaxKind::BinaryExpression
-                        if parent.left() == current
-                            && local_storage::local_assignment_operator(
-                                parent.operator_token().kind(),
-                            ) =>
-                    {
-                        let plain = current == node
-                            && parent.operator_token().kind() == SyntaxKind::EqualsToken;
-                        return Some(plain.then(|| parent.right()));
-                    }
-                    SyntaxKind::PrefixUnaryExpression | SyntaxKind::PostfixUnaryExpression
-                        if matches!(
-                            parent.operator(),
-                            SyntaxKind::PlusPlusToken | SyntaxKind::MinusMinusToken
-                        ) =>
-                    {
-                        return Some(None);
-                    }
-                    SyntaxKind::ForInStatement | SyntaxKind::ForOfStatement
-                        if parent.initializer() == current =>
-                    {
-                        return Some(None);
-                    }
-                    // Destructuring targets.
-                    SyntaxKind::ArrayLiteralExpression
-                    | SyntaxKind::ObjectLiteralExpression
-                    | SyntaxKind::SpreadElement
-                    | SyntaxKind::SpreadAssignment
-                    | SyntaxKind::ShorthandPropertyAssignment
-                    | SyntaxKind::ParenthesizedExpression => current = parent,
-                    SyntaxKind::PropertyAssignment if parent.initializer() == current => {
-                        current = parent;
-                    }
-                    _ => return None,
-                }
-            }
-        }
-        fn writes(
-            lowerer: &mut Lowerer<'_>,
-            node: Node,
-            symbol: u32,
-            name: &str,
-            values: &mut Vec<Option<Node>>,
-        ) {
-            if node.kind() == SyntaxKind::Identifier
-                && node.text() == name
-                && let Some(value) = write(node)
-                && lowerer.symbol(node) == symbol
-            {
-                values.push(value);
-            }
-            node.for_each_child(&mut |child| {
-                writes(lowerer, child, symbol, name, values);
-                false
-            });
-        }
-        let mut values = Vec::new();
-        let file = get_source_file_of_node(declaration);
-        writes(self, file, symbol, expression.text(), &mut values);
-        let [Some(mut value)] = values[..] else {
+        let [Some(mut value)] = self.binding_writes(declaration, symbol)[..] else {
             return None;
         };
         while value.kind() == SyntaxKind::ParenthesizedExpression {
@@ -1761,16 +1795,11 @@ impl Lowerer<'_> {
             && parameter_abi::is_javascript(declaration)
     }
 
-    /// An empty JS subclass used only for its prototype needs no native
-    /// instance layout for a host constructor. Preserve the real prototype
-    /// chain and refuse this path if the subclass itself can escape.
+    /// A JavaScript subclass of a host constructor that has no native instance
+    /// layout. The class and its prototype chain are real; constructing it is
+    /// refused at run time.
     fn host_prototype_base(&mut self, class: Node) -> Option<Node> {
-        if class.parent().kind() != SyntaxKind::SourceFile
-            || !parameter_abi::is_javascript(class)
-            || !class.members().is_empty()
-            || class.name().is_nil()
-            || class.modifier_flags().intersects(ModifierFlags::EXPORT)
-        {
+        if !parameter_abi::is_javascript(class) {
             return None;
         }
         let clause = class
@@ -1782,35 +1811,13 @@ impl Lowerer<'_> {
         if base.kind() != SyntaxKind::Identifier {
             return None;
         }
-        let symbol = self.symbol(base);
-        if symbol == 0 {
-            return None;
-        }
-        let decl = self.checker.sym(SymbolId(symbol)).value_declaration;
-        if decl.is_nil() || decl.kind() != SyntaxKind::VariableDeclaration {
-            return None;
-        }
-        let init = decl.initializer();
-        if init.is_nil() || init.kind() != SyntaxKind::ConditionalExpression {
-            return None;
-        }
-        let host = init.when_true();
-        let guard = init.condition();
-        if host.kind() != SyntaxKind::Identifier
-            || guard.kind() != SyntaxKind::BinaryExpression
-            || guard.operator_token().kind() != SyntaxKind::EqualsEqualsEqualsToken
-            || guard.left().kind() != SyntaxKind::TypeOfExpression
-            || guard.right().kind() != SyntaxKind::StringLiteral
-            || guard.right().text() != "function"
-            || self.symbol(guard.left().expression()) != self.symbol(host)
-        {
-            return None;
-        }
-        let id = self.symbol(host);
-        if !self.ambient_reference(id)
+        let host = self.guarded_host_constructor(base).unwrap_or(base);
+        let symbol = self.symbol(host);
+        if !self.ambient_reference(symbol)
             || !matches!(
                 host.text(),
-                "ReadableStream"
+                "Array"
+                    | "ReadableStream"
                     | "Blob"
                     | "URLSearchParams"
                     | "File"
@@ -1824,26 +1831,78 @@ impl Lowerer<'_> {
         {
             return None;
         }
-        fn escapes(this: &mut Lowerer<'_>, node: Node, name: Node, id: u32) -> bool {
-            if node.kind() == SyntaxKind::Identifier
-                && node != name
-                && node.text() == name.text()
-                && this.symbol(node) == id
-            {
-                let parent = node.parent();
-                return parent.kind() != SyntaxKind::PropertyAccessExpression
-                    || parent.expression() != node
-                    || parent.name().text() != "prototype";
-            }
-            let mut escaped = false;
-            node.for_each_child(&mut |child| {
-                escaped = escapes(this, child, name, id);
-                escaped
-            });
-            escaped
+        class
+            .members()
+            .into_iter()
+            .all(|member| {
+                member.kind() == SyntaxKind::Constructor || !static_methods::reads_super(member)
+            })
+            .then_some(base)
+    }
+
+    /// `Host` where `node` names `typeof Host === "function" ? Host : ...`.
+    fn guarded_host_constructor(&mut self, node: Node) -> Option<Node> {
+        let symbol = self.symbol(node);
+        if symbol == 0 {
+            return None;
         }
-        let id = self.symbol(class.name());
-        (id != 0 && !escapes(self, class.parent(), class.name(), id)).then_some(base)
+        let declaration = self.checker.sym(SymbolId(symbol)).value_declaration;
+        if declaration.is_nil() || declaration.kind() != SyntaxKind::VariableDeclaration {
+            return None;
+        }
+        let value = self.sole_value(declaration, symbol)?;
+        if value.kind() != SyntaxKind::ConditionalExpression {
+            return None;
+        }
+        let host = value.when_true();
+        let guard = value.condition();
+        (host.kind() == SyntaxKind::Identifier
+            && guard.kind() == SyntaxKind::BinaryExpression
+            && guard.operator_token().kind() == SyntaxKind::EqualsEqualsEqualsToken
+            && guard.left().kind() == SyntaxKind::TypeOfExpression
+            && guard.right().kind() == SyntaxKind::StringLiteral
+            && guard.right().text() == "function"
+            && self.symbol(guard.left().expression()) == self.symbol(host))
+        .then_some(host)
+    }
+
+    /// Links a class prototype to the prototype of its host constructor.
+    pub(super) fn link_host_base(
+        &mut self,
+        node: Node,
+        base: Node,
+        class: Expr,
+    ) -> Result<Stmt, String> {
+        let class = self.coerce(class, Type::Dyn, node)?;
+        let parent = self.expected_expression(base, Type::Dyn)?;
+        let loc = self.loc(node);
+        let key = Expr::StrLit {
+            value: "prototype".into(),
+            r#type: Type::String,
+            loc: loc.clone(),
+        };
+        let link = |object: Expr, prototype: Expr| Expr::Intrinsic {
+            name: "object.setPrototype".into(),
+            args: vec![object, prototype],
+            r#type: Type::Dyn,
+            loc: loc.clone(),
+        };
+        let prototypes = link(
+            self.dynamic_get(node, class.clone(), key.clone()),
+            self.dynamic_get(base, parent.clone(), key),
+        );
+        Ok(Stmt::Expression {
+            expr: Expr::Sequence {
+                stmts: vec![Stmt::Expression {
+                    expr: prototypes,
+                    loc: loc.clone(),
+                }],
+                result: Box::new(link(class, parent)),
+                r#type: Type::Dyn,
+                loc: loc.clone(),
+            },
+            loc,
+        })
     }
 
     fn resolve_class_inner(&mut self, index: usize) -> Result<(), String> {
@@ -1889,13 +1948,16 @@ impl Lowerer<'_> {
                 .or_else(|| (expression.kind() == SyntaxKind::Identifier)
                     .then(|| self.native_binding_class(expression)).flatten())
                 .or_else(|| self.class_symbol(expression))
+                .or_else(|| self.native_member_class(expression))
                 .or_else(|| self.assigned_class_heritage(expression))
                 .or_else(|| self.commonjs_wrapped_default_class(expression))
                 .or_else(|| self.effectful_heritage_class(expression))
-                .or_else(|| self.guarded_optional_class_heritage(node, expression));
+                .or_else(|| self.guarded_optional_class_heritage(node, expression))
+                .or_else(|| self.origin_class(expression));
             if heritage.is_none() && self.host_prototype_base(node).is_some() {
                 continue;
             }
+            let heritage = heritage.or_else(|| self.function_base_class(expression));
             let heritage = heritage.ok_or_else(|| {
                 if lexical_heritage {
                     self.refuse(expression, "class heritage has no native identity")
@@ -1934,20 +1996,39 @@ impl Lowerer<'_> {
                 && node.parent().kind() != SyntaxKind::SourceFile)
         {
             {
+                /// A binding declared directly in the module body. Every
+                /// function reads and writes its storage, so a class needs no
+                /// capture of it.
+                fn module_level(declaration: Node) -> bool {
+                    let statement = match declaration.kind() {
+                        SyntaxKind::VariableDeclaration => declaration.parent().parent(),
+                        SyntaxKind::FunctionDeclaration | SyntaxKind::ClassDeclaration => {
+                            declaration
+                        }
+                        _ => return false,
+                    };
+                    !statement.is_nil()
+                        && matches!(
+                            statement.kind(),
+                            SyntaxKind::VariableStatement
+                                | SyntaxKind::FunctionDeclaration
+                                | SyntaxKind::ClassDeclaration
+                        )
+                        && statement.parent().kind() == SyntaxKind::SourceFile
+                }
                 fn collect(
                     lowerer: &mut Lowerer<'_>,
                     current: Node,
                     class: Node,
+                    enclosing_only: bool,
                     captures: &mut Vec<(u32, Node, Type)>,
                 ) {
-                    // A property-access name is a descriptor lookup, not a
-                    // lexical read. In particular, `this.method()` inside a
+                    // A property name is a descriptor lookup, not a lexical
+                    // read. In particular, `this.method()` inside a
                     // constructor arrow must retain `this`; capturing the
                     // method's declaration symbol would invent a nonexistent
                     // local cell for a prototype member.
-                    let property_name = current.kind() == SyntaxKind::Identifier
-                        && current.parent().kind() == SyntaxKind::PropertyAccessExpression
-                        && current.parent().name() == current;
+                    let property_name = parameters::is_property_name(current);
                     let self_reference = current.kind() == SyntaxKind::Identifier
                         && !class.name().is_nil()
                         && lowerer.symbol(current) == lowerer.symbol(class.name());
@@ -1955,10 +2036,7 @@ impl Lowerer<'_> {
                     {
                         let symbol = lowerer.symbol(current);
                         if symbol != 0 && !captures.iter().any(|capture| capture.0 == symbol) {
-                            let declaration = lowerer
-                                .checker
-                                .sym(source_frontend::prelude::SymbolId(symbol))
-                                .value_declaration;
+                            let declaration = lowerer.binding_declaration(symbol);
                             if !declaration.is_nil()
                                 && !(declaration.pos() >= class.pos()
                                     && declaration.end() <= class.end())
@@ -1980,26 +2058,40 @@ impl Lowerer<'_> {
                                     }
                                     owner = owner.parent();
                                 }
-                                lexical |= get_source_file_of_node(declaration)
-                                    == get_source_file_of_node(class);
+                                lexical |= !enclosing_only
+                                    && !module_level(declaration)
+                                    && get_source_file_of_node(declaration)
+                                        == get_source_file_of_node(class);
                                 if lexical {
-                                    let ty = lowerer.ty(current).unwrap_or(Type::Dyn);
+                                    let ty = if lowerer.required_variable(symbol) {
+                                        Type::Dyn
+                                    } else {
+                                        match lowerer.ty(current) {
+                                            // `var Agent = void 0`, which a
+                                            // closure assigns later.
+                                            Ok(Type::Undefined | Type::Null | Type::Void) | Err(_) => Type::Dyn,
+                                            Ok(ty) => ty,
+                                        }
+                                    };
                                     captures.push((symbol, current, ty));
                                 }
                             }
                         }
                     }
                     current.for_each_child(&mut |child| {
-                        collect(lowerer, child, class, captures);
+                        collect(lowerer, child, class, enclosing_only, captures);
                         false
                     });
                 }
                 let mut captures = Vec::new();
-                for member in node
-                    .members()
-                    .into_iter()
-                    .filter(|member| !member.modifier_flags().intersects(ModifierFlags::STATIC))
-                {
+                for member in node.members() {
+                    // A static member reads the enclosing function's variables
+                    // through the class. Module bindings are storage it can
+                    // read directly.
+                    let is_static = member.modifier_flags().intersects(ModifierFlags::STATIC);
+                    if is_static && !static_methods::named_static(member) {
+                        continue;
+                    }
                     let root = match member.kind() {
                         SyntaxKind::Constructor
                         | SyntaxKind::MethodDeclaration
@@ -2008,24 +2100,27 @@ impl Lowerer<'_> {
                         SyntaxKind::PropertyDeclaration => member.initializer(),
                         _ => Node::default(),
                     };
+                    // A default value reads the enclosing scope too.
+                    if member.kind() != SyntaxKind::PropertyDeclaration && !root.is_nil() {
+                        for parameter in member.parameters() {
+                            collect(self, parameter, node, is_static, &mut captures);
+                        }
+                    }
                     if !root.is_nil() {
-                        collect(self, root, node, &mut captures);
+                        collect(self, root, node, is_static, &mut captures);
                     }
                 }
                 // A base class's constructor takes its own captures after its
                 // parameters (ssh2's KeyExchange subclasses inside one IIFE).
-                // The derived class captures the same bindings so its super
-                // call can pass them; they must be lexically visible here.
+                // The derived class captures those visible here so its super
+                // call can pass them; it reads the rest from the base value.
                 if let Some(base) = base {
                     let inherited = self.classes.definitions[base].captures.clone();
                     for (symbol, reference, ty) in inherited {
                         if captures.iter().any(|capture| capture.0 == symbol) {
                             continue;
                         }
-                        let declaration = self
-                            .checker
-                            .sym(source_frontend::prelude::SymbolId(symbol))
-                            .value_declaration;
+                        let declaration = self.binding_declaration(symbol);
                         let mut scope = if declaration.is_nil() {
                             Node::NIL
                         } else {
@@ -2050,10 +2145,7 @@ impl Lowerer<'_> {
                             ancestor = ancestor.parent();
                         }
                         if scope.is_nil() || ancestor.is_nil() {
-                            return Err(self.refuse(
-                                node,
-                                "subclass of a capturing class outside the captured scope is not ported",
-                            ));
+                            continue;
                         }
                         captures.push((symbol, reference, ty));
                     }
@@ -2064,14 +2156,8 @@ impl Lowerer<'_> {
         let registry_brand = self.class_registry_brand(node);
         for member in node.members() {
             if member.kind() == SyntaxKind::ClassStaticBlockDeclaration
-                && parameter_abi::is_javascript(member)
                 && !static_methods::reads_super(member)
-                && member.body().statements().into_iter().all(|statement| {
-                    matches!(
-                        statement.kind(),
-                        SyntaxKind::ExpressionStatement | SyntaxKind::EmptyStatement
-                    )
-                })
+                && !static_methods::declares_hoisted_names(member.body())
             {
                 continue;
             }
@@ -2088,6 +2174,9 @@ impl Lowerer<'_> {
                     member.name().kind(),
                     SyntaxKind::Identifier | SyntaxKind::StringLiteral
                 )
+                && !static_methods::reads_super(member);
+            let static_setter = member.kind() == SyntaxKind::SetAccessor
+                && static_methods::named_static(member)
                 && !static_methods::reads_super(member);
             let static_field = member.modifier_flags().intersects(ModifierFlags::STATIC)
                 && member.kind() == SyntaxKind::PropertyDeclaration
@@ -2108,7 +2197,7 @@ impl Lowerer<'_> {
                     | SyntaxKind::GetAccessor
             ) && member.name().kind() == SyntaxKind::ComputedPropertyName
             {
-                self.class_symbol_key(member.name().expression())
+                self.member_symbol_key(member.name())
             } else {
                 None
             };
@@ -2168,6 +2257,7 @@ impl Lowerer<'_> {
             if (member.modifier_flags().intersects(ModifierFlags::STATIC)
                 && !static_method
                 && !static_getter
+                && !static_setter
                 && !static_field
                 && !static_symbol_method
                 && !registry_brand_member)
@@ -2222,9 +2312,7 @@ impl Lowerer<'_> {
                 )
         }) {
             let name = member.name().text();
-            if name.starts_with('%')
-                || name.contains(':')
-                || name == "constructor"
+            if ir::reserved_method_name(name)
                 || (name == "valueOf" && self.classes.subclass(&definition.name, "%Error"))
             {
                 return Err(self.refuse(
@@ -2341,25 +2429,10 @@ impl Lowerer<'_> {
         let mut body = Vec::new();
         if let Some(base) = self.host_prototype_base(node) {
             let class = self.class_ref(index, node, None)?;
-            let class = self.coerce(class, Type::Dyn, node)?;
-            let parent = self.expected_expression(base, Type::Dyn)?;
-            let key = Expr::StrLit {
-                value: "prototype".into(),
-                r#type: Type::String,
-                loc: self.loc(node),
-            };
-            body.push(Stmt::Expression {
-                expr: Expr::Intrinsic {
-                    name: "object.setPrototype".into(),
-                    args: vec![
-                        self.dynamic_get(node, class, key.clone()),
-                        self.dynamic_get(base, parent, key),
-                    ],
-                    r#type: Type::Dyn,
-                    loc: self.loc(node),
-                },
-                loc: self.loc(node),
-            });
+            body.push(self.link_host_base(node, base, class)?);
+        } else if let Some(heritage) = self.function_heritage(index) {
+            let class = self.class_ref(index, node, None)?;
+            body.push(self.extend_function(node, heritage, class)?);
         } else if let Some(value) = self.class_heritage_value(node)? {
             let class = self.class_ref(index, node, None)?;
             body.push(Stmt::Expression {
@@ -2416,7 +2489,7 @@ impl Lowerer<'_> {
                 member.kind(),
                 SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor
             ) && member.name().kind() == SyntaxKind::ComputedPropertyName
-                && let Some(key) = self.class_symbol_key(member.name().expression())
+                && let Some(key) = self.member_symbol_key(member.name())
                 && !seen.insert((
                     key,
                     member.modifier_flags().intersects(ModifierFlags::STATIC),
@@ -2434,7 +2507,7 @@ impl Lowerer<'_> {
                 continue;
             }
             let key = member.name().expression();
-            if let Some(symbol_key) = self.class_symbol_key(key) {
+            if let Some(symbol_key) = self.member_symbol_key(member.name()) {
                 let value = self.expression(key)?;
                 let value = self.coerce(value, Type::Symbol, key)?;
                 if member.modifier_flags().intersects(ModifierFlags::STATIC) {
@@ -2797,6 +2870,39 @@ impl Lowerer<'_> {
         result
     }
 
+    /// Whether an instance member of a base class names `this.name`.
+    fn base_class_refers_to(&self, mut base: Option<usize>, name: &str) -> bool {
+        fn refers(node: Node, name: &str) -> bool {
+            if node.kind() == SyntaxKind::PropertyAccessExpression
+                && node.expression().kind() == SyntaxKind::ThisKeyword
+                && node.name().kind() == SyntaxKind::Identifier
+                && node.name().text() == name
+            {
+                return true;
+            }
+            let mut found = false;
+            node.for_each_child(&mut |child| {
+                found |= refers(child, name);
+                found
+            });
+            found
+        }
+        let mut seen = HashSet::new();
+        while let Some(index) = base {
+            let definition = &self.classes.definitions[index];
+            if !seen.insert(index) || definition.node.is_nil() {
+                return false;
+            }
+            if definition.node.members().into_iter().any(|member| {
+                !member.modifier_flags().intersects(ModifierFlags::STATIC) && refers(member, name)
+            }) {
+                return true;
+            }
+            base = definition.base;
+        }
+        false
+    }
+
     fn layout_class_inner(&mut self, index: usize) -> Result<(), String> {
         self.resolve_class(index)?;
         let definition = self.classes.definitions[index].clone();
@@ -2805,19 +2911,8 @@ impl Lowerer<'_> {
         }
         let error = self.classes.subclass(&definition.name, "%Error");
         let mut layout = ir::Class {
-            name: definition.name,
-            js_name: if !definition.node.name().is_nil()
-                && definition.node.name().kind() == SyntaxKind::Identifier
-            {
-                definition.node.name().text().into()
-            } else if definition.node.parent().kind() == SyntaxKind::VariableDeclaration
-                && !definition.node.parent().name().is_nil()
-                && definition.node.parent().name().kind() == SyntaxKind::Identifier
-            {
-                definition.node.parent().name().text().into()
-            } else {
-                "anonymous".into()
-            },
+            name: definition.name.clone(),
+            js_name: function_properties::js_function_name(definition.node).unwrap_or_default(),
             runtime: false,
             base: definition
                 .base
@@ -2832,13 +2927,14 @@ impl Lowerer<'_> {
             symbol_brand: self
                 .class_registry_brand(definition.node)
                 .map(|(key, _, _)| key),
+            static_names: vec![],
             method_names: vec![],
             fields: definition
                 .base
                 .map(|base| self.classes.layouts[base].as_ref().unwrap().fields.clone())
                 .unwrap_or_default(),
             loc: Loc {
-                file: definition.file,
+                file: definition.file.clone(),
                 start: definition.node.pos().max(0),
                 end: definition.node.end(),
             },
@@ -2951,6 +3047,7 @@ impl Lowerer<'_> {
         sources.retain(|(name, node)| {
             node.kind() == SyntaxKind::PropertyDeclaration
                 || self.classes.accessor(index, name).is_none()
+                    && !self.classes.stream_accessor(&layout.name, name)
         });
         for (name, field) in sources {
             if name.starts_with('%') || name == "__proto__" {
@@ -3366,6 +3463,16 @@ impl Lowerer<'_> {
                     ));
                 }
             } else {
+                // `this.name` in a JavaScript base that declares no such field
+                // gives the base an erased slot later. The subclass field is
+                // that same property, so it takes the erased layout now.
+                let ty = if parameter_abi::is_javascript(field)
+                    && self.base_class_refers_to(definition.base, &name)
+                {
+                    Type::Dyn
+                } else {
+                    ty
+                };
                 layout.fields.push(ir::Field { name, r#type: ty });
             }
         }
@@ -3390,6 +3497,30 @@ impl Lowerer<'_> {
         let mut seen = HashSet::new();
         layout.method_names.retain(|name| seen.insert(name.clone()));
         for member in definition.node.members() {
+            if !static_methods::named_static(member) {
+                continue;
+            }
+            let name = member.name().text();
+            let names = &mut layout.static_names;
+            let position = names
+                .iter()
+                .position(|declared| declared.name == name)
+                .unwrap_or_else(|| {
+                    names.push(ir::StaticMember {
+                        name: name.to_string(),
+                        getter: false,
+                        setter: false,
+                    });
+                    names.len() - 1
+                });
+            let declared = &mut names[position];
+            match member.kind() {
+                SyntaxKind::GetAccessor => declared.getter = true,
+                SyntaxKind::SetAccessor => declared.setter = true,
+                _ => (declared.getter, declared.setter) = (false, false),
+            }
+        }
+        for member in definition.node.members() {
             if matches!(
                 member.kind(),
                 SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor
@@ -3397,7 +3528,7 @@ impl Lowerer<'_> {
                 && !member.modifier_flags().intersects(ModifierFlags::STATIC)
             {
                 let key_node = member.name().expression();
-                let Some(key) = self.class_symbol_key(key_node) else {
+                let Some(key) = self.member_symbol_key(member.name()) else {
                     return Err(self.refuse(
                         member,
                         &format!(
@@ -3416,7 +3547,7 @@ impl Lowerer<'_> {
                 }
             }
         }
-        self.classes.layouts[index] = Some(layout);
+        self.classes.layouts[index] = Some(layout.into());
         Ok(())
     }
 
@@ -3453,6 +3584,10 @@ impl Lowerer<'_> {
                                 r#type: Type::Dyn,
                             },
                             ir::Field {
+                                name: codecs::TEXT_DECODER_IGNORE_BOM.into(),
+                                r#type: Type::Dyn,
+                            },
+                            ir::Field {
                                 name: codecs::TEXT_DECODER_HANDLE.into(),
                                 r#type: Type::Dyn,
                             },
@@ -3468,6 +3603,7 @@ impl Lowerer<'_> {
                     methods: vec![],
                     symbol_methods: vec![],
                     symbol_brand: None,
+                    static_names: vec![],
                     method_names: if name == "TextEncoder" {
                         vec!["encode".into(), "encodeInto".into()]
                     } else {
@@ -3654,17 +3790,8 @@ impl Lowerer<'_> {
                 event_emitters::CLASS => {
                     self.event_emitter_class(site);
                 }
-                node_streams::DUPLEX => {
-                    self.node_duplex_class(site);
-                }
-                node_streams::TRANSFORM => {
-                    self.node_transform_class(site);
-                }
-                node_streams::READABLE => {
-                    self.node_readable_class(site);
-                }
-                node_streams::WRITABLE => {
-                    self.node_writable_class(site);
+                stream if node_streams::is_stream(stream) => {
+                    self.node_stream_class(site, stream);
                 }
                 "native_builtin_TextEncoder" => {
                     self.codec_class("TextEncoder");
@@ -3711,6 +3838,37 @@ impl Lowerer<'_> {
     }
 }
 
+/// The kinds of class member an untyped access can name.
+#[derive(Clone, Copy)]
+pub(in crate::frontend) enum ErasedMember {
+    Method,
+    Getter,
+    Static,
+    StaticSetter,
+}
+impl ErasedMember {
+    fn declares(self, member: Node) -> bool {
+        let kind = match self {
+            Self::Method => SyntaxKind::MethodDeclaration,
+            Self::Getter => SyntaxKind::GetAccessor,
+            Self::Static => {
+                return static_methods::named_static(member)
+                    && member.kind() != SyntaxKind::SetAccessor;
+            }
+            Self::StaticSetter => {
+                return static_methods::named_static(member)
+                    && member.kind() == SyntaxKind::SetAccessor;
+            }
+        };
+        member.kind() == kind
+            && !member.modifier_flags().intersects(ModifierFlags::STATIC)
+            && !matches!(
+                member.name().kind(),
+                SyntaxKind::ComputedPropertyName | SyntaxKind::PrivateIdentifier
+            )
+    }
+}
+
 mod accessors;
 mod async_resources;
 mod boxed;
@@ -3718,11 +3876,13 @@ mod brand;
 mod constructors;
 mod dom_events;
 mod event_emitters;
+mod function_bases;
 mod map_bases;
 mod methods;
 mod node_console;
 mod node_http_agents;
-mod node_streams;
+pub(super) mod node_streams;
+pub(super) mod origins;
 mod private_slots;
 mod static_methods;
 mod symbol_methods;

@@ -9,6 +9,7 @@ trait DynNode {
 
 type DynNodeRc = Rc<dyn DynNode>;
 type DynNodeWeak = Weak<dyn DynNode>;
+type AsyncWork = (u64, Box<dyn FnOnce()>);
 
 thread_local! {
     static NEXT_NODE_ID: Cell<usize> = const { Cell::new(1) };
@@ -29,6 +30,7 @@ thread_local! {
     static MICROTASKS: RefCell<VecDeque<Box<dyn FnOnce()>>> = const { RefCell::new(VecDeque::new()) };
     static NEXT_TICKS: RefCell<VecDeque<Box<dyn FnOnce()>>> = const { RefCell::new(VecDeque::new()) };
     static PROMISE_CHECKS: RefCell<VecDeque<Box<dyn FnOnce()>>> = const { RefCell::new(VecDeque::new()) };
+    static ASYNC_WORK: RefCell<VecDeque<AsyncWork>> = const { RefCell::new(VecDeque::new()) };
     static UNHANDLED_REJECTION: Cell<bool> = const { Cell::new(false) };
     static UNHANDLED_REJECTION_HANDLER: RefCell<Option<UnhandledRejectionHandler>> = const { RefCell::new(None) };
     static REJECTION_HANDLED_HANDLER: RefCell<Option<RejectionHandledHandler>> = const { RefCell::new(None) };

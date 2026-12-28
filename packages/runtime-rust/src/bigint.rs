@@ -105,6 +105,10 @@ pub fn bigint_from_bool(value: bool) -> JsBigInt {
 pub fn bigint_from_i64(value: i64) -> JsBigInt {
     JsBigInt::new(BigInt::from(value))
 }
+/// An unsigned 64-bit DataView read.
+pub fn bigint_from_u64(value: u64) -> JsBigInt {
+    JsBigInt::new(BigInt::from(value))
+}
 /// A bigint binding for SQLite: `None` when it does not fit a signed 64-bit INTEGER.
 pub fn bigint_to_i64(value: &JsBigInt) -> Option<i64> {
     value.0.to_i64()
@@ -141,7 +145,7 @@ pub fn bigint_eq(left: &JsBigInt, right: &JsBigInt) -> bool {
 pub fn bigint_eq_string(left: &JsBigInt, right: &JsString) -> bool {
     bigint_parse(right).is_some_and(|parsed| left == &parsed)
 }
-fn bigint_low_u64(value: &JsBigInt) -> u64 {
+pub(crate) fn bigint_low_u64(value: &JsBigInt) -> u64 {
     let modulus = BigInt::from(1_u8) << 64_usize;
     let wrapped = ((value.0.as_ref() % &modulus) + &modulus) % &modulus;
     wrapped.to_u64().expect("BigInt reduced modulo 2^64")

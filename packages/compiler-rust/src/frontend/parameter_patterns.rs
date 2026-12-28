@@ -2,7 +2,8 @@
 use super::*;
 
 impl Lowerer<'_> {
-    pub(super) fn validate_object_parameter(&self, node: Node) -> Result<(), String> {
+    /// Whether the typed path below covers the pattern of an object formal.
+    fn flat_object_parameter(&self, node: Node) -> bool {
         let elements = node.name().elements();
         for (index, element) in elements.iter().enumerate() {
             let rest = !element.dot_dot_dot_token().is_nil();
@@ -17,13 +18,13 @@ impl Lowerer<'_> {
                 || (!element.property_name().is_nil()
                     && self.data_property_name(element.property_name()).is_none())
             {
-                return Err(self.refuse(element, "object parameters require named data bindings, nested object patterns without defaults, and a terminal rest binding"));
+                return false;
             }
-            if nested {
-                self.validate_object_parameter(element)?;
+            if nested && !self.flat_object_parameter(element) {
+                return false;
             }
         }
-        Ok(())
+        true
     }
 
     pub(super) fn bind_object_parameter(
@@ -31,7 +32,9 @@ impl Lowerer<'_> {
         node: Node,
         param: &Param,
     ) -> Result<Vec<Stmt>, String> {
-        self.validate_object_parameter(node)?;
+        if !self.flat_object_parameter(node) {
+            return self.destructuring_parameter(node, param);
+        }
         let source_type = match &param.r#type {
             Type::Union { union_id } => {
                 let arms = self.unions[*union_id]
@@ -116,17 +119,19 @@ impl Lowerer<'_> {
             let raw = self.coerce(read.clone(), Type::Dyn, node)?;
             let default = self.expected_expression(node.initializer(), source_type.clone())?;
             let supplied = if let Type::Union { union_id } = param.r#type {
-                let tag = self.unions[union_id]
+                match self.unions[union_id]
                     .arms
                     .iter()
                     .position(|arm| *arm == source_type)
-                    .unwrap();
-                Expr::UnionNarrow {
-                    union_id: format!("u{union_id}"),
-                    tag,
-                    value: Box::new(read),
-                    r#type: source_type.clone(),
-                    loc: self.loc(node),
+                {
+                    Some(tag) => Expr::UnionNarrow {
+                        union_id: format!("u{union_id}"),
+                        tag,
+                        value: Box::new(read),
+                        r#type: source_type.clone(),
+                        loc: self.loc(node),
+                    },
+                    None => self.coerce(raw.clone(), source_type.clone(), node)?,
                 }
             } else {
                 self.coerce(raw.clone(), source_type.clone(), node)?
@@ -155,27 +160,7 @@ impl Lowerer<'_> {
         if source_type == Type::Dyn {
             self.ensure_exception_classes(node)?;
             // ToObject's nullish error precedes property reads and defaults.
-            // The retained own-key operation already owns this catchable error.
-            body.push(Stmt::If {
-                cond: Expr::DynTest {
-                    value: Box::new(raw.clone()),
-                    test: "nullish".into(),
-                    negated: false,
-                    r#type: Type::Bool,
-                    loc: self.loc(node),
-                },
-                then: vec![Stmt::Expression {
-                    expr: Expr::LibCall {
-                        r#fn: "dyn.objKeys".into(),
-                        args: vec![raw.clone()],
-                        r#type: Type::Dyn,
-                        loc: self.loc(node),
-                    },
-                    loc: self.loc(node),
-                }],
-                else_: None,
-                loc: self.loc(node),
-            });
+            body.push(self.destructurable(raw.clone(), node.name()));
             // Only a rest element copies own properties; plain property
             // reads go through the dynamic view (fields and accessors).
             if node

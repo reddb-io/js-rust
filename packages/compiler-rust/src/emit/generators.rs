@@ -45,28 +45,24 @@ pub(super) fn expression(
             },
         );
         if r#async {
-            format!("runtime::async_generator_return(&generator, {input})")
+            format!("runtime::async_generator_return(&generator, {input}")
         } else {
-            format!("runtime::generator_return(&generator, {input})")
+            format!("runtime::generator_return(&generator, {input}")
         }
     } else {
         let input = input.expect("generator next input");
         if r#async {
-            format!("runtime::async_generator_next(&generator, {input})")
+            format!("runtime::async_generator_next(&generator, {input}")
         } else {
-            format!("runtime::generator_next(&generator, {input})")
+            format!("runtime::generator_next(&generator, {input}")
         }
     };
-    let iterator_result = "|value: NativeValue, done: bool| NativeValue::Object(runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: vec![(runtime::string(\"value\"), value), (runtime::string(\"done\"), NativeValue::Boolean(done))], hash_index: NativeHashIndex::default() }))";
-    if r#async {
-        Some(format!(
-            "{{ let generator = {generator}; let source = {call}; let result = runtime::promise_new(); let continuation = result.clone(); runtime::promise_then(&source, Box::new(move |outcome| {{ match outcome {{ Ok(step) => {{ let iterator_result = {iterator_result}; let value = match step {{ runtime::AsyncGeneratorStep::Yielded(value) => iterator_result({yielded}, false), runtime::AsyncGeneratorStep::Returned(value) => iterator_result({returned}, true) }}; let _ = runtime::promise_fulfill(&continuation, value); }}, Err(reason) => {{ let _ = runtime::promise_reject(&continuation, reason); }} }} }})); result }}"
-        ))
+    let call = if r#async {
+        format!("{call}, |step| match step {{ runtime::AsyncGeneratorStep::Yielded(value) => native_iterator_result({yielded}, false), runtime::AsyncGeneratorStep::Returned(value) => native_iterator_result({returned}, true) }})")
     } else {
-        Some(format!(
-            "{{ let generator = {generator}; let iterator_result = {iterator_result}; match {call} {{ runtime::GeneratorStep::Yielded(value) => iterator_result({yielded}, false), runtime::GeneratorStep::Returned(value) => iterator_result({returned}, true) }} }}"
-        ))
-    }
+        format!("match {call}) {{ runtime::GeneratorStep::Yielded(value) => native_iterator_result({yielded}, false), runtime::GeneratorStep::Returned(value) => native_iterator_result({returned}, true) }}")
+    };
+    Some(format!("{{ let generator = {generator}; {call} }}"))
 }
 
 fn contains_yield_expr(value: &Expr) -> bool {
@@ -1046,6 +1042,52 @@ fn yield_star_resume_input(function: &Function, next_type: &Type) -> &'static st
     }
 }
 
+/// Binds what a suspended async generator waits for: a promise, or the iterator
+/// behind a `yield*`, which takes over the requests until it completes.
+fn await_start(
+    value: &Expr,
+    function: &Function,
+    module: &Emission<'_>,
+    output: &mut String,
+) -> &'static str {
+    let Expr::LibCall { r#fn, args, .. } = value else {
+        output.push_str(&format!("let sc_awaited = {};\n", expr(value, function, module)));
+        return "runtime::async_generator_await(sc_awaited)";
+    };
+    if r#fn != "asyncGenerator.delegate" {
+        output.push_str(&format!("let sc_awaited = {};\n", expr(value, function, module)));
+        return "runtime::async_generator_await(sc_awaited)";
+    }
+    let channels = function.generator.as_ref().expect("generator channels");
+    let into = |ty: &Type| {
+        if matches!(ty, Type::Void | Type::Undefined) {
+            "|value: NativeValue| { let _ = value; }".into()
+        } else {
+            format!("|value: NativeValue| {}", values::checked_value(ty, "value", module))
+        }
+    };
+    let from = |ty: &Type| {
+        if matches!(ty, Type::Void | Type::Undefined) {
+            "|(): ()| NativeValue::Undefined".into()
+        } else {
+            format!(
+                "|value: {}| {}",
+                rust_type(ty.clone(), module),
+                values::box_value(ty, "value", module)
+            )
+        }
+    };
+    output.push_str(&format!(
+        "let sc_awaited = native_async_delegate({}, {}, {}, {}, {});\n",
+        expr(&args[0], function, module),
+        into(&channels.yield_type),
+        into(&function.return_type),
+        from(&function.return_type),
+        from(&channels.next_type),
+    ));
+    "runtime::AsyncGeneratorYield::Delegate(sc_awaited)"
+}
+
 fn yield_star_sequence(
     generator: &Expr,
     binding: Option<YieldStarBinding<'_>>,
@@ -1841,7 +1883,7 @@ fn sequence(
         }
         Stmt::VarDecl {
             local_id,
-            init: Expr::Yield { value, .. },
+            init: Expr::Yield { value, awaited, .. },
             ..
         } => {
             let local = function
@@ -1874,7 +1916,8 @@ fn sequence(
             command_match_close(output, &completion);
             output.push_str("});\n");
             if function.is_async {
-                output.push_str("runtime::GeneratorStep::Yielded(runtime::AsyncGeneratorYield::Value(sc_yielded))\n");
+                let yielded = if *awaited { "Settled" } else { "Value" };
+                output.push_str(&format!("runtime::GeneratorStep::Yielded(runtime::AsyncGeneratorYield::{yielded}(sc_yielded))\n"));
             } else {
                 output.push_str("runtime::GeneratorStep::Yielded(sc_yielded)\n");
             }
@@ -1963,7 +2006,7 @@ fn sequence(
             ));
         }
         Stmt::Expression {
-            expr: Expr::Yield { value, .. },
+            expr: Expr::Yield { value, awaited, .. },
             ..
         } => {
             output.push_str(&format!(
@@ -1986,7 +2029,8 @@ fn sequence(
             command_match_close(output, &completion);
             output.push_str("});\n");
             if function.is_async {
-                output.push_str("runtime::GeneratorStep::Yielded(runtime::AsyncGeneratorYield::Value(sc_yielded))\n");
+                let yielded = if *awaited { "Settled" } else { "Value" };
+                output.push_str(&format!("runtime::GeneratorStep::Yielded(runtime::AsyncGeneratorYield::{yielded}(sc_yielded))\n"));
             } else {
                 output.push_str("runtime::GeneratorStep::Yielded(sc_yielded)\n");
             }
@@ -2015,10 +2059,7 @@ fn sequence(
             ..
         } => {
             debug_assert!(function.is_async);
-            output.push_str(&format!(
-                "let sc_awaited = {};\n",
-                expr(awaited, function, module)
-            ));
+            let awaiting = await_start(awaited, function, module, output);
             output.push_str(
                 "runtime::generator_suspend(&sc_generator, move |sc_generator, sc_command| {\nmatch sc_command {\nruntime::GeneratorCommand::Next(sc_input) => {\nlet _: NativeValue = runtime::async_generator_input(sc_input);\n",
             );
@@ -2030,9 +2071,7 @@ fn sequence(
                 output.push_str("runtime::GeneratorStep::Returned(None)\n");
             }
             command_match_close(output, &completion);
-            output.push_str(
-                "});\nruntime::GeneratorStep::Yielded(runtime::async_generator_await(sc_awaited))\n",
-            );
+            output.push_str(&format!("}});\nruntime::GeneratorStep::Yielded({awaiting})\n"));
         }
         Stmt::Return { value, .. } => {
             if let Some(on_return) = completion.on_return() {
@@ -2421,10 +2460,7 @@ fn sequence(
                 .find(|local| local.id == *local_id)
                 .expect("validated async generator local");
             debug_assert!(local.boxed);
-            output.push_str(&format!(
-                "let sc_awaited = {};\n",
-                expr(value, function, module)
-            ));
+            let awaiting = await_start(value, function, module, output);
             output.push_str(
                 "runtime::generator_suspend(&sc_generator, move |sc_generator, sc_command| {\nmatch sc_command {\nruntime::GeneratorCommand::Next(sc_input) => {\nlet sc_resumed: NativeValue = runtime::async_generator_input(sc_input);\n",
             );
@@ -2444,17 +2480,14 @@ fn sequence(
                 next_helper,
             );
             command_match_close(output, &completion);
-            output.push_str("});\nruntime::GeneratorStep::Yielded(runtime::async_generator_await(sc_awaited))\n");
+            output.push_str(&format!("}});\nruntime::GeneratorStep::Yielded({awaiting})\n"));
         }
         Stmt::Expression {
             expr: Expr::Await { value, .. },
             ..
         } => {
             debug_assert!(function.is_async);
-            output.push_str(&format!(
-                "let sc_awaited = {};\n",
-                expr(value, function, module)
-            ));
+            let awaiting = await_start(value, function, module, output);
             output.push_str(
                 "runtime::generator_suspend(&sc_generator, move |sc_generator, sc_command| {\nmatch sc_command {\nruntime::GeneratorCommand::Next(sc_input) => {\nlet _: NativeValue = runtime::async_generator_input(sc_input);\n",
             );
@@ -2468,7 +2501,7 @@ fn sequence(
                 next_helper,
             );
             command_match_close(output, &completion);
-            output.push_str("});\nruntime::GeneratorStep::Yielded(runtime::async_generator_await(sc_awaited))\n");
+            output.push_str(&format!("}});\nruntime::GeneratorStep::Yielded({awaiting})\n"));
         }
         Stmt::VarDecl { local_id, .. } => {
             statement(first, function, module, output);

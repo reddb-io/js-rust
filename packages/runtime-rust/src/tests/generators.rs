@@ -82,12 +82,12 @@ fn async_generator_queues_requests_and_settles_them_in_order() {
             GeneratorCommand::Return(value) => GeneratorStep::Returned(value),
             GeneratorCommand::Throw(reason) => rethrow_caught(reason),
         });
-        GeneratorStep::Yielded(AsyncGeneratorYield::Value(1.0))
+        GeneratorStep::Yielded(AsyncGeneratorYield::Settled(1.0))
     });
 
-    let first = async_generator_next(&generator, 0.0);
-    let second = async_generator_next(&generator, 5.0);
-    let third = async_generator_next(&generator, 9.0);
+    let first = async_generator_next(&generator, 0.0, |step| step);
+    let second = async_generator_next(&generator, 5.0, |step| step);
+    let third = async_generator_next(&generator, 9.0, |step| step);
 
     assert!(async_generator_ptr_eq(&generator, &generator.clone()));
     assert!(matches!(promise_poll(&first), Some(Ok(AsyncGeneratorStep::Yielded(1.0)))));
@@ -99,18 +99,18 @@ fn async_generator_queues_requests_and_settles_them_in_order() {
 fn async_generator_array_keeps_identity_and_suspended_state() {
     let generator: JsAsyncGenerator<f64, f64, ()> = async_generator_new(|body, _| {
         generator_suspend(&body, |_, _| GeneratorStep::Returned(Some(2.0)));
-        GeneratorStep::Yielded(AsyncGeneratorYield::Value(1.0))
+        GeneratorStep::Yielded(AsyncGeneratorYield::Settled(1.0))
     });
     let array = array_new(vec![generator.clone()]);
     let stored = array_get(&array, 0.0);
     assert!(async_generator_ptr_eq(&generator, &stored));
     drop(generator);
     collect_cycles();
-    let first = async_generator_next(&stored, ());
+    let first = async_generator_next(&stored, (), |step| step);
     assert!(matches!(promise_poll(&first), Some(Ok(AsyncGeneratorStep::Yielded(1.0)))));
     let again = array_get(&array, 0.0);
     assert!(async_generator_ptr_eq(&stored, &again));
-    let second = async_generator_next(&again, ());
+    let second = async_generator_next(&again, (), |step| step);
     assert!(matches!(promise_poll(&second), Some(Ok(AsyncGeneratorStep::Returned(Some(2.0))))));
 }
 
@@ -135,8 +135,8 @@ fn async_generator_parks_on_await_and_resumes_with_the_settled_value() {
         GeneratorStep::Yielded(async_generator_await(awaited))
     });
 
-    let first = async_generator_next(&generator, ());
-    let returned = async_generator_return(&generator, Some(8.0));
+    let first = async_generator_next(&generator, (), |step| step);
+    let returned = async_generator_return(&generator, Some(8.0), |step| step);
     assert!(promise_poll(&first).is_none());
     assert!(promise_poll(&returned).is_none());
 

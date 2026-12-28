@@ -16,9 +16,7 @@ fn declarations(node: Node, out: &mut Vec<Node>) {
         && !node.flags().intersects(NodeFlags::LET | NodeFlags::CONST)
     {
         for declaration in node.declarations().nodes() {
-            if declaration.name().kind() == SyntaxKind::ObjectBindingPattern
-                && parameter_abi::is_javascript(declaration)
-            {
+            if declaration.name().kind() != SyntaxKind::Identifier {
                 // Hoist the individual names. The destructuring expression
                 // still runs once, at the original declaration site.
                 let mut names = Vec::new();
@@ -263,9 +261,6 @@ impl Lowerer<'_> {
         if matches!(&ty, Type::Map { key, value } if **key == Type::Dyn && **value == Type::Dyn) {
             return Ok(Type::Dyn);
         }
-        if matches!(ty, Type::Map { .. }) {
-            return Err(self.refuse(declaration, "hoisted Map var storage is not ported"));
-        }
         Ok(ty)
     }
 
@@ -331,7 +326,7 @@ impl Lowerer<'_> {
     // cannot contain undefined remains defined: every represented assignment
     // is checked against that declared type before it reaches the optional
     // storage cell. Mutable globals and captured cells remain call-observable.
-    pub(super) fn immutable_var_facts(&mut self) -> HashSet<u32> {
+    pub(super) fn immutable_var_facts(&mut self) -> Snapshot<HashSet<u32>> {
         let symbols = self.var_defined.iter().copied().collect::<Vec<_>>();
         let mut stable = HashSet::new();
         for symbol in symbols {
@@ -365,7 +360,7 @@ impl Lowerer<'_> {
                 stable.insert(symbol);
             }
         }
-        stable
+        stable.into()
     }
 
     pub(super) fn var_undefined(&self, ty: Type, node: Node) -> Result<Expr, String> {
@@ -526,21 +521,18 @@ impl Lowerer<'_> {
             node.declaration_list()
         };
         for declaration in list.declarations().nodes() {
-            if declaration.name().kind() == SyntaxKind::ObjectBindingPattern
-                && parameter_abi::is_javascript(declaration)
-            {
-                let mut names = Vec::new();
-                bindings::names(declaration.name(), &mut names);
-                if names
-                    .iter()
-                    .any(|name| !name.parent().initializer().is_nil())
-                {
-                    return Err(self.refuse(
-                        declaration,
-                        "hoisted object defaults require lazy initialization",
-                    ));
-                }
-                body.extend(self.object_binding_declaration(declaration, true, false)?);
+            if declaration.name().kind() != SyntaxKind::Identifier {
+                let typed = declaration.name().kind() == SyntaxKind::ObjectBindingPattern
+                    && parameter_abi::is_javascript(declaration)
+                    && !destructuring::has_defaults(declaration.name())
+                    && self
+                        .validate_object_binding_pattern(declaration.name(), false)
+                        .is_ok();
+                body.extend(if typed {
+                    self.object_binding_declaration(declaration, true, false)?
+                } else {
+                    self.destructuring_declaration(declaration, destructuring::Target::Assign)?
+                });
                 continue;
             }
             let symbol = self.symbol(declaration.name());

@@ -25,10 +25,10 @@ impl Lowerer<'_> {
     pub(super) fn finish_try_statement(
         &mut self,
         node: Node,
-        before: HashSet<u32>,
-        bindings: HashMap<u32, Local>,
+        before: Snapshot<HashSet<u32>>,
+        bindings: Snapshot<HashMap<u32, Local>>,
         try_body: Vec<Stmt>,
-        try_defined: HashSet<u32>,
+        try_defined: Snapshot<HashSet<u32>>,
     ) -> Result<Vec<Stmt>, String> {
         let catch = node.catch_clause();
         self.bindings = bindings.clone();
@@ -40,10 +40,36 @@ impl Lowerer<'_> {
             None
         } else {
             let declaration = catch.variable_declaration();
-            if !declaration.is_nil() {
-                if declaration.name().kind() != SyntaxKind::Identifier {
-                    return Err(self.refuse(declaration, "catch destructuring is not ported"));
-                }
+            let mut body = Vec::new();
+            if !declaration.is_nil() && declaration.name().kind() != SyntaxKind::Identifier {
+                self.ensure_exception_classes(declaration)?;
+                let local = Local {
+                    id: format!("v{}", self.locals.len()),
+                    name: "caught pattern".into(),
+                    r#type: Type::Caught,
+                    mutable: false,
+                    boxed: false,
+                };
+                catch_local_id = Some(local.id.clone());
+                self.locals.push(local.clone());
+                let value = Expr::CaughtToDyn {
+                    value: Box::new(Expr::VarRef {
+                        local_id: local.id,
+                        r#type: Type::Caught,
+                        loc: self.loc(catch),
+                    }),
+                    r#type: Type::Dyn,
+                    loc: self.loc(catch),
+                };
+                body.extend(self.destructure(
+                    declaration.name(),
+                    value,
+                    destructuring::Target::Declare {
+                        mutable: true,
+                        module: false,
+                    },
+                )?);
+            } else if !declaration.is_nil() {
                 self.ensure_exception_classes(declaration)?;
                 let symbol = self.symbol(declaration.name());
                 let local = Local {
@@ -67,7 +93,6 @@ impl Lowerer<'_> {
                 caught_symbol = Some(symbol);
                 self.bindings.insert(symbol, local);
             }
-            let mut body = Vec::new();
             if let Some(symbol) = caught_symbol {
                 let local = self.bindings[&symbol].clone();
                 body.push(Stmt::VarDecl {

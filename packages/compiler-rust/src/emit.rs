@@ -15,10 +15,12 @@ mod filesystem_values;
 mod iteration;
 use context::Emission;
 mod exceptions;
+mod function_table;
 mod functions;
 mod generated_functions;
 mod generators;
 mod json_functions;
+mod large_functions;
 mod layouts;
 mod literal_data;
 mod network;
@@ -365,7 +367,7 @@ pub(crate) fn rust_with_env_defaults(
     let mut rejection_listeners = false;
     let mut uncaught_listeners = false;
     let mut uncaught_monitors = false;
-    let mut exit_listeners = false;
+    let mut exit_listeners = module.process_value;
     module.visit_expressions(&mut |expr| {
         if matches!(expr, Expr::LibCall { r#fn, .. } if r#fn == "process.onUnhandledRejection") {
             rejection_listeners = true;
@@ -416,6 +418,10 @@ pub(crate) fn rust_with_env_defaults(
         process::definitions(module, &mut output);
         if rejection_listeners || uncaught_listeners || uncaught_monitors || exit_listeners {
             output.push_str(include_str!("emit/process_rejection_support.rs"));
+            output.push_str(&format!(
+                "const NATIVE_UNCAUGHT_DISPATCH: bool = {};\n",
+                uncaught_listeners || uncaught_monitors
+            ));
         }
         buffer_values::definitions(module, &mut output);
         iteration::definitions(module, &mut output);
@@ -699,12 +705,12 @@ pub(crate) fn rust_with_env_defaults(
                     .enumerate()
                     .map(|(i, local)| format!("c{i}: Some({}.clone()),", local.id))
                     .collect::<String>();
-                output.push_str(&format!("let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {first})); match source {{ Ok(source) => {{ let frame = runtime::Gc::new(NativeProtectedAwait{function_index} {{ target: Some(result.clone()), {captures} }}); runtime::promise_then_traced(&source, frame, native_protected_first_{function_index}); }}, Err(payload) => {{ let _ = runtime::caught_from_panic(payload); let value = {fallback}; let value = {boxed}; native_promise_plain(&value); let _ = runtime::promise_fulfill(&result, value); }} }} }}); result\n"));
+                output.push_str(&format!("let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {first})); match source {{ Ok(source) => {{ let frame = runtime::Gc::new(NativeProtectedAwait{function_index} {{ target: Some(result.clone()), {captures} }}); runtime::promise_then_traced(&source, frame, native_protected_first_{function_index}); }}, Err(payload) => {{ let _ = runtime::caught_from_panic(payload); let value = {fallback}; let value = {boxed}; native_promise_settle(&result, value); }} }} }}); result\n"));
             } else if let Some((awaited, fallback)) = protected_await {
                 let promise = expr(awaited, function, module);
                 let fallback = expr(fallback, function, module);
                 let boxed = values::box_value(&function.return_type, "value", module);
-                output.push_str(&format!("let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {promise})); match source {{ Ok(source) => {{ let frame = runtime::Gc::new(NativeProtectedAwait{function_index} {{ target: Some(result.clone()) }}); runtime::promise_then_traced(&source, frame, native_protected_one_{function_index}); }}, Err(payload) => {{ let _ = runtime::caught_from_panic(payload); let value = {fallback}; let value = {boxed}; native_promise_plain(&value); let _ = runtime::promise_fulfill(&result, value); }} }} }}); result\n"));
+                output.push_str(&format!("let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {promise})); match source {{ Ok(source) => {{ let frame = runtime::Gc::new(NativeProtectedAwait{function_index} {{ target: Some(result.clone()) }}); runtime::promise_then_traced(&source, frame, native_protected_one_{function_index}); }}, Err(payload) => {{ let _ = runtime::caught_from_panic(payload); let value = {fallback}; let value = {boxed}; native_promise_settle(&result, value); }} }} }}); result\n"));
             } else if let Some(plan) = local_await {
                 let promise = expr(plan.awaited, function, module);
                 let captures = plan
@@ -732,10 +738,20 @@ pub(crate) fn rust_with_env_defaults(
                 } else {
                     values::box_value(&function.return_type, "value", module)
                 };
-                output.push_str(&format!("let value = {boxed}; native_promise_plain(&value); let _ = runtime::promise_fulfill(&result, value); }}); result\n"));
+                output.push_str(&format!("let value = {boxed}; native_promise_settle(&result, value); }}); result\n"));
             }
         }
         output.push_str("}\n");
+        if output.len() - function_start > large_functions::LIMIT && !function.is_async {
+            match large_functions::split(&output[function_start..]) {
+                Ok(parts) => {
+                    output.truncate(function_start);
+                    output.push_str(&parts);
+                }
+                Err(reason) if tracing => eprintln!("js-rust: {} stays whole: {reason}", function.name),
+                Err(_) => {}
+            }
+        }
         *function_body_bytes
             .entry(function.loc.file.clone())
             .or_default() += output.len() - function_start;
@@ -809,7 +825,7 @@ pub(crate) fn rust_with_env_defaults(
         } else {
             "finish_sync"
         };
-        output.push_str(&format!("\nfn main() {{ runtime::{init}(); {entry_script} {exit_hook} let mut pending_root = false; let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {{ {run} {dispatch_exit} }})); {clear_listeners} clear_module_storage(); clear_function_storage(); clear_native_instance_method_properties(); clear_native_global_object(); let error = outcome.err().map(|payload| {{ let caught = runtime::caught_from_panic(payload); native_exception_string(&caught) }}); let failed = runtime::had_unhandled_rejection(); let exit_code = runtime::process_exit_code(); clear_native_object_prototypes(); runtime::{finish}(); if let Some(error) = error {{ eprintln!(\"Uncaught {{error}}\"); std::process::exit(1); }} if failed {{ std::process::exit(1); }} if pending_root {{ std::process::exit(13); }} if exit_code != 0 {{ std::process::exit(exit_code); }} }}\n"));
+        output.push_str(&format!("\nfn main() {{ runtime::{init}(); {entry_script} {exit_hook} let mut pending_root = false; let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {{ {run} {dispatch_exit} }})); {clear_listeners} clear_module_storage(); clear_function_storage(); clear_native_instance_method_properties(); clear_native_http_pools(); clear_native_global_object(); let error = outcome.err().map(|payload| {{ let caught = runtime::caught_from_panic(payload); native_exception_string(&caught) }}); let failed = runtime::had_unhandled_rejection(); let exit_code = runtime::process_exit_code(); clear_native_object_prototypes(); runtime::{finish}(); if let Some(error) = error {{ eprintln!(\"Uncaught {{error}}\"); std::process::exit(1); }} if failed {{ std::process::exit(1); }} if pending_root {{ std::process::exit(13); }} if exit_code != 0 {{ std::process::exit(exit_code); }} }}\n"));
     } else {
         output.push_str(&format!("\nfn main() {{ {}(); }}\n", module.entry));
     }
@@ -941,7 +957,7 @@ fn emit_protected_one_frame(
     let boxed = values::box_value(&function.return_type, "value", module);
     let checked = values::checked_value(&function.return_type, "value.clone()", module);
     output.push_str(&format!("struct NativeProtectedAwait{index} {{ target: Option<runtime::JsPromise<NativeValue>> }}\nimpl runtime::Trace for NativeProtectedAwait{index} {{ fn trace(&self, tracer: &mut runtime::Tracer<'_>) {{ if let Some(target) = &self.target {{ target.trace_native(tracer); }} }} }}\nimpl runtime::ClearEdges for NativeProtectedAwait{index} {{ fn clear_edges(&mut self) {{ self.target = None; }} }}\n"));
-    output.push_str(&format!("fn native_protected_one_{index}(frame: runtime::Gc<NativeProtectedAwait{index}>, outcome: Result<NativeValue, runtime::Caught>) {{ let target = frame.with(|frame| frame.target.as_ref().expect(\"js-rust: cleared protected target\").clone()); let guard = target.clone(); runtime::promise_run_segment(&guard, move || match outcome {{ Ok(value) => {{ let _ = {checked}; let _ = runtime::promise_fulfill(&target, value); }}, Err(_) => {{ let value = {fallback}; let value = {boxed}; native_promise_plain(&value); let _ = runtime::promise_fulfill(&target, value); }} }}); }}\n"));
+    output.push_str(&format!("fn native_protected_one_{index}(frame: runtime::Gc<NativeProtectedAwait{index}>, outcome: Result<NativeValue, runtime::Caught>) {{ let target = frame.with(|frame| frame.target.as_ref().expect(\"js-rust: cleared protected target\").clone()); let guard = target.clone(); runtime::promise_run_segment(&guard, move || match outcome {{ Ok(value) => {{ let _ = {checked}; let _ = runtime::promise_fulfill(&target, value); }}, Err(_) => {{ let value = {fallback}; let value = {boxed}; native_promise_settle(&target, value); }} }}); }}\n"));
 }
 
 struct ProtectedCatchCapture<'a> {
@@ -1234,7 +1250,7 @@ fn emit_protected_two_frame(
         output.push_str(&format!("self.c{i} = None;"));
     }
     output.push_str("} }\n");
-    output.push_str(&format!("fn native_protected_catch_{index}(target: &runtime::JsPromise<NativeValue>) {{ let value = {fallback}; let value = {boxed}; native_promise_plain(&value); let _ = runtime::promise_fulfill(target, value); }}\n"));
+    output.push_str(&format!("fn native_protected_catch_{index}(target: &runtime::JsPromise<NativeValue>) {{ let value = {fallback}; let value = {boxed}; native_promise_settle(target, value); }}\n"));
     output.push_str(&format!("fn native_protected_first_{index}(frame: runtime::Gc<NativeProtectedAwait{index}>, outcome: Result<NativeValue, runtime::Caught>) {{ let target = frame.with(|frame| frame.target.as_ref().expect(\"js-rust: cleared protected target\").clone());\n"));
     for (i, captured) in plan.captures.iter().enumerate() {
         let mutable = if captured.mutable && !captured.boxed {
@@ -1504,7 +1520,7 @@ fn emit_await_frame(
     } else {
         ""
     };
-    output.push_str(&format!("let guard = target.clone(); runtime::promise_run_segment(&guard, move || match outcome {{ Ok(value) => {{ let {mutable}{} = {binding}; {effects} let returned = {returned}; let returned = {boxed}; native_promise_plain(&returned); let _ = runtime::promise_fulfill(&target, returned); }}, Err(reason) => {{ let _ = runtime::promise_reject(&target, reason); }} }}); }}\n", plan.local_id));
+    output.push_str(&format!("let guard = target.clone(); runtime::promise_run_segment(&guard, move || match outcome {{ Ok(value) => {{ let {mutable}{} = {binding}; {effects} let returned = {returned}; let returned = {boxed}; native_promise_settle(&target, returned); }}, Err(reason) => {{ let _ = runtime::promise_reject(&target, reason); }} }}); }}\n", plan.local_id));
 }
 
 pub fn uses_runtime(module: &Module) -> bool {
@@ -1712,6 +1728,24 @@ fn lazy_class_capture<'a>(function: &'a Function, id: &str) -> Option<&'a Expr> 
     })
 }
 
+/// The operand of an operator that converts it to a number: an array element
+/// that is missing becomes NaN.
+fn number_operand(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
+    match value {
+        Expr::ArrayGet {
+            arr,
+            index,
+            r#type: Type::F64,
+            ..
+        } => format!(
+            "{{ let array = {}; let index = {}; runtime::array_get_number(&array, index) }}",
+            expr(arr, function, module),
+            expr(index, function, module)
+        ),
+        _ => expr(value, function, module),
+    }
+}
+
 fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
     if let Some(value) = exceptions::expression(value, function, module) {
         return value;
@@ -1818,9 +1852,8 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
         Expr::Closure {
             fn_name,
             captures,
-            r#type,
             ..
-        } => functions::closure(fn_name, captures, r#type, module),
+        } => functions::closure(fn_name, captures, module),
         Expr::CallValue { callee, args, .. } => {
             receivers::call(callee, args, None, function, module)
         }
@@ -2051,13 +2084,13 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
                     .join(" | ");
                 if !arms.is_empty() {
                     return format!(
-                        "match {} {{ {arms} => value, _ => panic!(\"invalid narrowed union tag\") }}",
+                        "match {} {{ {arms} => value, _ => native_narrowed_tag() }}",
                         expr(value, function, module)
                     );
                 }
             }
             format!(
-                "match {} {{ U{union_id}::V{tag}(value) => value, _ => panic!(\"invalid narrowed union tag\") }}",
+                "match {} {{ U{union_id}::V{tag}(value) => value, _ => native_narrowed_tag() }}",
                 expr(value, function, module)
             )
         }
@@ -2078,7 +2111,7 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
                         .iter()
                         .position(|target_arm| target_arm == arm)
                         .map_or_else(
-                            || format!("U{source}::V{source_tag}(..) => panic!(\"invalid narrowed union tag\")"),
+                            || format!("U{source}::V{source_tag}(..) => native_narrowed_tag()"),
                             |target_tag| format!("U{source}::V{source_tag}(value) => U{target}::V{target_tag}(value)"),
                         )
                 })
@@ -2242,6 +2275,23 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
             expr(&args[0], function, module),
             expr(&args[1], function, module)
         ),
+        Expr::LibCall { r#fn, args, .. }
+            if args.first().is_some_and(|handle| handle.ty() == Type::Dyn)
+                && matches!(
+                    r#fn.as_str(),
+                    "timers.clearTimeout" | "timers.clearInterval" | "timers.clearImmediate"
+                ) =>
+        {
+            let clear = if r#fn == "timers.clearImmediate" {
+                "timer_clear_immediate"
+            } else {
+                "timer_clear"
+            };
+            format!(
+                "if let NativeValue::Number(id) = {} {{ runtime::{clear}(id); }}",
+                expr(&args[0], function, module)
+            )
+        }
         Expr::LibCall { r#fn, args, .. } if r#fn == "timers.clearImmediate" => format!(
             "runtime::timer_clear_immediate({})",
             expr(&args[0], function, module)
@@ -2271,15 +2321,6 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
             expr(&args[0], function, module),
             expr(&args[1], function, module),
             expr(&args[2], function, module),
-        ),
-        Expr::LibCall { r#fn, args, .. } if r#fn == "fs.createWriteStreamPath" => format!(
-            "native_file_write_stream_value({}, NativeValue::Undefined)",
-            expr(&args[0], function, module),
-        ),
-        Expr::LibCall { r#fn, args, .. } if r#fn == "fs.createWriteStream" => format!(
-            "native_file_write_stream_value({}, {})",
-            expr(&args[0], function, module),
-            expr(&args[1], function, module),
         ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "fs.openPromise" => format!(
             "{{ let source = runtime::file_handle_open_promise(&({}), &({}), f64::from_bits({}_u64)); runtime::promise_view_map(&source, native_file_handle_value) }}",
@@ -2357,20 +2398,6 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
         Expr::LibCall { r#fn, args, .. } if r#fn == "util.debuglog" => format!(
             "native_debuglog_value({})",
             expr(&args[0], function, module),
-        ),
-        Expr::LibCall { r#fn, args, .. } if r#fn == "util.inspectWithOptions" => format!(
-            "runtime::JsString::from(native_util_inspect_options({}, {}))",
-            expr(&args[0], function, module),
-            expr(&args[1], function, module),
-        ),
-        Expr::LibCall { r#fn, args, .. } if r#fn == "util.inspect" => format!(
-            "runtime::JsString::from(native_util_inspect({}))",
-            expr(&args[0], function, module),
-        ),
-        Expr::LibCall { r#fn, args, .. } if r#fn == "util.formatWithOptionsValue" => format!(
-            "{{ let _options = {}; runtime::JsString::from(native_util_format_value({})) }}",
-            expr(&args[0], function, module),
-            expr(&args[1], function, module),
         ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "querystring.parse" => {
             format!("native_querystring_parse({})", expr(&args[0], function, module))
@@ -2607,8 +2634,16 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
             } else {
                 None
             };
-            let left = expr(left, function, module);
-            let right = expr(right, function, module);
+            // A missing number is NaN to every operator but equality.
+            let operand = |value: &Expr| {
+                if matches!(op.as_str(), "===" | "!==") {
+                    expr(value, function, module)
+                } else {
+                    number_operand(value, function, module)
+                }
+            };
+            let left = operand(left);
+            let right = operand(right);
             match op.as_str() {
                 "===" | "!==" if function_type.is_some() => {
                     let name = functions::type_name(function_type.as_ref().unwrap(), module);
@@ -2646,9 +2681,11 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
             }
         }
         Expr::Unary { op, operand, .. } if op == "~" => {
-            format!("runtime::bit_not({})", expr(operand, function, module))
+            format!("runtime::bit_not({})", number_operand(operand, function, module))
         }
-        Expr::Unary { op, operand, .. } => format!("({op}({}))", expr(operand, function, module)),
+        Expr::Unary { op, operand, .. } => {
+            format!("({op}({}))", number_operand(operand, function, module))
+        }
         Expr::Call { callee, args, .. }
             if callee.starts_with("%lazy_module_") && args.is_empty() =>
         {
@@ -2705,17 +2742,25 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
             }
             if name == "console.dir" {
                 return format!(
-                    "console(false, &[native_value_inspect({})])",
+                    "native_console_dir({}, {})",
+                    expr(&args[0], function, module),
+                    expr(&args[1], function, module)
+                );
+            }
+            let error = name.starts_with("console.error");
+            if name.ends_with(".spread") {
+                return format!(
+                    "native_console({error}, runtime::array_values(&({})))",
                     expr(&args[0], function, module)
                 );
             }
-            if matches!(name.as_str(), "console.log.spread" | "console.error.spread") {
-                return format!(
-                    "{{ let raw = runtime::array_values(&({})); let formatted = matches!(raw.first(), Some(NativeValue::String(_))); let values = raw.into_iter().map(native_value_inspect).collect::<Vec<_>>(); if formatted {{ console_format({}, &values) }} else {{ console({}, &values) }} }}",
-                    expr(&args[0], function, module),
-                    name == "console.error.spread",
-                    name == "console.error.spread",
-                );
+            if name.ends_with(".format") || args.iter().any(|arg| arg.ty() == Type::Dyn) {
+                let args = args
+                    .iter()
+                    .map(|arg| values::box_value(&arg.ty(), &expr(arg, function, module), module))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return format!("native_console({error}, vec![{args}])");
             }
             let args = args
                 .iter()
@@ -2726,20 +2771,11 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
                         "({}).to_utf8_lossy().to_owned()",
                         expr(arg, function, module)
                     ),
-                    Type::Dyn => format!("native_value_inspect({})", expr(arg, function, module)),
-                    Type::Void => unreachable!("IR validated"),
                     _ => unreachable!("IR validated"),
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            if name.ends_with(".format") {
-                format!(
-                    "console_format({}, &[{args}])",
-                    name.starts_with("console.error")
-                )
-            } else {
-                format!("console({}, &[{args}])", name == "console.error")
-            }
+            format!("console({error}, &[{args}])")
         }
     }
 }
@@ -2849,6 +2885,7 @@ fn statement_with_flow(
             // A call, property read, or any other body expression can throw.
             // Capture that completion before closing so a throwing `return`
             // cannot replace an already pending JavaScript exception.
+            let start = output.len();
             output.push_str("let native_iteration_completion = ");
             exceptions::region(body, function, module, output, &inner);
             writeln!(output, "; match native_iteration_completion {{ runtime::Completion::Normal => {{}}, runtime::Completion::Throw(caught) => {{ let close = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime::generator_return(&native_generator_{id}, None))); if let Err(payload) = close {{ let _ = runtime::caught_from_panic(payload); }} runtime::rethrow_caught(caught); }},").unwrap();
@@ -2859,19 +2896,21 @@ fn statement_with_flow(
             } else {
                 output.push_str("return value; },\n");
             }
-            for (target_id, target) in inner.targets.iter().enumerate() {
-                writeln!(output, "runtime::Completion::Break({target_id}) => {{").unwrap();
-                iterator_closes(output, &inner.targets, flow.region, target_id);
-                if target.region == flow.region {
-                    writeln!(output, "break 'native_loop_{target_id}; }},").unwrap();
-                } else {
-                    writeln!(
-                        output,
-                        "return runtime::Completion::Break({target_id}); }},"
-                    )
-                    .unwrap();
+            for (target_id, target, jumps) in exceptions::taken_jumps(output, start, &inner.targets) {
+                if jumps.0 {
+                    writeln!(output, "runtime::Completion::Break({target_id}) => {{").unwrap();
+                    iterator_closes(output, &inner.targets, flow.region, target_id);
+                    if target.region == flow.region {
+                        writeln!(output, "break 'native_loop_{target_id}; }},").unwrap();
+                    } else {
+                        writeln!(
+                            output,
+                            "return runtime::Completion::Break({target_id}); }},"
+                        )
+                        .unwrap();
+                    }
                 }
-                if target.allows_continue {
+                if jumps.1 {
                     writeln!(output, "runtime::Completion::Continue({target_id}) => {{").unwrap();
                     iterator_closes(output, &inner.targets, flow.region, target_id + 1);
                     if target.region == flow.region {
@@ -3107,15 +3146,7 @@ fn statement_with_flow(
                 ));
                 return;
             }
-            if classes::lazy_constructor_capture(function, local_id, module)
-                && matches!(value, Expr::LibCall { r#fn, .. } if r#fn == "class.captureSet")
-            {
-                // captureSet writes through the live binding. Keep the
-                // constructor's descriptor so later reads observe writes
-                // made through other closures as well.
-                writeln!(output, "let _ = {};", expr(value, function, module)).unwrap();
-                return;
-            }
+
             if function.locals.iter().any(|l| l.id == *local_id && l.boxed) {
                 if let Expr::LibCall { r#fn, args, .. } = value
                     && r#fn == "lexical.initialize"
@@ -3259,6 +3290,7 @@ mod tests {
             end: 1,
         };
         let module = Module {
+            lookup: Default::default(),
             ir_version: crate::ir::VERSION,
             source_file: "temporary.ts".into(),
             source_modules: vec![],
@@ -3271,6 +3303,7 @@ mod tests {
             functions: vec![Function {
                 is_async: false,
                 generator: None,
+                adopts: None,
                 rest: false,
                 name: "__main".into(),
                 params: vec![],
@@ -3323,6 +3356,7 @@ mod tests {
             end: 1,
         };
         let module = Module {
+            lookup: Default::default(),
             ir_version: crate::ir::VERSION,
             source_file: loc.file.clone(),
             source_modules: vec![],
@@ -3336,6 +3370,7 @@ mod tests {
                 Function {
                     is_async: false,
                     generator: None,
+                    adopts: None,
                     rest: false,
                     name: "__main".into(),
                     params: vec![],
@@ -3361,6 +3396,7 @@ mod tests {
                 Function {
                     is_async: false,
                     generator: None,
+                    adopts: None,
                     rest: false,
                     name: "helper".into(),
                     params: vec![],
@@ -3404,6 +3440,7 @@ mod tests {
             loc: loc.clone(),
         };
         let module = Module {
+            lookup: Default::default(),
             ir_version: crate::ir::VERSION,
             source_file: loc.file.clone(),
             source_modules: vec![],
@@ -3416,6 +3453,7 @@ mod tests {
             functions: vec![Function {
                 is_async: true,
                 generator: None,
+                adopts: None,
                 rest: false,
                 name: "__main".into(),
                 params: vec![],
@@ -3484,6 +3522,7 @@ mod tests {
             }))
             .collect();
         let module = Module {
+            lookup: Default::default(),
             ir_version: crate::ir::VERSION,
             source_file: loc.file.clone(),
             source_modules: vec![],
@@ -3496,6 +3535,7 @@ mod tests {
             functions: vec![Function {
                 is_async: false,
                 generator: None,
+                adopts: None,
                 rest: false,
                 name: "__main".into(),
                 params: vec![],

@@ -481,7 +481,7 @@ impl Lowerer<'_> {
                 if child == index
                     || !self
                         .classes
-                        .subclass(&self.classes.definitions[child].name, &class_name)
+                        .subclass_at(child, &class_name)
                 {
                     continue;
                 }
@@ -507,8 +507,9 @@ impl Lowerer<'_> {
                     .map(|p| &p.r#type))
                     || other.return_type != signature.return_type
                 {
+                    let javascript = parameter_abi::is_javascript(site);
                     return Err(self.refuse(
-                        node,
+                        if javascript { site } else { node },
                         "accessor override requires an identical native parameter/result ABI",
                     ));
                 }

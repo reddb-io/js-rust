@@ -1011,9 +1011,9 @@ fn complete(value: Option<&Expr>, function: &Function, module: &Emission<'_>, ou
     if let Some(value) = value {
         let value = expr(value, function, module);
         let boxed = values::box_value(&function.return_type, "returned", module);
-        output.push_str(&format!("let returned = {value}; let returned = {boxed}; native_promise_plain(&returned); let _ = runtime::promise_fulfill(&target, returned);"));
+        output.push_str(&format!("let returned = {value}; let returned = {boxed}; native_promise_settle(&target, returned);"));
     } else {
-        output.push_str("let returned = NativeValue::Undefined; native_promise_plain(&returned); let _ = runtime::promise_fulfill(&target, returned);");
+        output.push_str("let returned = NativeValue::Undefined; native_promise_settle(&target, returned);");
     }
 }
 
@@ -1566,7 +1566,7 @@ pub(super) fn definitions(
             for stmt in *finally {
                 statement(stmt, function, module, output);
             }
-            output.push_str("match pending { Ok(returned) => { native_promise_plain(&returned); let _ = runtime::promise_fulfill(&target, returned); }, Err(payload) => { let reason = runtime::caught_from_panic(payload); let _ = runtime::promise_reject(&target, reason); } }");
+            output.push_str("match pending { Ok(returned) => { native_promise_settle(&target, returned); }, Err(payload) => { let reason = runtime::caught_from_panic(payload); let _ = runtime::promise_reject(&target, reason); } }");
         } else if matches!(stage.resume, Resume::Return | Resume::ReturnFinally(_)) {
             if let Resume::ReturnFinally(finally) = &stage.resume {
                 for stmt in *finally {

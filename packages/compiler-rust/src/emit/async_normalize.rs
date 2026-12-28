@@ -1,5 +1,5 @@
 //! Extract suspension from evaluation positions with no preceding effects.
-use crate::ir::{Expr, Loc, Local, Module, Stmt, Type};
+use crate::ir::{Expr, Function, Loc, Local, Module, Stmt, Type};
 
 fn extract(value: &mut Expr, loc: &Loc, locals: &mut Vec<Local>, next: &mut usize) -> Stmt {
     let ty = value.ty();
@@ -74,10 +74,95 @@ fn await_value(value: &mut Expr) -> Option<&mut Expr> {
     }
 }
 
+/// `return promise` in an async function resolves the function's own promise
+/// with the returned one, after the enclosing finally blocks and out of reach of
+/// the enclosing catch blocks. A body with such a return returns the values its
+/// promise resolves with, and the declared payload stays with the signature.
+fn adopt_returns(function: &mut Function) {
+    fn adopted(value: &Expr) -> bool {
+        matches!(value, Expr::Intrinsic { name, .. } if name == "promise.adopt")
+    }
+    fn nested(stmt: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
+        match stmt {
+            Stmt::If { then, else_, .. } => std::iter::once(then).chain(else_).collect(),
+            Stmt::Block { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::GeneratorForOf { body, .. } => vec![body],
+            Stmt::Switch { cases, .. } => cases.iter_mut().map(|case| &mut case.body).collect(),
+            Stmt::TryCatch {
+                try_body,
+                catch_body,
+                finally_body,
+                ..
+            } => std::iter::once(try_body)
+                .chain(catch_body)
+                .chain(finally_body)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+    fn adopts(body: &mut [Stmt]) -> bool {
+        body.iter_mut().any(|stmt| {
+            matches!(stmt, Stmt::Return { value: Some(value), .. } if adopted(value))
+                || nested(stmt).into_iter().any(|body| adopts(body))
+        })
+    }
+    fn rewrite(body: &mut Vec<Stmt>) {
+        for mut stmt in std::mem::take(body) {
+            for body in nested(&mut stmt) {
+                rewrite(body);
+            }
+            if let Stmt::Return { value, loc } = &mut stmt {
+                let returned = match value.take() {
+                    Some(Expr::Intrinsic { name, mut args, .. }) if name == "promise.adopt" => {
+                        dynamic(args.remove(0), loc)
+                    }
+                    Some(value)
+                        if matches!(value.ty(), Type::Void | Type::Null | Type::Undefined) =>
+                    {
+                        let null = value.ty() == Type::Null;
+                        if !matches!(value, Expr::UnitLit { .. }) {
+                            body.push(Stmt::Expression {
+                                expr: value,
+                                loc: loc.clone(),
+                            });
+                        }
+                        let unit = Expr::UnitLit {
+                            unit: if null { "null" } else { "undefined" },
+                            r#type: if null { Type::Null } else { Type::Undefined },
+                            loc: loc.clone(),
+                        };
+                        dynamic(unit, loc)
+                    }
+                    Some(value) => dynamic(value, loc),
+                    None => dynamic(undefined(loc), loc),
+                };
+                *value = Some(returned);
+            }
+            body.push(stmt);
+        }
+    }
+    if !adopts(&mut function.body) {
+        return;
+    }
+    rewrite(&mut function.body);
+    if !crate::ir::always_returns(&function.body) {
+        function.body.push(Stmt::Return {
+            value: Some(dynamic(undefined(&function.loc), &function.loc)),
+            loc: function.loc.clone(),
+        });
+    }
+    let declared = std::mem::replace(&mut function.return_type, Type::Dyn);
+    function.adopts = Some(declared);
+}
+
 pub(super) fn normalize(module: &mut Module) {
     for function in &mut module.functions {
         if !function.is_async && function.generator.is_none() {
             continue;
+        }
+        if function.generator.is_none() {
+            adopt_returns(function);
         }
         let mut next = function.locals.len();
         // Generators own their protected regions across yields. Share only
@@ -270,9 +355,8 @@ fn lower_finally(
     }
 
     let original = std::mem::take(stmts);
-    let original_len = original.len();
     let mut output = Vec::new();
-    for (stmt_index, stmt) in original.into_iter().enumerate() {
+    for stmt in original {
         let fallback = stmt.clone();
         let Stmt::TryCatch {
             try_body,
@@ -433,8 +517,8 @@ fn lower_finally(
             else_: None,
             loc: loc.clone(),
         });
-        if stmt_index + 1 == original_len
-            && !matches!(return_type, Type::Void | Type::Undefined)
+        // Function declarations may follow the statement.
+        if !matches!(return_type, Type::Void | Type::Undefined)
             && crate::ir::always_returns(std::slice::from_ref(&fallback))
         {
             // The frontend has already proved that a non-void function does

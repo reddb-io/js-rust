@@ -560,6 +560,7 @@ impl Lowerer<'_> {
             methods: vec![],
             symbol_methods: vec![],
             symbol_brand: None,
+            static_names: vec![],
             method_names: vec![],
             loc: loc.clone(),
         });
@@ -726,7 +727,7 @@ impl Lowerer<'_> {
     pub(super) fn namespace_reference(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if node.kind() != SyntaxKind::Identifier
             || !self.module_namespace(node)
-            || self.native_namespace(node).is_some()
+            || self.native_namespace_binding(node).is_some()
         {
             return Ok(None);
         }

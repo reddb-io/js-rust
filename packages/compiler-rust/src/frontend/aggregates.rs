@@ -209,6 +209,16 @@ impl Lowerer<'_> {
         }
     }
 
+    /// The type arguments of an instantiated generic type. Another type has
+    /// none, also when it carries the symbol of a generic declaration.
+    pub(super) fn generic_arguments(&mut self, id: TypeId) -> Vec<TypeId> {
+        if self.checker.ty(id).object_flags().intersects(ObjectFlags::REFERENCE) {
+            self.checker.get_type_arguments(id).to_vec()
+        } else {
+            Vec::new()
+        }
+    }
+
     fn readonly_array_element(&mut self, id: TypeId) -> Option<TypeId> {
         let symbol = self.checker.ty(id).symbol();
         if symbol.0 == 0 {
@@ -228,7 +238,7 @@ impl Lowerer<'_> {
         {
             return None;
         }
-        let arguments = self.checker.get_type_arguments(id);
+        let arguments = self.generic_arguments(id);
         (arguments.len() == 1).then_some(arguments[0])
     }
 
@@ -577,6 +587,15 @@ impl Lowerer<'_> {
             let alias = self.checker.ty(id).alias();
             if let Some(alias) = alias {
                 let arguments = alias.type_arguments();
+                if self.checker.sym(alias.symbol()).name.as_ref() == "Readonly"
+                    && let [target] = arguments
+                    && let target = *target
+                    && let Some(collection @ (Type::Map { .. } | Type::Set { .. })) =
+                        self.type_id(target)
+                {
+                    // `Object.freeze(new Set())` is still that collection.
+                    return Some(collection);
+                }
                 if self.checker.sym(alias.symbol()).name.as_ref() == "Record"
                     && arguments.len() == 2
                     && self
@@ -832,7 +851,16 @@ impl Lowerer<'_> {
             }
             // Ordinary object methods use owning function fields and the
             // existing call-site receiver ABI.
-            let mut source = self.checker.get_type_of_symbol(property);
+            // The type of a literal lists properties of its own, apart from
+            // those of the variable that later writes go through.
+            let mut source = if self.reassigned.opened.contains(&declaration) {
+                self.checker.any_type
+            } else {
+                self.checker.get_type_of_symbol(property)
+            };
+            if let Some(missing) = self.reassigned.cleared.get(&declaration) {
+                source = self.checker.get_nullable_type(source, *missing);
+            }
             // A JavaScript property whose JSDoc `@type` describes something
             // else (protobufjs documents the accessor a descriptor defines:
             // `fieldsArray: { get() {...} }` tagged `@type {Field[]}`) stores
@@ -1095,7 +1123,8 @@ impl Lowerer<'_> {
         // JS flow inference can widen string[] to any[] after a branch.
         // A narrowing read cannot recover a different array layout by tag.
         // Pick one representation at the join, including for hoisted vars.
-        if [".cjs", ".js", ".mjs"].iter().any(|ext| self.file.ends_with(ext))
+        let javascript = [".cjs", ".js", ".mjs"].iter().any(|ext| self.file.ends_with(ext));
+        if javascript
             && arms.iter().any(|arm| matches!(arm, Type::Array { elem } if **elem == Type::Dyn))
             && arms.iter().all(|arm| matches!(arm, Type::Array { .. } | Type::Undefined | Type::Null))
         {
@@ -1103,6 +1132,16 @@ impl Lowerer<'_> {
         }
         if arms.len() == 1 {
             return Some(arms[0].clone());
+        }
+        // An untyped array or argument that mixes objects, arrays, functions
+        // and other values has no contract that a union would check. Each
+        // literal of a table (`[3, "ns", ["a", ["b"]], fn]`) would get its own
+        // union and its own array type, and a program has thousands of them.
+        if javascript
+            && arms.iter().any(|arm| matches!(arm, Type::Array { .. } | Type::Func { .. } | Type::Record { .. }))
+            && arms.iter().filter(|arm| !matches!(arm, Type::Undefined | Type::Null)).count() > 1
+        {
+            return Some(Type::Dyn);
         }
         if let Some(union) = self.unions.iter().find(|u| u.arms == arms) {
             return Some(Type::Union { union_id: union.id });
@@ -1125,11 +1164,6 @@ impl Lowerer<'_> {
         // get/set/has/delete dispatch on that handle (emitter support).
         if self.native_value_contains(ty, classes::weak_sets::instance) {
             return Some("erasing WeakSet requires a native property descriptor contract");
-        }
-        if self.native_type_contains(ty, async_context::instance) {
-            return Some(
-                "erasing AsyncLocalStorage requires a native property descriptor contract",
-            );
         }
         if self.contains_namespace(ty) {
             return Some(
@@ -1527,6 +1561,58 @@ impl Lowerer<'_> {
             return Ok(Expr::LibCall {
                 r#fn: "array.generator".into(),
                 args: vec![value],
+                r#type: target,
+                loc: self.loc(node),
+            });
+        }
+        if let (
+            Type::Generator {
+                r#async: true,
+                return_type,
+                ..
+            },
+            Type::Union { union_id },
+        ) = (value.ty(), &target)
+        {
+            // Two declarations of one generator differ in what they know about
+            // its yields. Only a single arm that completes like it can be it.
+            let arms = &self.unions[*union_id].arms;
+            let mut matching = arms.iter().filter(|arm| {
+                matches!(arm, Type::Generator { r#async: true, return_type: completion, .. }
+                    if *completion == return_type)
+            });
+            if !arms.contains(&value.ty())
+                && let (Some(arm), None) = (matching.next().cloned(), matching.next())
+            {
+                let value = self.coerce(value, arm, node)?;
+                return self.coerce(value, target, node);
+            }
+        }
+        if matches!(value.ty(), Type::Generator { r#async: true, .. })
+            && matches!(target, Type::Generator { r#async: true, .. })
+            && self.dynamic_erasure_reason(&value.ty()).is_none()
+        {
+            let erased = Expr::DynFrom {
+                value: Box::new(value),
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            };
+            return Ok(Expr::DynCheck {
+                value: Box::new(erased),
+                r#type: target,
+                loc: self.loc(node),
+            });
+        }
+        // A `Uint8Array` subclass instance is a typed array: a byte slot views
+        // the same storage.
+        if target == Type::bytes() && self.byte_subclass_instance(&value.ty()) {
+            let erased = Expr::DynFrom {
+                value: Box::new(value),
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            };
+            return Ok(Expr::DynCheck {
+                value: Box::new(erased),
                 r#type: target,
                 loc: self.loc(node),
             });
@@ -3169,6 +3255,34 @@ impl Lowerer<'_> {
         ))
     }
 
+    /// The checker's view of a narrowed value. `TypeError` and its siblings
+    /// are interfaces of one shape, so after `error instanceof TypeError ||
+    /// error instanceof RangeError` the checker keeps just one of them. Their
+    /// members all come from `Error`; read them through it.
+    fn narrowed_type(&mut self, node: Node) -> Result<Type, String> {
+        let target = self.ty(node)?;
+        let receiver = matches!(
+            node.parent().kind(),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) && node.parent().expression() == node;
+        if receiver
+            && let Type::Object { class_name } = &target
+            && matches!(
+                class_name.as_str(),
+                "%EvalError"
+                    | "%RangeError"
+                    | "%ReferenceError"
+                    | "%SyntaxError"
+                    | "%TypeError"
+                    | "%URIError"
+            )
+            && let Some(base) = self.classes.base_type(class_name)
+        {
+            return Ok(base);
+        }
+        Ok(target)
+    }
+
     pub(super) fn narrowed(&mut self, value: Expr, node: Node) -> Result<Expr, String> {
         let trace_identifier = std::env::var_os("JS_RUST_TRACE_IDENTIFIER_STAGES").is_some();
         if trace_identifier {
@@ -3294,7 +3408,7 @@ impl Lowerer<'_> {
             );
         }
         if value.ty() == Type::Caught {
-            let target = self.ty(node)?;
+            let target = self.narrowed_type(node)?;
             if target == Type::Symbol {
                 // The shared caughtNarrow contract covers numeric/string/Error
                 // views. Other primitive payloads use its owning dynamic bridge.
@@ -3348,7 +3462,7 @@ impl Lowerer<'_> {
             return Ok(value);
         }
         if let Type::Object { class_name: parent } = value.ty() {
-            let target = self.ty(node)?;
+            let target = self.narrowed_type(node)?;
             if let Type::Object { class_name: child } = &target
                 && *child != parent
                 && self.classes.subclass(child, &parent)
@@ -3383,7 +3497,7 @@ impl Lowerer<'_> {
             if self.bytes_named_key_value(node, &mut HashSet::new()) {
                 return Ok(value);
             }
-            let target = self.ty(node)?;
+            let target = self.narrowed_type(node)?;
             if matches!(
                 node.kind(),
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
@@ -4163,7 +4277,7 @@ impl Lowerer<'_> {
         // Flow narrowing proved this operand unreachable (`never`), so its
         // owning storage need not convert statically to the expected view.
         // Keep the read and check it at runtime should control ever arrive.
-        let restore = self.diagnostic_checkpoint();
+        let restore = self.scope_checkpoint();
         match self.expected_expression_direct(node, target.clone()) {
             Ok(value) => Ok(value),
             Err(error) => {
@@ -4286,7 +4400,7 @@ impl Lowerer<'_> {
                 SyntaxKind::AnyKeyword | SyntaxKind::UnknownKeyword
             )
         {
-            let checkpoint = self.diagnostic_checkpoint();
+            let checkpoint = self.scope_checkpoint();
             let direct = self
                 .expression(node.expression())
                 .and_then(|value| self.coerce(value, target.clone(), node));

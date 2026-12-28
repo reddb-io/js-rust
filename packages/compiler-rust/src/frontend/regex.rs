@@ -305,6 +305,41 @@ impl Lowerer<'_> {
         let copy = args.first().is_some_and(|arg| {
             arg.kind() == SyntaxKind::RegularExpressionLiteral || self.ty(*arg) == Ok(Type::Regex)
         });
+        // Neither argument is known to be text: an undefined one takes its
+        // default and a RegExp pattern lends its source and flags.
+        if args
+            .iter()
+            .any(|arg| matches!(self.ty(*arg), Ok(Type::Dyn | Type::Union { .. })))
+            && !args.iter().any(|arg| arg.kind() == SyntaxKind::SpreadElement)
+        {
+            let values = args
+                .iter()
+                .map(|arg| {
+                    let value = self.expression(*arg)?;
+                    self.coerce(value, Type::Dyn, *arg)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let construct = node.kind() == SyntaxKind::NewExpression;
+            return Ok(Some(Expr::Sequence {
+                stmts: vec![Stmt::Expression {
+                    expr: Expr::LibCall {
+                        r#fn: "regex.requireGlobal".into(),
+                        args: vec![],
+                        r#type: Type::Void,
+                        loc: self.loc(node),
+                    },
+                    loc: self.loc(node),
+                }],
+                result: Box::new(Expr::LibCall {
+                    r#fn: if construct { "regex.constructValues" } else { "regex.callValues" }.into(),
+                    args: values,
+                    r#type: Type::Regex,
+                    loc: self.loc(node),
+                }),
+                r#type: Type::Regex,
+                loc: self.loc(node),
+            }));
+        }
         let mut values = Vec::new();
         for i in 0..2 {
             if copy && i == 0 {

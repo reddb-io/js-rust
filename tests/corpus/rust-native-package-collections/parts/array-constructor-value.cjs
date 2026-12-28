@@ -1,0 +1,11 @@
+const pick = (v) => v;
+const A = pick(Array);
+const show = (label, fn) => { try { console.log(label, fn()); } catch (error) { console.log(label, error.message); } };
+show("typeof", () => typeof A.prototype);
+show("same", () => A.prototype === Array.prototype);
+show("push", () => typeof A.prototype.push);
+show("proto", () => Object.getPrototypeOf(A.prototype) === Object.prototype);
+show("of", () => Object.getPrototypeOf([]) === A.prototype);
+show("create", () => Object.getPrototypeOf(Object.create(A.prototype)) === A.prototype);
+show("set", () => { const o = {}; Object.setPrototypeOf(o, A.prototype); return Object.getPrototypeOf(o) === A.prototype; });
+show("inst", () => { const o = Object.create(A.prototype); return o instanceof A; });

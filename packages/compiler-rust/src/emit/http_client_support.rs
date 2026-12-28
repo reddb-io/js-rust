@@ -184,11 +184,16 @@ fn native_http_client_request(secure: bool, input: NativeValue, callback: Native
     let mut timeout = None;
     let mut reject_unauthorized = true;
     let mut ca = runtime::string("");
+    let agent = native_http_request_agent(secure, &input);
+    if let Some(value) = &agent.port {
+        port = *value;
+    }
+    let default_port = port;
     match &input {
         NativeValue::String(_) | NativeValue::Url(_) => {
             let url = runtime::url_new(&native_value_string(input.clone()));
             let protocol = runtime::url_protocol(&url);
-            let expected = if secure { "https:" } else { "http:" };
+            let expected = agent.protocol.as_str();
             if protocol != expected {
                 runtime::throw_type_error_code(
                     format!("Protocol \"{protocol}\" not supported. Expected \"{expected}\""),
@@ -203,20 +208,20 @@ fn native_http_client_request(secure: bool, input: NativeValue, callback: Native
             for key in native_value_own_keys(&input) {
                 let known = matches!(
                     key.well_formed_utf8(),
-                    Some("protocol" | "hostname" | "host" | "port" | "path" | "method" | "headers" | "timeout" | "rejectUnauthorized" | "ca")
+                    Some("agent" | "protocol" | "hostname" | "host" | "port" | "path" | "method" | "headers" | "timeout" | "rejectUnauthorized" | "ca")
                 );
                 if !known && !matches!(native_value_get(input.clone(), key.clone()), NativeValue::Undefined) {
                     native_http_not_ported(format!("http.request option '{key}'"));
                 }
             }
-            if let Some(protocol) = native_http_client_option_string(&input, "protocol") {
-                let expected = if secure { "https:" } else { "http:" };
-                if protocol != expected {
-                    runtime::throw_type_error_code(
-                        format!("Protocol \"{protocol}\" not supported. Expected \"{expected}\""),
-                        "ERR_INVALID_PROTOCOL",
-                    );
-                }
+            let expected = agent.protocol.as_str();
+            let protocol = native_http_client_option_string(&input, "protocol")
+                .unwrap_or_else(|| runtime::string(if secure { "https:" } else { "http:" }));
+            if protocol != expected {
+                runtime::throw_type_error_code(
+                    format!("Protocol \"{protocol}\" not supported. Expected \"{expected}\""),
+                    "ERR_INVALID_PROTOCOL",
+                );
             }
             if let Some(value) = native_http_client_option_string(&input, "hostname")
                 .or_else(|| native_http_client_option_string(&input, "host"))
@@ -271,12 +276,33 @@ fn native_http_client_request(secure: bool, input: NativeValue, callback: Native
             "ERR_INVALID_ARG_TYPE",
         ),
     }
+    // The agent's own options win when the connection is made.
+    timeout = timeout.or(agent.timeout);
+    reject_unauthorized = agent.reject_unauthorized.unwrap_or(reject_unauthorized);
+    ca = agent.ca.clone().unwrap_or(ca);
     let headers = runtime::array_new(headers);
-    let request = if secure {
-        runtime::https_client_request(&host, port, &path, &method, timeout.unwrap_or(0.0), &headers, false, reject_unauthorized, &ca)
-    } else {
-        runtime::http_client_request(&host, port, &path, &method, timeout.unwrap_or(0.0), &headers, false)
+    let delay = timeout.unwrap_or(0.0);
+    let pool = agent.pool(secure);
+    let request = match &pool {
+        Some(pool) if secure => {
+            runtime::https_agent_client_request(pool, &host, port, &path, &method, delay, &headers, false, reject_unauthorized, &ca)
+        }
+        Some(pool) => runtime::http_agent_client_request(pool, &host, port, &path, &method, delay, &headers, false),
+        None if secure => {
+            runtime::https_client_request(&host, port, &path, &method, delay, &headers, false, reject_unauthorized, &ca)
+        }
+        None => runtime::http_client_request(&host, port, &path, &method, delay, &headers, false),
     };
+    runtime::http_client_set_keep_alive(&request, agent.keep_alive);
+    if pool.is_some() {
+        let owner = agent.value.clone();
+        runtime::http_client_on_close(
+            &request,
+            std::rc::Rc::new(move || native_http_pool_release(&owner)),
+            native_http_trace(agent.value.clone()),
+            true,
+        );
+    }
     let state = runtime::Gc::new(NativeMap {
         null_prototype: false,
         symbol_properties: None,

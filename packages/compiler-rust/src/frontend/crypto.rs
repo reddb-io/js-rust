@@ -168,6 +168,15 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
+        if arguments.is_empty() && member.name().text() == "copy" {
+            let hash = self.expected_expression(member.expression(), Type::CryptoHash)?;
+            return Ok(Some(Expr::LibCall {
+                r#fn: "crypto.hashCopy".into(),
+                args: vec![hash],
+                r#type: Type::CryptoHash,
+                loc: self.loc(node),
+            }));
+        }
         if !matches!(arguments.as_slice(), [argument] if argument.kind() != SyntaxKind::SpreadElement)
         {
             return Err(self.refuse(node, "native hash methods require exactly one argument"));
@@ -175,22 +184,11 @@ impl Lowerer<'_> {
         let hash = self.expected_expression(member.expression(), Type::CryptoHash)?;
         match member.name().text().as_ref() {
             "update" => {
-                let bytes = matches!(self.ty(arguments[0]), Ok(Type::Bytes { .. }));
-                let data = self.expected_expression(
-                    arguments[0],
-                    if bytes { Type::bytes() } else { Type::String },
-                )?;
-                Ok(Some(Expr::LibCall {
-                    r#fn: if bytes {
-                        "crypto.hashUpdateBytes"
-                    } else {
-                        "crypto.hashUpdateString"
-                    }
-                    .into(),
-                    args: vec![hash, data],
-                    r#type: Type::CryptoHash,
-                    loc: self.loc(node),
-                }))
+                let mut hash = self.crypto_hash_update(hash, arguments[0])?;
+                if let Expr::LibCall { loc, .. } = &mut hash {
+                    *loc = self.loc(node);
+                }
+                Ok(Some(hash))
             }
             "digest" => {
                 let encoding = self.expected_expression(arguments[0], Type::String)?;
@@ -602,6 +600,24 @@ impl Lowerer<'_> {
         }
     }
 
+    /// Adds one update to a hash. An erased value is read by its live kind.
+    fn crypto_hash_update(&mut self, hash: Expr, update: Node) -> Result<Expr, String> {
+        let (operation, data) = if self.ty(update).ok() == Some(Type::String) {
+            (
+                "crypto.hashUpdateString",
+                self.expected_expression(update, Type::String)?,
+            )
+        } else {
+            ("crypto.hashUpdateBytes", self.crypto_input_bytes(update)?)
+        };
+        Ok(Expr::LibCall {
+            r#fn: operation.into(),
+            args: vec![hash, data],
+            r#type: Type::CryptoHash,
+            loc: self.loc(update),
+        })
+    }
+
     fn crypto_utf8_bytes(&self, text: Expr, node: Node) -> Expr {
         Expr::BytesNew {
             source: Some(Box::new(Expr::LibCall {
@@ -802,20 +818,7 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             };
             for update in &update_nodes {
-                let (operation, data) = if self.ty(*update).ok() == Some(Type::String) {
-                    (
-                        "crypto.hashUpdateString",
-                        self.expected_expression(*update, Type::String)?,
-                    )
-                } else {
-                    ("crypto.hashUpdateBytes", self.crypto_input_bytes(*update)?)
-                };
-                hash = Expr::LibCall {
-                    r#fn: operation.into(),
-                    args: vec![hash, data],
-                    r#type: Type::CryptoHash,
-                    loc: self.loc(*update),
-                };
+                hash = self.crypto_hash_update(hash, *update)?;
             }
             return Ok(Some(Expr::LibCall {
                 r#fn: "crypto.hashDigestBuffer".into(),
@@ -844,7 +847,9 @@ impl Lowerer<'_> {
                 "crypto.hashBytes",
                 self.expected_expression(update_nodes[0], Type::bytes())?,
             )
-        } else if update_nodes.len() <= 1 {
+        } else if update_nodes.is_empty()
+            || (update_nodes.len() == 1 && self.ty(update_nodes[0]).ok() == Some(Type::String))
+        {
             let update = update_nodes.first().copied();
             let data = if let Some(update) = update {
                 self.expected_expression(update, Type::String)?
@@ -859,7 +864,7 @@ impl Lowerer<'_> {
         } else {
             if update_nodes
                 .iter()
-                .any(|update| matches!(self.ty(*update), Ok(Type::Bytes { .. })))
+                .any(|update| self.ty(*update).ok() != Some(Type::String))
             {
                 let mut hash = Expr::LibCall {
                     r#fn: "crypto.hashNew".into(),
@@ -868,22 +873,7 @@ impl Lowerer<'_> {
                     loc: self.loc(node),
                 };
                 for update in &update_nodes {
-                    let bytes = matches!(self.ty(*update), Ok(Type::Bytes { .. }));
-                    let data = self.expected_expression(
-                        *update,
-                        if bytes { Type::bytes() } else { Type::String },
-                    )?;
-                    hash = Expr::LibCall {
-                        r#fn: if bytes {
-                            "crypto.hashUpdateBytes"
-                        } else {
-                            "crypto.hashUpdateString"
-                        }
-                        .into(),
-                        args: vec![hash, data],
-                        r#type: Type::CryptoHash,
-                        loc: self.loc(*update),
-                    };
+                    hash = self.crypto_hash_update(hash, *update)?;
                 }
                 let encoding = self.expected_expression(digest_args[0], Type::String)?;
                 return Ok(Some(Expr::LibCall {

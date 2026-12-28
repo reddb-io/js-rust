@@ -267,6 +267,61 @@ impl Lowerer<'_> {
             })
     }
 
+    /// `Object.setPrototypeOf(this, new.target.prototype)`, or the prototype
+    /// of the class itself, in a constructor. Compilers to older targets emit
+    /// it for subclasses of built-ins. A native instance already has the
+    /// prototype of its class, so only a subclass that does not repeat its own
+    /// repair would observe the call.
+    fn constructor_prototype_repair(&mut self, node: Node) -> Result<Option<Expr>, String> {
+        let arguments = node.arguments().into_iter().collect::<Vec<_>>();
+        if arguments[0].kind() != SyntaxKind::ThisKeyword {
+            return Ok(None);
+        }
+        let mut constructor = node.parent();
+        while !constructor.is_nil()
+            && !matches!(
+                constructor.kind(),
+                SyntaxKind::Constructor
+                    | SyntaxKind::FunctionDeclaration
+                    | SyntaxKind::FunctionExpression
+                    | SyntaxKind::MethodDeclaration
+                    | SyntaxKind::GetAccessor
+                    | SyntaxKind::SetAccessor
+                    | SyntaxKind::PropertyDeclaration
+            )
+        {
+            constructor = constructor.parent();
+        }
+        if constructor.is_nil() || constructor.kind() != SyntaxKind::Constructor {
+            return Ok(None);
+        }
+        let prototype = primitives::primitive_source(arguments[1]);
+        let new_target = prototype.kind() == SyntaxKind::PropertyAccessExpression
+            && prototype.name().text() == "prototype"
+            && prototype.expression().kind() == SyntaxKind::MetaProperty
+            && prototype.expression().keyword_token() == SyntaxKind::NewKeyword;
+        let own = self.class_prototype_owner(prototype).is_some_and(|index| {
+            self.classes.definition_index_for_node(constructor.parent()) == Some(index)
+        });
+        if !new_target && !own {
+            return Ok(None);
+        }
+        let target = self.expression(arguments[0])?;
+        if !matches!(target.ty(), Type::Object { .. }) {
+            return Ok(None);
+        }
+        let target = self.coerce(target, Type::Dyn, arguments[0])?;
+        if new_target {
+            return Ok(Some(target));
+        }
+        Ok(Some(Expr::LibCall {
+            r#fn: "class.repairPrototype".into(),
+            args: vec![target],
+            r#type: Type::Dyn,
+            loc: self.loc(node),
+        }))
+    }
+
     pub(super) fn standard_object_call(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if node.kind() == SyntaxKind::CallExpression {
             let member = node.expression();
@@ -284,6 +339,9 @@ impl Lowerer<'_> {
                         node,
                         "Object.setPrototypeOf requires an ordinary object and one prototype",
                     ));
+                }
+                if let Some(target) = self.constructor_prototype_repair(node)? {
+                    return Ok(Some(target));
                 }
                 let target = self.expression(arguments[0])?;
                 let target = self.coerce(target, Type::Dyn, arguments[0])?;
@@ -452,7 +510,21 @@ impl Lowerer<'_> {
                         input_type = owner_type;
                     }
                 }
-                let entries = self.expression(input)?;
+                let mut entries = self.expression(input)?;
+                // Any other iterable of JavaScript is drained as the value it is.
+                let represented = match entries.ty() {
+                    Type::Array { elem } => match *elem {
+                        Type::Record { shape_id } => {
+                            self.records[shape_id].tuple && self.records[shape_id].fields.len() == 2
+                        }
+                        elem => matches!(elem, Type::Array { .. } | Type::Dyn),
+                    },
+                    ty => matches!(ty, Type::Map { .. } | Type::Dyn),
+                };
+                let javascript = parameter_abi::is_javascript(node);
+                if javascript && !represented {
+                    entries = self.coerce(entries, Type::Dyn, arguments[0])?;
+                }
                 let operation = match entries.ty() {
                     Type::Array { elem } => match *elem {
                         Type::Record { shape_id }
@@ -488,7 +560,9 @@ impl Lowerer<'_> {
                         "dyn.fromHeaders"
                     }
                     Type::Map { .. } => "dyn.fromEntries",
-                    Type::Dyn if self.map_type(input_type).is_some() => "dyn.fromEntries",
+                    Type::Dyn if javascript || self.map_type(input_type).is_some() => {
+                        "dyn.fromEntries"
+                    }
                     _ => {
                         return Err(self.refuse(
                             arguments[0],
@@ -707,6 +781,12 @@ impl Lowerer<'_> {
             // argument exactly once; only objects require integrity changes.
             return Ok(Some(value));
         }
+        if matches!(value.ty(), Type::Map { .. } | Type::Set { .. }) {
+            // Freezing closes the properties of a collection, never its
+            // entries. Native collections have no own properties to close;
+            // asking whether one is frozen stays an explicit refusal.
+            return Ok(Some(value));
+        }
         if matches!(value.ty(), Type::Array { .. }) {
             // Native arrays carry an integrity marker: the same handle is
             // returned and every later mutation throws a TypeError.
@@ -722,7 +802,8 @@ impl Lowerer<'_> {
         if matches!(
             value.ty(),
             Type::Dyn | Type::Union { .. } | Type::Record { .. }
-        ) {
+        ) || matches!(value.ty(), Type::Func { .. }) && parameter_abi::is_javascript(node)
+        {
             let result_type = value.ty();
             let value = self.coerce(value, Type::Dyn, args[0])?;
             let frozen = Expr::LibCall {
@@ -845,6 +926,18 @@ impl Lowerer<'_> {
             count
         }
         uses(self, scope, symbol, declaration.name()) == 1
+    }
+
+    /// A new JavaScript array that receives named properties keeps them beside
+    /// its elements, which needs an untyped element store.
+    fn assign_target(&mut self, target: Node) -> Result<Expr, String> {
+        if parameter_abi::is_javascript(target)
+            && target.kind() == SyntaxKind::ArrayLiteralExpression
+        {
+            self.dynamic_literal(target)
+        } else {
+            self.expression(target)
+        }
     }
 
     pub(super) fn callable_assign(&mut self, node: Node) -> Result<Option<Expr>, String> {
@@ -1106,7 +1199,15 @@ impl Lowerer<'_> {
                     "Object.assign spread arguments require native argument iteration",
                 ));
             }
-            let target = self.expression(arguments[0])?;
+            let mut target = self.assign_target(arguments[0])?;
+            let mut callable = None;
+            if parameter_abi::is_javascript(node) && matches!(target.ty(), Type::Func { .. }) {
+                callable = Some(match &expected {
+                    Some(ty) => ty.clone(),
+                    None => self.ty(node)?,
+                });
+                target = self.coerce(target, Type::Dyn, arguments[0])?;
+            }
             let object_union = match target.ty() {
                 Type::Union { union_id } => self.unions[union_id]
                     .arms
@@ -1136,16 +1237,21 @@ impl Lowerer<'_> {
                         loc: self.loc(node),
                     });
                 }
-                return Ok(Some(Expr::Sequence {
+                let assigned = Expr::Sequence {
                     stmts,
                     result: Box::new(target),
                     r#type: target_type,
                     loc: self.loc(node),
-                }));
+                };
+                return match callable {
+                    Some(ty) => self.coerce(assigned, ty, node),
+                    None => Ok(assigned),
+                }
+                .map(Some);
             }
         }
         if arguments.len() == 2 {
-            let target = self.expression(arguments[0])?;
+            let target = self.assign_target(arguments[0])?;
             // A catch binding wraps the thrown payload. Object.assign mutates
             // the payload itself and returns the same object to the caller.
             let target = if target.ty() == Type::Caught && parameter_abi::is_javascript(node) {
@@ -1651,7 +1757,11 @@ impl Lowerer<'_> {
             self.expression(member.expression())?
         };
         let target = self.callable_body(value, node)?;
-        if target.ty() == Type::Dyn {
+        if target.ty() == Type::Dyn
+            && !arguments
+                .iter()
+                .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
+        {
             let args = arguments
                 .iter()
                 .map(|argument| self.expected_expression(*argument, Type::Dyn))
@@ -1666,10 +1776,48 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
-        let Type::Func { params, ret, rest } = target.ty() else {
-            return Err(self.refuse(member, "bind requires a native function"));
+        let (params, ret, rest) = match target.ty() {
+            Type::Func { params, ret, rest } => (params, ret, rest),
+            Type::Dyn => (vec![], Box::new(Type::Dyn), false),
+            _ => return Err(self.refuse(member, "bind requires a native function")),
         };
         let erased_rest = parameters::erased_rest(&target.ty());
+        let spread = arguments
+            .iter()
+            .any(|argument| argument.kind() == SyntaxKind::SpreadElement);
+        // A bound list of unknown length, or one that reaches into the rest
+        // array, has no fixed native prefix: bind the callable value itself.
+        if !explicit_receiver
+            && (spread || (rest && !erased_rest && arguments.len() > params.len()))
+        {
+            let target = self.coerce(target, Type::Dyn, node)?;
+            let array = Type::Array {
+                elem: Box::new(Type::Dyn),
+            };
+            let mut packed = self.rest_method_arguments(node, &[array], true)?;
+            let packed = packed
+                .pop()
+                .ok_or_else(|| self.refuse(node, "bind has no argument list"))?;
+            let packed = self.coerce(packed, Type::Dyn, node)?;
+            let mut stmts = Vec::new();
+            let target = self.update_temp(target, &mut stmts, member.expression());
+            let key = self.string_literal("bind", member.name());
+            let bind = self.dynamic_get(member, target.clone(), key);
+            return Ok(Some(Expr::Sequence {
+                stmts,
+                result: Box::new(Expr::DynInvoke {
+                    recv: Box::new(bind),
+                    method: "apply".into(),
+                    callee_name: "bind".into(),
+                    optional: false,
+                    args: vec![target, packed],
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                }),
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            }));
+        }
 
         let typed_prefix = if explicit_receiver {
             arguments.len()

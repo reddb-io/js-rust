@@ -25,10 +25,7 @@ pub fn string<S: JsStringSource + ?Sized>(value: &S) -> JsString {
 }
 
 pub fn string_concat(left: &JsString, right: &JsString) -> JsString {
-    let mut result = JsStringBuilder::new();
-    result.push_str(left);
-    result.push_str(right);
-    result.finish()
+    JsString::concat(left, right)
 }
 
 /// ECMAScript's legacy global `escape` (Annex B): `A-Z a-z 0-9 @*_+-./` stay,
@@ -339,27 +336,27 @@ pub fn string_base64_missing_argument() -> JsString {
 }
 
 pub fn string_len(value: &JsString) -> f64 {
-    value.encode_utf16().count() as f64
+    value.unit_len() as f64
 }
 
 pub fn string_code_point_at_string(value: &JsString, index: f64) -> JsString {
-    let units: Vec<u16> = value.encode_utf16().collect();
+    let units = value.units();
     let index = if index.is_nan() { 0.0 } else { index.trunc() };
     if !index.is_finite() || index < 0.0 || index >= units.len() as f64 { return empty_string(); }
     let start = index as usize;
-    let end = advance_string_index(&units, start, true).min(units.len());
-    string_from_utf16(&units[start..end])
+    let end = advance_string_index(units, start, true).min(units.len());
+    units.string(start..end)
 }
 
 /// The string's iteration elements (`[...value]`, `Array.from(value)`): one
 /// string per code point, with lone surrogates kept as single units.
 pub fn string_code_point_strings(value: &JsString) -> Vec<JsString> {
-    let units: Vec<u16> = value.encode_utf16().collect();
+    let units = value.units();
     let mut pieces = Vec::new();
     let mut start = 0;
     while start < units.len() {
-        let end = advance_string_index(&units, start, true).min(units.len());
-        pieces.push(string_from_utf16(&units[start..end]));
+        let end = advance_string_index(units, start, true).min(units.len());
+        pieces.push(units.string(start..end));
         start = end;
     }
     pieces
@@ -367,33 +364,28 @@ pub fn string_code_point_strings(value: &JsString) -> Vec<JsString> {
 
 pub fn string_char_at(value: &JsString, index: f64) -> JsString {
     let index = if index.is_nan() { 0.0 } else { index.trunc() };
-    if !index.is_finite() || index < 0.0 || index > usize::MAX as f64 { return empty_string(); }
-    value.encode_utf16().nth(index as usize).map_or_else(empty_string, |unit| string_from_utf16(&[unit]))
+    if !(0.0..string_len(value)).contains(&index) { return empty_string(); }
+    let index = index as usize;
+    value.units().string(index..index + 1)
 }
 
 pub fn string_at(value: &JsString, index: f64) -> JsString {
-    let units: Vec<u16> = value.encode_utf16().collect();
+    let length = string_len(value);
     let relative = if index.is_nan() { 0.0 } else { index.trunc() };
-    let absolute = if relative >= 0.0 {
-        relative
-    } else {
-        units.len() as f64 + relative
-    };
-    if !absolute.is_finite() || absolute < 0.0 || absolute >= units.len() as f64 {
+    let absolute = if relative >= 0.0 { relative } else { length + relative };
+    if !(0.0..length).contains(&absolute) {
         throw_type_error("expected string, got undefined".to_owned());
     }
-    string_from_utf16(&units[absolute as usize..absolute as usize + 1])
+    let index = absolute as usize;
+    value.units().string(index..index + 1)
 }
 
 pub fn string_char_code_at(value: &JsString, index: f64) -> f64 {
     let index = if index.is_nan() { 0.0 } else { index.trunc() };
-    if !index.is_finite() || index < 0.0 || index > usize::MAX as f64 {
+    if !(0.0..string_len(value)).contains(&index) {
         return f64::NAN;
     }
-    value
-        .encode_utf16()
-        .nth(index as usize)
-        .map_or(f64::NAN, f64::from)
+    value.units().get(index as usize).map_or(f64::NAN, f64::from)
 }
 
 /// `String.prototype.codePointAt`: the full CODE POINT at a UTF-16 index
@@ -402,21 +394,20 @@ pub fn string_char_code_at(value: &JsString, index: f64) -> f64 {
 /// storage.
 pub fn string_code_point_at(value: &JsString, index: f64) -> f64 {
     let index = if index.is_nan() { 0.0 } else { index.trunc() };
-    if !index.is_finite() || index < 0.0 || index > usize::MAX as f64 {
+    if !(0.0..string_len(value)).contains(&index) {
         return f64::NAN;
     }
     let index = index as usize;
-    let units: Vec<u16> = value.encode_utf16().collect();
-    let first = match units.get(index) {
-        Some(u) => *u,
-        None => return f64::NAN,
+    let units = value.units();
+    let Some(first) = units.get(index) else {
+        return f64::NAN;
     };
     if !(0xd800..=0xdbff).contains(&first) {
         return f64::from(first);
     }
     match units.get(index + 1) {
-        Some(second) if (0xdc00..=0xdfff).contains(second) => {
-            65536.0 + ((f64::from(first) - 55296.0) * 1024.0) + (f64::from(*second) - 56320.0)
+        Some(second) if (0xdc00..=0xdfff).contains(&second) => {
+            65536.0 + ((f64::from(first) - 55296.0) * 1024.0) + (f64::from(second) - 56320.0)
         }
         _ => f64::from(first),
     }
@@ -438,22 +429,12 @@ fn relative_string_index(index: f64, len: usize) -> usize {
 }
 
 pub fn string_index_of(value: &JsString, search: &JsString, from_index: f64) -> f64 {
-    let haystack: Vec<u16> = value.encode_utf16().collect();
-    let needle: Vec<u16> = search.encode_utf16().collect();
-    let start = if from_index.is_nan() {
-        0
-    } else if from_index == f64::INFINITY {
-        haystack.len()
-    } else {
-        from_index.trunc().clamp(0.0, haystack.len() as f64) as usize
-    };
-    if needle.is_empty() {
-        return start as f64;
+    let length = string_len(value);
+    let start = if from_index.is_nan() { 0.0 } else { from_index.trunc().clamp(0.0, length) };
+    if string_len(search) > length {
+        return -1.0;
     }
-    haystack[start..]
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .map_or(-1.0, |index| (start + index) as f64)
+    value.units().find(search.units(), start as usize).map_or(-1.0, |index| index as f64)
 }
 
 /// Deterministic native comparison for the no-locale `localeCompare` subset.
@@ -461,39 +442,19 @@ pub fn string_index_of(value: &JsString, search: &JsString, from_index: f64) -> 
 /// matches ordinary filename ordering used by native compiler workloads while
 /// avoiding a platform locale dependency.
 pub fn string_locale_compare(value: &JsString, other: &JsString) -> f64 {
-    use std::cmp::Ordering;
-    match value.encode_utf16().cmp(other.encode_utf16()) {
-        Ordering::Less => -1.0,
-        Ordering::Equal => 0.0,
-        Ordering::Greater => 1.0,
-    }
+    f64::from(string_compare_utf16(value, other))
 }
 
 pub fn string_last_index_of(value: &JsString, search: &JsString, position: f64) -> f64 {
-    let haystack: Vec<u16> = value.encode_utf16().collect();
-    let needle: Vec<u16> = search.encode_utf16().collect();
-    let position = if position.is_nan() || position == f64::INFINITY {
-        haystack.len()
-    } else {
-        position.trunc().clamp(0.0, haystack.len() as f64) as usize
-    };
-    if needle.is_empty() {
-        return position as f64;
-    }
-    let Some(last_start) = haystack.len().checked_sub(needle.len()) else {
-        return -1.0;
-    };
-    haystack
-        .windows(needle.len())
-        .take(position.min(last_start) + 1)
-        .rposition(|window| window == needle)
-        .map_or(-1.0, |index| index as f64)
+    let length = string_len(value);
+    let position = if position.is_nan() { length } else { position.trunc().clamp(0.0, length) };
+    value.units().rfind(search.units(), position as usize).map_or(-1.0, |index| index as f64)
 }
 
 pub fn string_compare_utf16(left: &JsString, right: &JsString) -> i32 {
     use std::cmp::Ordering;
 
-    match left.encode_utf16().cmp(right.encode_utf16()) {
+    match left.cmp(right) {
         Ordering::Less => -1,
         Ordering::Equal => 0,
         Ordering::Greater => 1,
@@ -501,14 +462,14 @@ pub fn string_compare_utf16(left: &JsString, right: &JsString) -> i32 {
 }
 
 pub fn string_substring(value: &JsString, start: f64, end: f64) -> JsString {
-    let units: Vec<u16> = value.encode_utf16().collect();
+    let length = value.unit_len();
     let clamp = |index: f64| {
         if index.is_nan() || index <= 0.0 {
             0
         } else if index == f64::INFINITY {
-            units.len()
+            length
         } else {
-            index.trunc().min(units.len() as f64) as usize
+            index.trunc().min(length as f64) as usize
         }
     };
     let mut start = clamp(start);
@@ -516,22 +477,22 @@ pub fn string_substring(value: &JsString, start: f64, end: f64) -> JsString {
     if start > end {
         std::mem::swap(&mut start, &mut end);
     }
-    string_from_utf16(&units[start..end])
+    string_part(value, start..end)
 }
 
-pub fn string_substr(value: &JsString, start: f64, length: f64) -> JsString {
-    let units: Vec<u16> = value.encode_utf16().collect();
-    let start = relative_string_index(start, units.len());
-    let length = if length.is_nan() { 0.0 } else { length.trunc() };
-    if length <= 0.0 {
+pub fn string_substr(value: &JsString, start: f64, count: f64) -> JsString {
+    let length = value.unit_len();
+    let start = relative_string_index(start, length);
+    let count = if count.is_nan() { 0.0 } else { count.trunc() };
+    if count <= 0.0 {
         return empty_string();
     }
-    let end = if length == f64::INFINITY {
-        units.len()
+    let end = if count == f64::INFINITY {
+        length
     } else {
-        (start as f64 + length).min(units.len() as f64) as usize
+        (start as f64 + count).min(length as f64) as usize
     };
-    string_from_utf16(&units[start..end])
+    string_part(value, start..end)
 }
 
 pub fn string_normalize(value: &JsString, form: &JsString) -> JsString {
@@ -570,14 +531,25 @@ pub fn string_normalize(value: &JsString, form: &JsString) -> JsString {
     output.finish()
 }
 
+/// The whole string is its own part.
+fn string_part(value: &JsString, range: std::ops::Range<usize>) -> JsString {
+    if range.is_empty() {
+        empty_string()
+    } else if range.len() == value.unit_len() {
+        value.clone()
+    } else {
+        value.units().string(range)
+    }
+}
+
 pub fn string_slice(value: &JsString, start: f64, end: f64) -> JsString {
-    let units: Vec<u16> = value.encode_utf16().collect();
-    let start = relative_string_index(start, units.len());
-    let end = relative_string_index(end, units.len());
+    let length = value.unit_len();
+    let start = relative_string_index(start, length);
+    let end = relative_string_index(end, length);
     if end <= start {
         return empty_string();
     }
-    string_from_utf16(&units[start..end])
+    string_part(value, start..end)
 }
 
 // Node 24's 64-bit ceiling is measured in UTF-16 units, not UTF-8 bytes.
@@ -593,7 +565,7 @@ pub fn string_repeat(value: &JsString, count: f64) -> JsString {
     }
     // The pinned 64-bit Node runtime exposes this UTF-16 code-unit ceiling
     // as buffer.constants.MAX_STRING_LENGTH. Check before casting/allocating.
-    let length = value.encode_utf16().count() as f64;
+    let length = string_len(value);
     if integer > MAX_STRING_UTF16_LENGTH / length {
         throw_range_error("Invalid string length".to_owned());
     }
@@ -644,31 +616,30 @@ pub fn string_pad_end(value: &JsString, max_length: f64, fill: &JsString) -> JsS
 }
 
 fn append_string_substitution(
-    output: &mut Vec<u16>,
-    source: &[u16],
-    matched: &[u16],
-    position: usize,
+    output: &mut JsStringBuilder,
+    source: StringUnits<'_>,
+    matched: std::ops::Range<usize>,
     replacement: &[u16],
 ) {
     let mut index = 0usize;
     while index < replacement.len() {
         if replacement[index] != u16::from(b'$') || index + 1 == replacement.len() {
-            output.push(replacement[index]);
+            output.push_unit(replacement[index]);
             index += 1;
             continue;
         }
         match replacement[index + 1] {
-            next if next == u16::from(b'$') => output.push(u16::from(b'$')),
-            next if next == u16::from(b'&') => output.extend_from_slice(matched),
-            next if next == u16::from(b'`') => output.extend_from_slice(&source[..position]),
+            next if next == u16::from(b'$') => output.push_unit(u16::from(b'$')),
+            next if next == u16::from(b'&') => output.push_units(source, matched.clone()),
+            next if next == u16::from(b'`') => output.push_units(source, 0..matched.start),
             next if next == u16::from(b'\'') => {
-                output.extend_from_slice(&source[position + matched.len()..]);
+                output.push_units(source, matched.end..source.len());
             }
             _ => {
                 // With no captures or named captures, $n and $<name>
                 // remain literal. Consume only '$'; the next unit is
                 // handled by the following iteration.
-                output.push(u16::from(b'$'));
+                output.push_unit(u16::from(b'$'));
                 index += 1;
                 continue;
             }
@@ -677,47 +648,36 @@ fn append_string_substitution(
     }
 }
 
-fn string_find_units(source: &[u16], search: &[u16], start: usize) -> Option<usize> {
-    if start > source.len() {
-        return None;
-    }
-    if search.is_empty() {
-        return Some(start);
-    }
-    source[start..]
-        .windows(search.len())
-        .position(|window| window == search)
-        .map(|position| start + position)
-}
 
 pub fn string_replace(value: &JsString, search: &JsString, replacement: &JsString) -> JsString {
-    let source: Vec<u16> = value.encode_utf16().collect();
-    let needle: Vec<u16> = search.encode_utf16().collect();
-    let template: Vec<u16> = replacement.encode_utf16().collect();
-    let Some(position) = string_find_units(&source, &needle, 0) else {
+    let source = value.units();
+    let needle = search.units();
+    let Some(position) = source.find(needle, 0) else {
         return value.clone();
     };
-    let mut output = Vec::with_capacity(source.len().saturating_add(template.len()));
-    output.extend_from_slice(&source[..position]);
-    append_string_substitution(&mut output, &source, &needle, position, &template);
-    output.extend_from_slice(&source[position + needle.len()..]);
-    string_from_utf16(&output)
+    let template: Vec<u16> = replacement.encode_utf16().collect();
+    let matched = position..position + needle.len();
+    let mut output = JsStringBuilder::new();
+    output.push_units(source, 0..position);
+    append_string_substitution(&mut output, source, matched.clone(), &template);
+    output.push_units(source, matched.end..source.len());
+    output.finish()
 }
 
 pub fn string_replace_all(value: &JsString, search: &JsString, replacement: &JsString) -> JsString {
-    let source: Vec<u16> = value.encode_utf16().collect();
-    let needle: Vec<u16> = search.encode_utf16().collect();
+    let source = value.units();
+    let needle = search.units();
     let template: Vec<u16> = replacement.encode_utf16().collect();
     let advance = needle.len().max(1);
-    let mut output = Vec::with_capacity(source.len());
+    let mut output = JsStringBuilder::new();
     let mut end_of_last_match = 0usize;
     let mut search_from = 0usize;
     let mut matched_any = false;
-    while let Some(position) = string_find_units(&source, &needle, search_from) {
+    while let Some(position) = source.find(needle, search_from) {
         matched_any = true;
-        output.extend_from_slice(&source[end_of_last_match..position]);
-        append_string_substitution(&mut output, &source, &needle, position, &template);
+        output.push_units(source, end_of_last_match..position);
         end_of_last_match = position + needle.len();
+        append_string_substitution(&mut output, source, position..end_of_last_match, &template);
         if position == source.len() {
             break;
         }
@@ -726,8 +686,8 @@ pub fn string_replace_all(value: &JsString, search: &JsString, replacement: &JsS
     if !matched_any {
         return value.clone();
     }
-    output.extend_from_slice(&source[end_of_last_match..]);
-    string_from_utf16(&output)
+    output.push_units(source, end_of_last_match..source.len());
+    output.finish()
 }
 
 pub fn string_to_lower_case(value: &JsString) -> JsString {
@@ -770,20 +730,19 @@ pub fn string_trim_end(value: &JsString) -> JsString {
 pub fn string_split(value: &JsString, separator: &JsString, limit: f64) -> JsArray<JsString> {
     let limit = to_uint32(limit) as usize;
     if limit == 0 { return array_new(Vec::new()); }
-    let units: Vec<u16> = value.encode_utf16().collect();
-    let sep: Vec<u16> = separator.encode_utf16().collect();
-    if sep.is_empty() {
-        return array_new(units.iter().take(limit).map(|unit| string_from_utf16(&[*unit])).collect());
+    let units = value.units();
+    let separator = separator.units();
+    if separator.is_empty() {
+        return array_new((0..units.len().min(limit)).map(|index| units.string(index..index + 1)).collect());
     }
     let mut parts = Vec::new();
     let mut start = 0;
-    while let Some(offset) = units[start..].windows(sep.len()).position(|part| part == sep) {
-        let end = start + offset;
-        parts.push(string_from_utf16(&units[start..end]));
+    while let Some(end) = units.find(separator, start) {
+        parts.push(units.string(start..end));
         if parts.len() == limit { return array_new(parts); }
-        start = end + sep.len();
+        start = end + separator.len();
     }
-    parts.push(string_from_utf16(&units[start..]));
+    parts.push(units.string(start..units.len()));
     array_new(parts)
 }
 
@@ -908,19 +867,30 @@ pub fn process_warning_report(
     code: Option<&JsString>,
     detail: Option<&JsString>,
 ) {
+    let text = JsString::from(format!("{name}: {message}"));
+    process_warning_text(name == "DeprecationWarning", &text, code, detail);
+}
+
+/// Report a warning whose `Name: message` text is already known.
+pub fn process_warning_text(
+    deprecation: bool,
+    text: &JsString,
+    code: Option<&JsString>,
+    detail: Option<&JsString>,
+) {
     let _ = std::io::Write::flush(&mut std::io::stdout());
     eprint!("(node:{}) ", std::process::id());
     if let Some(code) = code {
         eprint!("[{code}] ");
     }
-    eprint!("{name}: {message}");
+    eprint!("{text}");
     if let Some(detail) = detail {
         eprint!("\n{detail}");
     }
     eprintln!();
     if !PROCESS_WARNING_HINTED.with(|hinted| hinted.replace(true)) {
         // Node names the deprecation-specific trace flag for deprecations.
-        let flag = if name.to_utf8_lossy() == "DeprecationWarning" {
+        let flag = if deprecation {
             "--trace-deprecation"
         } else {
             "--trace-warnings"

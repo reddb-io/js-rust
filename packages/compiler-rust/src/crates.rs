@@ -101,6 +101,15 @@ fn library(root: &Path, name: &str, lib: &str, src: &str) -> Result<PathBuf, Str
     Ok(folder)
 }
 
+/// Symbols only help to read a native backtrace of the generated program.
+pub(crate) fn strip_option() -> &'static str {
+    if std::env::var_os("JS_RUST_KEEP_SYMBOLS").is_some() {
+        "strip=none"
+    } else {
+        "strip=symbols"
+    }
+}
+
 pub(crate) fn compile(
     source: String,
     owners: Vec<Owner>,
@@ -266,7 +275,7 @@ pub(crate) fn compile(
     if release {
         cargo.arg("--release");
     }
-    cargo.args(["--", "-C", "strip=symbols"]);
+    cargo.args(["--", "-C", strip_option()]);
     if cfg!(all(windows, target_env = "msvc")) {
         cargo.args(["-C", "link-arg=/STACK:16777216"]);
     }

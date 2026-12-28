@@ -123,7 +123,6 @@ impl Lowerer<'_> {
                 (value, source_type),
                 mutable,
                 module,
-                None,
             );
         }
         if name.kind() == SyntaxKind::ObjectBindingPattern {
@@ -136,21 +135,7 @@ impl Lowerer<'_> {
                 .publish_binding(name, value, mutable, module, element)
                 .map(|statement| vec![statement]);
         }
-        if module {
-            return Err(self.refuse(
-                element,
-                "module array bindings with defaults are not ported",
-            ));
-        }
-
         self.bind_default_element(element, value, mutable)
-    }
-
-    pub(super) fn validate_array_parameter(&self, node: Node) -> Result<(), String> {
-        if !node.initializer().is_nil() {
-            return Err(self.refuse(node, "array parameter defaults are not ported"));
-        }
-        self.validate_array_pattern(node.name())
     }
 
     pub(super) fn array_binding_declaration(
@@ -159,12 +144,15 @@ impl Lowerer<'_> {
         mutable: bool,
         module: bool,
     ) -> Result<Vec<Stmt>, String> {
-        self.validate_array_pattern(node.name())?;
-        if node.initializer().is_nil() || !node.type_().is_nil() {
-            return Err(self.refuse(
+        if !node.type_().is_nil()
+            || node.initializer().is_nil()
+            || (module && destructuring::has_defaults(node.name()))
+            || self.validate_array_pattern(node.name()).is_err()
+        {
+            return self.destructuring_declaration(
                 node,
-                "array declarations require an inferred initialized sequence",
-            ));
+                destructuring::Target::Declare { mutable, module },
+            );
         }
         // An inferred JS destructuring pattern describes a prefix, not
         // the length of the fulfilled array. Preserve the promise's ABI.
@@ -187,14 +175,6 @@ impl Lowerer<'_> {
             }
         } else {
             self.primitive_operand(node.initializer())?
-        };
-        let spelling = match node.initializer().kind() {
-            SyntaxKind::Identifier => Some(node.initializer().text().to_string()),
-            SyntaxKind::NullKeyword => Some("null".into()),
-            SyntaxKind::TrueKeyword => Some("true".into()),
-            SyntaxKind::FalseKeyword => Some("false".into()),
-            SyntaxKind::BigIntLiteral => Some("(intermediate value)".into()),
-            _ => None,
         };
         // A known source function can intentionally publish Dyn even when
         // TypeScript inferred a more specific array from an unchecked JS
@@ -220,7 +200,6 @@ impl Lowerer<'_> {
             (init, source_type),
             mutable,
             module,
-            spelling,
         )
     }
 
@@ -230,10 +209,9 @@ impl Lowerer<'_> {
         init: Expr,
         mutable: bool,
         module: bool,
-        spelling: Option<String>,
     ) -> Result<Vec<Stmt>, String> {
         let source_type = init.ty();
-        self.bind_sequence_pattern_value(pattern, (init, source_type), mutable, module, spelling)
+        self.bind_sequence_pattern_value(pattern, (init, source_type), mutable, module)
     }
 
     /// Sequence binding checks the iterator and each extracted slot. Retain
@@ -245,10 +223,12 @@ impl Lowerer<'_> {
         source: (Expr, Type),
         mutable: bool,
         module: bool,
-        spelling: Option<String>,
     ) -> Result<Vec<Stmt>, String> {
         let (init, source_type) = source;
-        self.validate_array_pattern(pattern)?;
+        let declare = destructuring::Target::Declare { mutable, module };
+        if self.validate_array_pattern(pattern).is_err() {
+            return self.destructure(pattern, init, declare);
+        }
         let elements = pattern.elements();
         let has_rest = elements.last().is_some_and(|element| {
             !bindings::omitted(element) && !element.dot_dot_dot_token().is_nil()
@@ -273,7 +253,7 @@ impl Lowerer<'_> {
                 r#type: Type::Array { elem },
                 loc: self.loc(pattern),
             };
-            return self.bind_sequence_pattern(pattern, array, mutable, module, spelling);
+            return self.bind_sequence_pattern(pattern, array, mutable, module);
         }
         let rest_array_source = match &source_type {
             Type::Array { .. } | Type::Dyn => true,
@@ -286,11 +266,9 @@ impl Lowerer<'_> {
             }
             _ => false,
         };
-        if has_rest && (module || !rest_array_source) {
-            return Err(self.refuse(
-                pattern,
-                "array rest bindings require a local standard array source",
-            ));
+        // An erased source may be any iterable, and its rest drains it.
+        if has_rest && (module || !rest_array_source || source_type == Type::Dyn) {
+            return self.destructure(pattern, init, declare);
         }
         self.ensure_exception_classes(pattern)?;
         let direct_collection_source = match &source_type {
@@ -302,7 +280,7 @@ impl Lowerer<'_> {
             _ => false,
         };
         if direct_collection_source {
-            return Err(self.refuse(pattern, "array bindings currently require standard arrays, tuples, bytes or strings; Map/Set iterators are not ported"));
+            return self.destructure(pattern, init, declare);
         }
         // Compiler-owned tuples (notably heterogeneous Promise.all results)
         // already have a fixed native layout. Read their slots directly
@@ -368,58 +346,13 @@ impl Lowerer<'_> {
             init: value,
             loc: self.loc(pattern),
         }];
-        if let Some(spelling) = spelling {
-            // V8 names an identifier RHS in this lexical error. The iterator
-            // operation owns the context-free error used by callee patterns.
-            let iterable = ["array", "string", "bytes", "map", "set"]
-                .into_iter()
-                .map(|test| Expr::DynTest {
-                    value: Box::new(self.construction_read(&source, pattern)),
-                    test: test.into(),
-                    negated: false,
-                    r#type: Type::Bool,
-                    loc: self.loc(pattern),
-                })
-                .reduce(|left, right| Expr::Logical {
-                    op: "||".into(),
-                    left: Box::new(left),
-                    right: Box::new(right),
-                    r#type: Type::Bool,
-                    loc: self.loc(pattern),
-                })
-                .unwrap();
-            body.push(Stmt::If {
-                cond: Expr::Unary {
-                    op: "!".into(),
-                    operand: Box::new(iterable),
-                    r#type: Type::Bool,
-                    loc: self.loc(pattern),
-                },
-                then: vec![Stmt::Throw {
-                    value: Expr::LibCall {
-                        r#fn: "error.new".into(),
-                        args: vec![Expr::StrLit {
-                            value: format!("{spelling} is not iterable"),
-                            r#type: Type::String,
-                            loc: self.loc(pattern),
-                        }],
-                        r#type: Type::Object {
-                            class_name: "%TypeError".into(),
-                        },
-                        loc: self.loc(pattern),
-                    },
-                    loc: self.loc(pattern),
-                }],
-                else_: None,
-                loc: self.loc(pattern),
-            });
-        }
         let items = self.construction_local(Type::Dyn, false);
         body.push(Stmt::VarDecl {
             local_id: items.id.clone(),
             init: Expr::DynIterN {
                 value: Box::new(self.construction_read(&source, pattern)),
                 count: elements.len() - usize::from(has_rest),
+                message: destructuring::iteration_message(pattern),
                 r#type: Type::Dyn,
                 loc: self.loc(pattern),
             },

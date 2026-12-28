@@ -22,14 +22,61 @@ fn native_function_shadow(value: &NativeValue, key: &runtime::JsString) -> Optio
 }
 
 fn native_function_data_key(key: &runtime::JsString) {
-    // `toString`/`valueOf` are ordinary writable data on a function (they live
-    // on Function.prototype); an own slot shadows them (@protobufjs/codegen).
-    if matches!(key.well_formed_utf8(), Some("name" | "length" | "caller" | "arguments" | "constructor" | "__proto__" | "hasOwnProperty" | "isPrototypeOf" | "propertyIsEnumerable" | "toLocaleString")) {
+    // Members a function inherits (`toString`, `constructor`, `hasOwnProperty`)
+    // are writable data on the prototypes, so an own slot shadows them. The
+    // members below are the function's own or have accessor behavior.
+    if matches!(key.well_formed_utf8(), Some("name" | "length" | "caller" | "arguments" | "__proto__")) {
+        runtime::throw_type_error("js-rust: intrinsic function properties require their native member contract".into());
+    }
+}
+/// The `name` or `length` a function starts with.
+fn native_function_intrinsic(value: &NativeValue, key: &runtime::JsString) -> Option<NativeValue> {
+    if key != "name" && key != "length" || !native_value_is_function(value) {
+        return None;
+    }
+    if key == "length" && native_value_is_class(value) {
+        return None;
+    }
+    match native_value_get(value.clone(), key.clone()) {
+        NativeValue::Undefined => None,
+        intrinsic => Some(intrinsic),
+    }
+}
+/// What `bind` derives from its target: `bound f`, and the parameters that
+/// the bound arguments leave.
+fn native_bound_intrinsic(
+    bound: &runtime::JsArray<NativeValue>,
+    key: &runtime::JsString,
+) -> Option<NativeValue> {
+    let own = native_bound_properties(bound)
+        .with(|data| data.entries.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone()));
+    if own.is_some() {
+        return own;
+    }
+    let target = runtime::array_get(bound, 0.0);
+    match key.well_formed_utf8()? {
+        "name" => Some(NativeValue::String(runtime::string(&format!(
+            "bound {}",
+            native_value_string(native_value_get(target, key.clone()))
+        )))),
+        "length" => match native_value_get(target, key.clone()) {
+            NativeValue::Number(length) => Some(NativeValue::Number(
+                (length - (runtime::array_len(bound) - 2.0).max(0.0)).max(0.0),
+            )),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+/// A read no own slot answered.
+fn native_function_missing_key(key: &runtime::JsString) {
+    native_function_data_key(key);
+    if matches!(key.well_formed_utf8(), Some("propertyIsEnumerable" | "toLocaleString")) {
         runtime::throw_type_error("js-rust: intrinsic function properties require their native member contract".into());
     }
 }
 /// Reads of the members a function inherits from `Function.prototype` and
-/// `Object.prototype`. Writes stay refused, so no own slot can shadow them.
+/// `Object.prototype`, after its own slots.
 fn native_function_inherited(
     function: &NativeValue,
     key: &runtime::JsString,
@@ -47,8 +94,65 @@ fn native_function_inherited(
         }
         "hasOwnProperty" => Some(NativeValue::ObjectHasOwnProperty),
         "isPrototypeOf" => Some(NativeValue::ObjectIsPrototypeOf),
-        _ => None,
+        "toString" => Some(NativeValue::WebConstructor(37)),
+        "valueOf" => Some(NativeValue::WebConstructor(17)),
+        name => native_legacy_accessor_method(name),
     }
+}
+const NATIVE_LEGACY_ACCESSOR_METHODS: [&str; 4] = [
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+];
+
+fn native_legacy_accessor_method(name: &str) -> Option<NativeValue> {
+    let name = NATIVE_LEGACY_ACCESSOR_METHODS.iter().find(|method| **method == name)?;
+    Some(NativeValue::Host("Object.prototype", name))
+}
+
+/// `Object.prototype.__defineGetter__` and its three siblings.
+fn native_legacy_accessor_call(
+    name: &str,
+    receiver: NativeValue,
+    key: NativeValue,
+    accessor: NativeValue,
+) -> NativeValue {
+    if matches!(receiver, NativeValue::Undefined | NativeValue::Null) {
+        runtime::throw_type_error("Cannot convert undefined or null to object".into());
+    }
+    let key = match key {
+        key @ (NativeValue::String(_) | NativeValue::Symbol(_)) => key,
+        key => NativeValue::String(native_value_string(key)),
+    };
+    if matches!(name, "__defineGetter__" | "__defineSetter__") {
+        if !native_value_is_function(&accessor) {
+            runtime::throw_type_error(format!(
+                "Object.prototype.{name}: Expecting function"
+            ));
+        }
+        let on = NativeValue::Boolean(true);
+        if name == "__defineGetter__" {
+            native_define_ordinary_getter(receiver, key, accessor, on.clone(), on);
+        } else {
+            native_define_ordinary_setter(receiver, key, accessor, on.clone(), on);
+        }
+        return NativeValue::Undefined;
+    }
+    let field = if name == "__lookupGetter__" { "get" } else { "set" };
+    let mut owner = receiver;
+    while !matches!(owner, NativeValue::Null | NativeValue::Undefined) {
+        let descriptor = native_own_property_descriptor(owner.clone(), key.clone());
+        if !matches!(descriptor, NativeValue::Undefined) {
+            return if native_value_has_own(descriptor.clone(), runtime::string(field)) {
+                native_value_get(descriptor, runtime::string(field))
+            } else {
+                NativeValue::Undefined
+            };
+        }
+        owner = native_value_get_prototype(owner);
+    }
+    NativeValue::Undefined
 }
 // Owning property operations shared by dot and computed writes.
 /// Read `key` from `prototype` on behalf of `receiver`, so inherited
@@ -77,6 +181,24 @@ fn native_prototype_get(
             return native_prototype_get(next, key, receiver);
         }
     }
+    if native_value_is_instance(&prototype) && !native_value_has_own(prototype.clone(), key.clone()) {
+        // The accessors of a class take an instance of it as their receiver.
+        let name = NativeValue::String(key.clone());
+        let mut owner = native_value_get_prototype(prototype.clone());
+        while !matches!(owner, NativeValue::Null | NativeValue::Undefined) {
+            let descriptor = native_own_property_descriptor(owner.clone(), name.clone());
+            if native_value_test(&descriptor, "objectInstance") {
+                if native_value_has_own(descriptor, runtime::string("get")) {
+                    runtime::throw_error_code(
+                        format!("js-rust: reading the accessor '{key}' of a class through an object that inherits from its instance is not ported"),
+                        "JSR1031",
+                    );
+                }
+                break;
+            }
+            owner = native_value_get_prototype(owner);
+        }
+    }
     native_value_get(prototype, key.clone())
 }
 
@@ -85,6 +207,15 @@ fn native_regex_properties(regex: &runtime::JsRegex) -> &NativeValue {
 }
 
 fn native_value_set(value: NativeValue, key: runtime::JsString, field: NativeValue) {
+    if matches!(value, NativeValue::Instance(_)) && native_byte_subclass_set(&value, &key, &field) {
+        return;
+    }
+    if let NativeValue::AbortSignal(signal) = &value
+        && key == "onabort"
+    {
+        runtime::abort_signal_set_handler(signal, field, native_abort_signal_notify);
+        return;
+    }
     if let NativeValue::Regex(regex) = &value {
         if key == "lastIndex" {
             if let NativeValue::Number(index) = field {
@@ -156,7 +287,16 @@ fn native_value_set(value: NativeValue, key: runtime::JsString, field: NativeVal
         return;
     }
     if let Some(properties) = native_function_properties(&value) {
+        if native_function_intrinsic(&value, &key).is_some() {
+            runtime::throw_type_error(format!(
+                "Cannot assign to read only property '{key}' of function '{}'",
+                native_function_to_string(&value).unwrap_or_default()
+            ));
+        }
         native_function_data_key(&key);
+        if native_class_static_set(&value, &key, &field) {
+            return;
+        }
         native_record_set(&properties, key, field);
         return;
     }
@@ -224,6 +364,22 @@ fn native_value_set(value: NativeValue, key: runtime::JsString, field: NativeVal
             }
             native_record_set(&object, key, field);
         }
+        // A named property of a typed array need not have its element type.
+        value if native_value_is_array(&value)
+            && key != "length"
+            && native_array_index(&key).is_none() =>
+        {
+            native_define_ordinary_data_descriptor(
+                &value,
+                &key,
+                runtime::DataDescriptor {
+                    value: Some(field),
+                    writable: Some(true),
+                    enumerable: Some(true),
+                    configurable: Some(true),
+                },
+            );
+        }
         _ => runtime::throw_type_error(
             "js-rust: property writes require a native plain object".into(),
         ),
@@ -260,6 +416,7 @@ fn native_value_has_own(value: NativeValue, key: runtime::JsString) -> bool {
     }
     if key == "length" && native_value_is_array(&value) { return true; }
     if key == "raw" && native_array_own_descriptor(&value, &key).is_some() { return true; }
+    if native_value_is_array(&value) && native_getter_lookup(&value, &key).is_some() { return true; }
     if native_value_is_function(&value) {
         if key == "name" || key == "length" { return true; }
         if key == "prototype" {
@@ -271,6 +428,9 @@ fn native_value_has_own(value: NativeValue, key: runtime::JsString) -> bool {
             }
             return !matches!(native_value_get(value, key), NativeValue::Undefined);
         }
+    }
+    if native_value_own_static(&value, &key) {
+        return true;
     }
     // Intrinsic members are never own slots: writes to them are refused.
     if let Some(properties) = native_function_properties(&value) {

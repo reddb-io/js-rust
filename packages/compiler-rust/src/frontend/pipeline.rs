@@ -178,6 +178,7 @@ fn reconcile_closure_signatures(
                 created.push(Function {
                     is_async: false,
                     generator: None,
+                    adopts: None,
                     rest: false,
                     name: name.clone(),
                     locals: parameters
@@ -426,15 +427,19 @@ fn lower_internal(
         .ok_or_else(|| "JSRN0002: frontend did not return the input source file".to_string())?;
     let project_label = project.map(path_for_frontend);
     program::with_type_checker_for_file(file, move |checker| {
+        let opened = crate::trace_phase("frontend reassigned types", || {
+            Ok(reassigned_types::open(checker))
+        })?;
         let linked = catalog.map(|catalog| catalog.link(checker));
         let mut lowerer = Lowerer::new(checker, source.clone(), console_prelude);
+        lowerer.install_reassigned(opened);
         if let Some(linked) = linked {
             lowerer.records = linked.records.into();
             lowerer.unions = linked.unions.into();
-            lowerer.callables = linked.callables;
+            lowerer.callables = linked.callables.into();
             lowerer.declarations = linked.hints.into();
             lowerer.projections = std::sync::Arc::new(linked.projections);
-            lowerer.literal_choices = linked.literal_choices;
+            lowerer.literal_choices = linked.literal_choices.into();
             lowerer.namespace_aliases = linked.namespace_aliases.into();
             lowerer.install_standard_function_facades();
             lowerer.register_referenced_builtin_classes(file);
@@ -448,8 +453,8 @@ fn lower_internal(
             Ok(())
         })?;
         let mut planning_diagnostics = plan.planning_diagnostics.clone();
-        lowerer.missing_dynamic_imports = plan.missing_dynamic_imports.clone();
-        lowerer.unported_lazy_imports = plan.unported_lazy_imports.clone();
+        lowerer.missing_dynamic_imports = plan.missing_dynamic_imports.clone().into();
+        lowerer.unported_lazy_imports = plan.unported_lazy_imports.clone().into();
         lowerer.namespace_values.evaluated_sources = std::sync::Arc::new(
             plan.execution_order
                 .iter()
@@ -463,7 +468,7 @@ fn lower_internal(
             );
         }
         lowerer.unobserved_default_exports =
-            modules::unobserved_defaults(lowerer.checker, &plan.modules);
+            modules::unobserved_defaults(lowerer.checker, &plan.modules).into();
         planning_diagnostics.extend(lowerer.inventory_commonjs(&plan, diagnostic.is_some())?);
         for binding in &plan.bindings {
             match binding {
@@ -572,6 +577,7 @@ fn lower_internal(
                 }
             }
         }
+        lowerer.plan_replaced_members();
         let linked_diagnostics = diagnostic.as_ref().is_some_and(|options| options.linked);
         if diagnostic.is_none() || linked_diagnostics {
             crate::trace_phase("frontend inventories", || {
@@ -637,10 +643,17 @@ fn lower_internal(
         let mut body = Vec::new();
         if diagnostic.is_none() {
             body = lowerer.commonjs_prelude();
+            body.extend(lowerer.module_link(&plan.modules)?);
             body.extend(lowerer.enum_prelude()?);
             body.extend(lowerer.asset_prelude());
             body.extend(lowerer.hoist_module_vars(&plan.modules)?);
             body.extend(lowerer.hoist_mutable_functions(&plan.modules)?);
+        } else {
+            // Probes read hoisted module `var`s too. Without their storage,
+            // each declaration would report a missing instantiation that a
+            // build does not have.
+            lowerer.hoist_module_vars(&plan.modules)?;
+            lowerer.hoist_mutable_functions(&plan.modules)?;
         }
         if let Some(DiagnosticOptions {
             max_units,
@@ -1049,6 +1062,7 @@ fn lower_internal(
         let mut functions = vec![Function {
             is_async: async_entry,
             generator: None,
+            adopts: None,
             rest: false,
             name: "__main".into(),
             params: vec![],
@@ -1110,6 +1124,7 @@ fn lower_internal(
             functions.push(Function {
                 is_async: false,
                 generator: None,
+                adopts: None,
                 rest: false,
                 name: lowerer.lazy_modules[&lowerer.file].clone(),
                 params: vec![],
@@ -1127,6 +1142,14 @@ fn lower_internal(
         let mut skipped_dynamic_methods = HashSet::<(usize, String)>::new();
         let mut demanded_dynamic_methods = HashSet::new();
         let mut boxed_setters = std::collections::BTreeMap::new();
+        // A class can be boxed in one pass and a method name first invoked in
+        // a later one, so these sets grow over the whole worklist.
+        let mut invoked_methods = std::collections::BTreeSet::new();
+        let mut boxed_classes = std::collections::BTreeSet::new();
+        let mut computed_receivers = std::collections::BTreeSet::new();
+        let mut computed_values = std::collections::BTreeSet::new();
+        let mut literals = std::collections::BTreeSet::new();
+        let mut erased_computed_read = false;
         loop {
             for (interface, names) in lowerer.classes.take_deferred_interface_methods() {
                 for (_, class) in lowerer.classes.source_class_candidates() {
@@ -1169,6 +1192,7 @@ fn lower_internal(
                     eprintln!("js-rust: lowering constructor {index}");
                 }
                 functions.push(lowerer.lower_constructor(index)?);
+                functions.extend(lowerer.agent_method_functions(index));
                 continue;
             }
             if let Some(signature) = lowerer.classes.next_method() {
@@ -1181,6 +1205,15 @@ fn lower_internal(
                         signature.node.end()
                     );
                 }
+                // An extracted method answers `name`, `length` and `toString`.
+                if signature.node.kind() == SyntaxKind::MethodDeclaration
+                    && let Some(metadata) = super::function_properties::metadata(signature.node)
+                {
+                    lowerer
+                        .function_names
+                        .entry(signature.name.clone())
+                        .or_insert(metadata);
+                }
                 functions.push(lowerer.lower_function(signature)?);
                 continue;
             }
@@ -1189,9 +1222,9 @@ fn lower_internal(
                 // still dispatches to that class's prototype methods. Demand
                 // their erased implementations so the dispatcher has a slot.
                 let mut erased_receivers = Vec::new();
-                let mut invoked_methods = std::collections::BTreeSet::new();
-                let mut boxed_classes = std::collections::BTreeSet::new();
                 let unions = &lowerer.unions;
+                let records = &lowerer.records;
+                let classes = &lowerer.classes;
                 let mut collect = |value: &Expr| {
                     if let Expr::DynInvoke { recv, method, .. } = value {
                         invoked_methods.insert(method.clone());
@@ -1199,11 +1232,57 @@ fn lower_internal(
                             erased_receivers.push((source.ty(), method.clone()));
                         }
                     }
-                    // `erased.get(key)` extracts the method value first.
-                    if let Expr::DynKeyGet { key, .. } = value
-                        && let Expr::StrLit { value: name, .. } = key.as_ref()
+                    if let Expr::LibCall { r#fn, args, .. } = value
+                        && r#fn == "dyn.invokeSpread"
+                        && let [recv, Expr::StrLit { value: method, .. }, _] = args.as_slice()
                     {
-                        invoked_methods.insert(name.clone());
+                        invoked_methods.insert(method.clone());
+                        if let Expr::DynFrom { value: source, .. } = recv {
+                            erased_receivers.push((source.ty(), method.clone()));
+                        }
+                    }
+                    // `[...erased.keys()]` consumes the iterator in place.
+                    if let Expr::LibCall { r#fn, args, .. } = value
+                        && r#fn == "dyn.mapKeysImmediate"
+                    {
+                        invoked_methods.insert("keys".to_string());
+                        if let [Expr::DynFrom { value: source, .. }] = args.as_slice() {
+                            erased_receivers.push((source.ty(), "keys".to_string()));
+                        }
+                    }
+                    // `super[key]()` reaches the methods of the base class,
+                    // which the class itself may override.
+                    if let Expr::LibCall { r#fn, args, .. } = value
+                        && r#fn == "class.superMember"
+                        && let [home, key, _] = args.as_slice()
+                        && let Type::Classval { class_name } = home.ty()
+                        && let Some(base) = classes.base_name(&class_name)
+                    {
+                        if let Expr::StrLit { value: name, .. } = key {
+                            erased_receivers.push((Type::Object { class_name: base }, name.clone()));
+                        } else {
+                            computed_receivers.insert(base);
+                        }
+                    }
+                    // `erased.get(key)` extracts the method value first.
+                    if let Expr::DynKeyGet { value: receiver, key, .. } = value {
+                        if let Expr::StrLit { value: name, .. } = key.as_ref() {
+                            invoked_methods.insert(name.clone());
+                        } else if let Expr::DynFrom { value: source, .. } = receiver.as_ref() {
+                            // `this[command](...)` can name any member.
+                            match source.ty() {
+                                Type::Object { class_name } => computed_receivers.insert(class_name),
+                                Type::Classval { class_name } => computed_values.insert(class_name),
+                                _ => false,
+                            };
+                        } else {
+                            erased_computed_read = true;
+                        }
+                    }
+                    if let Expr::StrLit { value: text, .. } = value
+                        && text.len() <= 64
+                    {
+                        literals.insert(text.clone());
                     }
                     // A class instance boxed anywhere (for example stored in
                     // an interface-typed field) can later receive any
@@ -1212,37 +1291,52 @@ fn lower_internal(
                     // dynamically (`new registry.Socket(...)`). A hoisted
                     // `var` holds either one in a union with undefined.
                     if let Expr::DynFrom { value: source, .. } = value {
-                        let source = source.ty();
-                        let arms = match &source {
-                            Type::Union { union_id } => unions[*union_id].arms.as_slice(),
-                            other => std::slice::from_ref(other),
-                        };
-                        for arm in arms {
-                            if let Type::Object { class_name } | Type::Classval { class_name } = arm
-                            {
-                                boxed_classes.insert(class_name.clone());
-                            }
-                        }
+                        boxed_class_names(&source.ty(), unions, records, &mut boxed_classes);
                     }
                 };
                 for function in &functions[dynamic_receivers_scanned..] {
                     function.visit_expressions(&mut collect);
                 }
-                for function in &lowerer.lifted.0 {
+                for function in &lowerer.lifted.0.0 {
                     function.visit_expressions(&mut collect);
                 }
                 dynamic_receivers_scanned = functions.len();
-                for class_name in &boxed_classes {
-                    for method in &invoked_methods {
-                        erased_receivers.push((
-                            Type::Object {
-                                class_name: class_name.clone(),
-                            },
-                            method.clone(),
-                        ));
+                // A boxed instance can be converted to a primitive or
+                // serialized without any call naming the method.
+                if !boxed_classes.is_empty() {
+                    for name in ["toString", "valueOf", "toJSON"] {
+                        invoked_methods.insert(name.to_string());
                     }
                 }
+                // A native stream calls the overridden methods of its object.
+                if lowerer.classes.has_streams() {
+                    for class in [classes::node_streams::READABLE, classes::node_streams::WRITABLE] {
+                        boxed_classes.insert(class.to_string());
+                    }
+                    for name in classes::node_streams::HOOKS {
+                        invoked_methods.insert(name.to_string());
+                    }
+                }
+                // `dispatch(target, "start")` reads `target[name]` from an
+                // untyped receiver: the name is a literal somewhere else.
+                if erased_computed_read {
+                    invoked_methods.append(&mut literals);
+                }
                 let mut requested = false;
+                for (owner, declaration, method) in lowerer.classes.erased_member_demand(
+                    classes::ErasedMember::Method,
+                    &boxed_classes,
+                    &invoked_methods,
+                    &computed_receivers,
+                ) {
+                    if demanded_dynamic_methods.insert((owner, method.clone()))
+                        && lowerer
+                            .request_dynamic_method(owner, &method, declaration)
+                            .is_ok()
+                    {
+                        requested = true;
+                    }
+                }
                 for (source, method) in erased_receivers {
                     for declaration in lowerer.classes.dynamic_method_candidates_for_type(
                         &source,
@@ -1270,14 +1364,45 @@ fn lower_internal(
                     if let Some(index) = lowerer.classes.definition_index_for_name(class_name) {
                         lowerer.classes.collect_setters(index, &mut boxed_setters);
                     }
-                    for name in &invoked_methods {
-                        if let Some((owner, getter)) =
-                            lowerer.classes.getter_candidate(class_name, name)
-                            && demanded_dynamic_methods.insert((owner, format!("get:{name}")))
-                            && lowerer.request_accessor(owner, name, false, getter).is_ok()
-                        {
-                            requested = true;
-                        }
+                }
+                lowerer.classes.collect_agent_setters(&mut boxed_setters);
+                for (owner, getter, name) in lowerer.classes.erased_member_demand(
+                    classes::ErasedMember::Getter,
+                    &boxed_classes,
+                    &invoked_methods,
+                    &computed_receivers,
+                ) {
+                    if demanded_dynamic_methods.insert((owner, format!("get:{name}")))
+                        && lowerer.request_accessor(owner, &name, false, getter).is_ok()
+                    {
+                        requested = true;
+                    }
+                }
+                // `registry[name].create()` reaches a static method through
+                // an untyped class value.
+                for (owner, member, name) in lowerer.classes.erased_member_demand(
+                    classes::ErasedMember::Static,
+                    &boxed_classes,
+                    &invoked_methods,
+                    &computed_values,
+                ) {
+                    if demanded_dynamic_methods.insert((owner, format!("static:{name}")))
+                        && lowerer.request_static_value(owner, &name, member).is_ok()
+                    {
+                        requested = true;
+                    }
+                }
+                let writes = lowerer.classes.dynamic_writes.clone();
+                for (owner, member, name) in lowerer.classes.erased_member_demand(
+                    classes::ErasedMember::StaticSetter,
+                    &boxed_classes,
+                    &writes,
+                    &computed_values,
+                ) {
+                    if demanded_dynamic_methods.insert((owner, format!("static set:{name}")))
+                        && lowerer.request_static_value(owner, &name, member).is_ok()
+                    {
+                        requested = true;
                     }
                 }
                 // A dynamic write and the boxed receiver can be discovered
@@ -1419,7 +1544,7 @@ fn lower_internal(
             for function in functions.iter_mut() {
                 reassign(&mut function.body, &shared);
             }
-            let mut ids = shared.into_iter().collect::<Vec<_>>();
+            let mut ids = shared.into_inner().into_iter().collect::<Vec<_>>();
             ids.sort();
             let loc = functions[0].loc.clone();
             let prelude = ids
@@ -1469,6 +1594,7 @@ fn lower_internal(
         })?;
         let source_modules = plan.source_modules();
         Ok(Outcome::Module(Module {
+            lookup: Default::default(),
             ir_version: ir::VERSION,
             source_file: source.clone(),
             source_modules,
@@ -1477,13 +1603,13 @@ fn lower_internal(
             records: lowerer.records.into_inner(),
             unions: lowerer.unions.into_inner(),
             globals: lowerer.globals.into_inner(),
-            function_names: lowerer.function_names,
+            function_names: lowerer.function_names.into_inner(),
             classes: lowerer
                 .classes
                 .into_inner()
                 .layouts
-                .into_iter()
-                .flatten()
+                .into_inner()
+                .into_classes()
                 .chain(lowerer.namespace_values.into_inner().layouts)
                 .collect(),
         }))
@@ -1494,6 +1620,35 @@ fn lower_internal(
 // before assigning a contextual method signature. It can report TS7031
 // during padding even when the final binding has the exact property type.
 // Require both sides of that contract, including the resolved binding.
+/// Classes whose instances a boxed value exposes: the value itself, or the
+/// members of a boxed array, set, map or record.
+fn boxed_class_names(
+    ty: &Type,
+    unions: &[ir::Union],
+    records: &[ir::Record],
+    names: &mut std::collections::BTreeSet<String>,
+) {
+    let mut pending = vec![ty];
+    let mut seen_unions = std::collections::HashSet::new();
+    let mut seen_records = std::collections::HashSet::new();
+    while let Some(ty) = pending.pop() {
+        match ty {
+            Type::Object { class_name } | Type::Classval { class_name } => {
+                names.insert(class_name.clone());
+            }
+            Type::Array { elem } | Type::Set { elem } => pending.push(elem),
+            Type::Map { value, .. } => pending.push(value),
+            Type::Union { union_id } if seen_unions.insert(*union_id) => {
+                pending.extend(unions[*union_id].arms.iter());
+            }
+            Type::Record { shape_id } if seen_records.insert(*shape_id) => {
+                pending.extend(records[*shape_id].fields.iter().map(|field| &field.r#type));
+            }
+            _ => {}
+        }
+    }
+}
+
 fn contextually_typed_default(diagnostic: &source_frontend::core::Diagnostic) -> bool {
     if diagnostic.code != 7031 || diagnostic.file.is_nil() {
         return false;
@@ -1598,6 +1753,7 @@ mod dynamic_call_reconciliation_tests {
         Function {
             is_async: false,
             generator: None,
+            adopts: None,
             rest: false,
             name: name.into(),
             params,

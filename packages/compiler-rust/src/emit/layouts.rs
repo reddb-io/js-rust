@@ -167,6 +167,8 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
                     | Type::Object { .. }
                     | Type::Stats
                     | Type::Child
+                    | Type::CryptoHash
+                    | Type::CryptoSign
                     | Type::Bytes { .. } => {
                         if let Type::Record { shape_id } = ty
                             && module.records[*shape_id].tuple
@@ -230,6 +232,7 @@ mod tests {
             })
             .collect();
         let module = Module {
+            lookup: Default::default(),
             ir_version: crate::ir::VERSION,
             source_file: "union-abi.ts".into(),
             source_modules: vec![],

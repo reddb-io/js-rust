@@ -90,16 +90,16 @@ fn native_crypto_hash_call(
         "update" => {
             let data = args.first().cloned().unwrap_or(NativeValue::Undefined);
             if let NativeValue::String(text) = &data {
-                if let Some(encoding) = args.get(1)
-                    && !matches!(encoding, NativeValue::Undefined)
-                    && !matches!(encoding, NativeValue::String(name) if matches!(name.to_utf8_lossy().as_ref(), "utf8" | "utf-8"))
-                {
-                    runtime::throw_error_code(
-                        "js-rust: Hash.update with a non-UTF-8 input encoding is not ported".into(),
-                        "JSR1031",
-                    );
+                // An encoding Node does not know reads the text as UTF-8.
+                match args.get(1) {
+                    Some(NativeValue::String(encoding)) if runtime::buffer_is_encoding(encoding) => {
+                        let bytes = runtime::buffer_from_string(text, encoding);
+                        let _ = runtime::crypto_hash_update_bytes(hash, &bytes);
+                    }
+                    _ => {
+                        let _ = runtime::crypto_hash_update_string(hash, text);
+                    }
                 }
-                let _ = runtime::crypto_hash_update_string(hash, text);
             } else if let Some(bytes) = native_value_bytes(&data) {
                 let _ = runtime::crypto_hash_update_bytes(hash, &bytes);
             } else {
@@ -114,7 +114,10 @@ fn native_crypto_hash_call(
             recv.clone()
         }
         "digest" => match args.first() {
-            None | Some(NativeValue::Undefined) => {
+            None | Some(NativeValue::Undefined | NativeValue::Null) => {
+                native_bytes_value(runtime::crypto_hash_digest_buffer(hash))
+            }
+            Some(NativeValue::String(encoding)) if encoding == "buffer" => {
                 native_bytes_value(runtime::crypto_hash_digest_buffer(hash))
             }
             Some(NativeValue::String(encoding)) => {
@@ -132,25 +135,45 @@ fn native_crypto_hash_call(
 // `String.prototype.replace` reached on an erased string (esprima's
 // `messageFormat.replace(/%(\d)/g, function (whole, idx) { ... })`): a string
 // or RegExp pattern with a string or callback replacement.
-fn native_string_replace_call(receiver: NativeValue, args: Vec<NativeValue>) -> NativeValue {
-    let subject = native_value_string(receiver);
+fn native_string_replace_call(receiver: NativeValue, args: Vec<NativeValue>, all: bool) -> NativeValue {
+    let method = if all { "replaceAll" } else { "replace" };
+    if matches!(receiver, NativeValue::Undefined | NativeValue::Null) {
+        runtime::throw_type_error(format!("String.prototype.{method} called on null or undefined"));
+    }
     let pattern = args.first().cloned().unwrap_or(NativeValue::Undefined);
     let replacement = args.get(1).cloned().unwrap_or(NativeValue::Undefined);
+    if matches!(&pattern, NativeValue::Object(_) | NativeValue::Record(..) | NativeValue::Callable(_)) {
+        let replace = native_value_symbol_get(pattern.clone(), runtime::symbol_well_known(runtime::WellKnownSymbol::Replace));
+        if !matches!(replace, NativeValue::Undefined | NativeValue::Null) {
+            if !native_value_is_function(&replace) {
+                runtime::throw_type_error("@@replace is not callable".into());
+            }
+            return native_value_call_with_this(replace, pattern, vec![receiver, replacement], "Symbol.replace");
+        }
+    }
+    let subject = native_value_string(receiver);
     let callback = native_value_is_function(&replacement);
     match pattern {
-        NativeValue::Regex(regex) if callback => NativeValue::String(runtime::regex_replace_captures(&subject, &regex, false, |matched| {
+        NativeValue::Regex(regex) if callback => NativeValue::String(runtime::regex_replace_captures(&subject, &regex, all, |matched| {
             let mut call_args = vec![NativeValue::String(matched.matched)];
             call_args.extend(matched.captures.into_iter().map(|capture| capture.map(NativeValue::String).unwrap_or(NativeValue::Undefined)));
             call_args.push(NativeValue::Number(matched.offset as f64));
             call_args.push(NativeValue::String(matched.input));
-            if matched.groups.is_some() {
-                runtime::throw_error_code("js-rust: replace callbacks with named groups are not ported".into(), "JSR1031");
+            if let Some(groups) = matched.groups {
+                call_args.push(NativeValue::Object(runtime::Gc::new(NativeMap {
+                    null_prototype: true,
+                    symbol_properties: None,
+                    entries: groups.into_iter()
+                        .map(|(key, value)| (key, value.map(NativeValue::String).unwrap_or(NativeValue::Undefined)))
+                        .collect(),
+                    hash_index: NativeHashIndex::default(),
+                })));
             }
             native_value_string(native_value_call(replacement.clone(), call_args, "replace callback"))
         })),
         NativeValue::Regex(regex) => {
             let replacement = native_value_string(replacement);
-            NativeValue::String(if runtime::regex_flags(&regex).to_utf8_lossy().contains('g') {
+            NativeValue::String(if all || runtime::regex_flags(&regex).to_utf8_lossy().contains('g') {
                 runtime::regex_replace_all(&subject, &regex, &replacement)
             } else {
                 runtime::regex_replace(&subject, &regex, &replacement)
@@ -158,27 +181,109 @@ fn native_string_replace_call(receiver: NativeValue, args: Vec<NativeValue>) -> 
         }
         pattern => {
             let search = native_value_string(pattern);
-            if callback {
-                let found = runtime::string_index_of(&subject, &search, 0.0);
+            if !callback {
+                let replacement = native_value_string(replacement);
+                return NativeValue::String(if all {
+                    runtime::string_replace_all(&subject, &search, &replacement)
+                } else {
+                    runtime::string_replace(&subject, &search, &replacement)
+                });
+            }
+            let units: Vec<u16> = subject.encode_utf16().collect();
+            let length = search.encode_utf16().count();
+            let mut output: Vec<u16> = Vec::new();
+            let mut copied = 0;
+            let mut from = 0;
+            while from <= units.len() {
+                let found = runtime::string_index_of(&subject, &search, from as f64);
                 if found < 0.0 {
-                    return NativeValue::String(subject);
+                    break;
                 }
                 let offset = found as usize;
                 let result = native_value_string(native_value_call(
-                    replacement,
-                    vec![NativeValue::String(search.clone()), NativeValue::Number(offset as f64), NativeValue::String(subject.clone())],
+                    replacement.clone(),
+                    vec![NativeValue::String(search.clone()), NativeValue::Number(found), NativeValue::String(subject.clone())],
                     "replace callback",
                 ));
-                let units: Vec<u16> = subject.encode_utf16().collect();
-                let end = offset + search.encode_utf16().count();
-                let mut output: Vec<u16> = units[..offset].to_vec();
+                output.extend_from_slice(&units[copied..offset]);
                 output.extend(result.encode_utf16());
-                output.extend_from_slice(&units[end..]);
-                NativeValue::String(runtime::string_from_utf16(&output))
-            } else {
-                NativeValue::String(runtime::string_replace(&subject, &search, &native_value_string(replacement)))
+                copied = offset + length;
+                from = offset + length.max(1);
+                if !all {
+                    break;
+                }
             }
+            output.extend_from_slice(&units[copied..]);
+            NativeValue::String(runtime::string_from_utf16(&output))
         }
+    }
+}
+
+/// Methods of `String.prototype` that a value of any type can still name.
+const NATIVE_STRING_HOST_METHODS: &[&str] = &["at", "concat", "matchAll", "replaceAll", "search", "toLocaleLowerCase", "toLocaleUpperCase"];
+fn native_string_host_method(name: &str) -> Option<NativeValue> {
+    // The older names are the same functions.
+    let same = match name {
+        "trimLeft" => "trimStart",
+        "trimRight" => "trimEnd",
+        _ => "",
+    };
+    if let Some(method) = NATIVE_STRING_METHOD_NAMES.iter().position(|method| !same.is_empty() && *method == same) {
+        return Some(NativeValue::StringMethod(method as u8));
+    }
+    NATIVE_STRING_HOST_METHODS.iter().find(|method| **method == name).map(|name| NativeValue::Host("String.prototype", name))
+}
+fn native_string_host_call(name: &str, receiver: NativeValue, args: Vec<NativeValue>) -> NativeValue {
+    if name == "replaceAll" {
+        return native_string_replace_call(receiver, args, true);
+    }
+    if matches!(receiver, NativeValue::Undefined | NativeValue::Null) {
+        runtime::throw_type_error(format!("String.prototype.{name} called on null or undefined"));
+    }
+    let argument = args.first().cloned().unwrap_or(NativeValue::Undefined);
+    if let ("search" | "matchAll", NativeValue::Object(_) | NativeValue::Record(..)) = (name, &argument) {
+        let symbol = if name == "search" { runtime::WellKnownSymbol::Search } else { runtime::WellKnownSymbol::MatchAll };
+        let method = native_value_symbol_get(argument.clone(), runtime::symbol_well_known(symbol));
+        if !matches!(method, NativeValue::Undefined | NativeValue::Null) {
+            return native_value_call_with_this(method, argument, vec![receiver], name);
+        }
+    }
+    let subject = native_value_string(receiver);
+    match name {
+        "at" => {
+            let index = native_compare_number(&argument);
+            let index = if index.is_nan() { 0.0 } else { index.trunc() };
+            let index = if index < 0.0 { index + runtime::string_len(&subject) } else { index };
+            if index < 0.0 || index >= runtime::string_len(&subject) {
+                return NativeValue::Undefined;
+            }
+            NativeValue::String(runtime::string_char_at(&subject, index))
+        }
+        "concat" => NativeValue::String(args.into_iter().fold(subject, |text, value| {
+            runtime::string_concat(&text, &native_value_string(value))
+        })),
+        "search" => {
+            let NativeValue::Regex(regex) = native_regex_construct(vec![argument], false) else { unreachable!() };
+            NativeValue::Number(runtime::regex_search(&subject, &regex))
+        }
+        "matchAll" => {
+            let regex = match argument {
+                NativeValue::Regex(regex) if !runtime::regex_flags(&regex).to_utf8_lossy().contains('g') => {
+                    runtime::throw_type_error("String.prototype.matchAll called with a non-global RegExp argument".into())
+                }
+                NativeValue::Undefined => runtime::regex_new("", "g"),
+                NativeValue::Regex(regex) => regex,
+                other => runtime::regex_new(&native_value_string(other), "g"),
+            };
+            let rows = runtime::regex_match_all(&subject, &regex, |value| {
+                value.map(NativeValue::String).unwrap_or(NativeValue::Undefined)
+            });
+            let rows = runtime::array_values(&rows).into_iter().map(NativeValue::Array).collect();
+            NativeValue::ArrayIterator(runtime::array_iterator_new(&runtime::array_new(rows), runtime::ArrayIteratorKind::Values))
+        }
+        _ if !matches!(argument, NativeValue::Undefined) => native_host_unported("String.prototype", "locale arguments"),
+        "toLocaleLowerCase" => NativeValue::String(runtime::string_to_lower_case(&subject)),
+        _ => NativeValue::String(runtime::string_to_upper_case(&subject)),
     }
 }
 
@@ -218,56 +323,13 @@ fn native_promise_then_call(
     fulfilled: Option<NativeValue>,
     rejected: Option<NativeValue>,
 ) -> NativeValue {
-    let target = runtime::promise_new();
-    let result = target.clone();
-    let callable = |handler: Option<NativeValue>| handler.filter(native_value_is_function);
-    let (fulfilled, rejected) = (callable(fulfilled), callable(rejected));
-    runtime::promise_then(
-        &source,
-        Box::new(move |outcome| {
-            let (handler, argument) = match outcome {
-                Ok(value) => match fulfilled {
-                    Some(handler) => (handler, value),
-                    None => {
-                        let _ = runtime::promise_fulfill(&target, value);
-                        return;
-                    }
-                },
-                Err(reason) => match rejected {
-                    Some(handler) => (handler, native_caught(reason)),
-                    None => {
-                        let _ = runtime::promise_reject(&target, reason);
-                        return;
-                    }
-                },
-            };
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                native_value_call(handler, vec![argument], "promise reaction")
-            })) {
-                Ok(NativeValue::Promise(next)) => {
-                    let target = target.clone();
-                    runtime::promise_then(
-                        &next,
-                        Box::new(move |outcome| match outcome {
-                            Ok(value) => {
-                                let _ = runtime::promise_fulfill(&target, value);
-                            }
-                            Err(reason) => {
-                                let _ = runtime::promise_reject(&target, reason);
-                            }
-                        }),
-                    );
-                }
-                Ok(value) => {
-                    let _ = runtime::promise_fulfill(&target, value);
-                }
-                Err(payload) => {
-                    let _ = runtime::promise_reject(&target, runtime::caught_from_panic(payload));
-                }
-            }
-        }),
-    );
-    NativeValue::Promise(result)
+    NativeValue::Promise(native_promise_then(
+        source,
+        vec![
+            fulfilled.unwrap_or(NativeValue::Undefined),
+            rejected.unwrap_or(NativeValue::Undefined),
+        ],
+    ))
 }
 
 // `then`/`catch` (method ids 26/27) called on their Promise receiver.

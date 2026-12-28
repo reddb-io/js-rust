@@ -89,16 +89,17 @@ impl Lowerer<'_> {
                 }
             }
         };
+        let loc = self.loc(node);
         self.asset_initializers.push(Stmt::Assign {
             local_id: binding.id,
             initializes_global: true,
             value,
-            loc: self.loc(node),
+            loc,
         });
         Ok(())
     }
 
     pub(super) fn asset_prelude(&mut self) -> Vec<Stmt> {
-        std::mem::take(&mut self.asset_initializers)
+        std::mem::take(&mut self.asset_initializers).into_inner()
     }
 }

@@ -219,7 +219,7 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
-        if event.is_none() && args.len() == 2 {
+        if event.is_none_or(|event| event.starts_with("SIG")) && args.len() == 2 {
             if node.parent().kind() != SyntaxKind::ExpressionStatement {
                 return Err(self.refuse(
                     node,
@@ -367,7 +367,8 @@ impl Lowerer<'_> {
             info.name.as_ref(),
             // A `Duplex` annotation (ws's `@param {Duplex} socket`) is usually
             // a net.Socket at runtime: the same open owner as Readable/Writable.
-            "Readable" | "Writable" | "Duplex" | "ReadStream" | "WriteStream"
+            "Readable" | "Writable" | "Duplex" | "ReadStream" | "WriteStream" | "Deflate" | "Inflate" | "Gzip"
+                | "Gunzip" | "DeflateRaw" | "InflateRaw" | "Unzip"
         ) && info
             .flags
             .intersects(SymbolFlags::CLASS | SymbolFlags::INTERFACE)
@@ -379,7 +380,7 @@ impl Lowerer<'_> {
                     declaration.kind(),
                     SyntaxKind::ClassDeclaration | SyntaxKind::InterfaceDeclaration
                 ) && file.file_name.contains("/@types/node/")
-                    && ["/stream.d.ts", "/tty.d.ts", "/fs.d.ts", "/process.d.ts"]
+                    && ["/stream.d.ts", "/tty.d.ts", "/fs.d.ts", "/process.d.ts", "/zlib.d.ts"]
                         .iter()
                         .any(|suffix| file.file_name.ends_with(suffix))
             })
@@ -686,22 +687,13 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
-        // Other component versions have no native equivalent.
+        // The table as a value. Reading a component other than `node` refuses.
         if self.process_member(node, "versions") {
-            let loc = self.loc(node);
             return Ok(Some(Expr::LibCall {
-                r#fn: "dyn.unportedConstruct".into(),
-                args: vec![Expr::DynFrom {
-                    value: Box::new(Expr::StrLit {
-                        value: "process.versions other than process.versions.node".into(),
-                        r#type: Type::String,
-                        loc: loc.clone(),
-                    }),
-                    r#type: Type::Dyn,
-                    loc: loc.clone(),
-                }],
+                r#fn: "process.versions".into(),
+                args: vec![],
                 r#type: Type::Dyn,
-                loc,
+                loc: self.loc(node),
             }));
         }
         for name in [

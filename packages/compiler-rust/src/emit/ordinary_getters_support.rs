@@ -30,6 +30,7 @@ fn native_getter_registry_key(value: &NativeValue) -> Option<runtime::WeakKey> {
     native_function_properties(value)
         .map(|store| runtime::WeakKey::new(&store))
         .or_else(|| native_instance_accessor_key(value))
+        .or_else(|| native_array_weak_key(value))
 }
 fn native_object_frozen(value: &NativeValue) -> bool {
     native_getter_registry_key(value).is_some_and(|key| {
@@ -46,6 +47,7 @@ fn native_is_frozen_value(value: NativeValue) -> bool {
         _ if native_value_array_is_frozen(&value).is_some() => {
             native_value_array_is_frozen(&value).unwrap_or(false)
         }
+        _ if native_function_properties(&value).is_some() => native_object_frozen(&value),
         // Class instances cannot be frozen, sealed or made non-extensible
         // natively (those operations throw JSR1031), so they never are.
         _ if native_value_is_instance(&value) => false,
@@ -72,6 +74,9 @@ fn native_freeze_value(value: NativeValue) -> NativeValue {
             return value;
         }
         NativeValue::Object(store) | NativeValue::Record(_, store) => store.clone(),
+        // Freezing closes the properties of a collection, never its entries.
+        _ if matches!(native_builtin_tag(&value), Some("Map" | "Set")) => return value,
+        _ if let Some(store) = native_function_properties(&value) => store,
         _ => runtime::throw_error_code(
             "js-rust JSR1031: Object.freeze requires native object integrity semantics".into(),
             "JSR1031",
@@ -127,6 +132,9 @@ fn native_getter_lookup(
     {
         return None;
     }
+    if native_array_was_weak_key(value) == Some(false) {
+        return None;
+    }
     let weak = native_getter_registry_key(value)?;
     runtime::weak_map_project::<NativeGetters, _>(&weak, &weak, |registry| {
         registry.properties.get(&runtime::PropertyKey::String(key.clone())).cloned()
@@ -153,11 +161,7 @@ fn native_getter_read(value: &NativeValue, key: &runtime::JsString) -> Option<Na
         return (key == "enabled").then_some(NativeValue::Boolean(*enabled));
     }
     if let NativeValue::AbortSignal(signal) = value {
-        return Some(match key.well_formed_utf8().unwrap_or("") {
-            "aborted" => NativeValue::Boolean(runtime::abort_signal_aborted(signal)),
-            "reason" => runtime::abort_signal_reason(signal).unwrap_or(NativeValue::Undefined),
-            _ => return None,
-        });
+        return native_abort_signal_property(signal, key);
     }
     if matches!(value, NativeValue::AbortSignalConstructor) {
         return Some(match key.well_formed_utf8().unwrap_or("") {
@@ -270,7 +274,7 @@ fn native_getter_enumerable(value: &NativeValue, key: &runtime::JsString) -> boo
     match native_getter_lookup(value, key) {
         Some(runtime::OrdinaryProperty::Accessor(property)) => property.enumerable,
         Some(runtime::OrdinaryProperty::Data(property)) => property.enumerable,
-        None => true,
+        None => !native_error_hides(value, key),
     }
 }
 fn native_getter_has_any(value: &NativeValue) -> bool {
@@ -322,6 +326,16 @@ fn native_own_property_descriptor(target: NativeValue, key: NativeValue) -> Nati
                                 configurable: !ordinary_prototype,
                             })
                         })
+                })
+            })
+        })
+        .or_else(|| {
+            native_function_intrinsic(&target, &key).map(|value| {
+                runtime::OrdinaryProperty::Data(runtime::DataProperty {
+                    value,
+                    writable: false,
+                    enumerable: false,
+                    configurable: true,
                 })
             })
         }),
@@ -560,12 +574,38 @@ fn native_getter_define_data(
     }
     true
 }
+fn native_array_index(key: &runtime::JsString) -> Option<u32> {
+    let index = key.parse::<u32>().ok()?;
+    (index != u32::MAX && *key == index.to_string()).then_some(index)
+}
+/// Array elements are always writable, enumerable and configurable here, so
+/// only a definition that leaves them so can be represented.
+fn native_define_array_element(
+    target: &NativeValue,
+    key: &runtime::JsString,
+    descriptor: runtime::DataDescriptor<NativeValue>,
+) -> bool {
+    let current = native_array_own_descriptor(target, key);
+    let flags = [descriptor.writable, descriptor.enumerable, descriptor.configurable];
+    if *key == "length" || flags.iter().any(|flag| !flag.unwrap_or(current.is_some())) {
+        return false;
+    }
+    match (descriptor.value, current) {
+        (Some(value), _) => native_value_set(target.clone(), key.clone(), value),
+        (None, None) => native_value_set(target.clone(), key.clone(), NativeValue::Undefined),
+        (None, Some(_)) => {}
+    }
+    true
+}
 fn native_define_ordinary_data_descriptor(
     target: &NativeValue,
     key: &runtime::JsString,
     descriptor: runtime::DataDescriptor<NativeValue>,
 ) -> bool {
     let Some(weak) = native_getter_registry_key(target) else { return false };
+    if native_value_is_array(target) && (*key == "length" || native_array_index(key).is_some()) {
+        return native_define_array_element(target, key, descriptor);
+    }
     let mut registry = runtime::weak_map_get::<NativeGetters>(&weak, &weak).unwrap_or_default();
     let property_key = runtime::PropertyKey::String(key.clone());
     if registry.properties.get(&property_key).is_none() {
@@ -575,7 +615,17 @@ fn native_define_ordinary_data_descriptor(
                     value: Some(value), writable: Some(true), enumerable: Some(true), configurable: Some(true), get: None, set: None,
                 };
                 registry.properties.define(property_key.clone(), &current, true, NativeValue::Undefined, native_value_eq).expect("existing data property");
+            } else if let Some(value) = native_function_intrinsic(target, key) {
+                let current = runtime::OrdinaryDescriptor {
+                    value: Some(value), writable: Some(false), enumerable: Some(false), configurable: Some(true), get: None, set: None,
+                };
+                registry.properties.define(property_key.clone(), &current, true, NativeValue::Undefined, native_value_eq).expect("intrinsic function property");
             }
+        } else if let Some(Some(value)) = native_array_own_property(target, key) {
+            let current = runtime::OrdinaryDescriptor {
+                value: Some(value), writable: Some(true), enumerable: Some(true), configurable: Some(true), get: None, set: None,
+            };
+            registry.properties.define(property_key.clone(), &current, true, NativeValue::Undefined, native_value_eq).expect("existing array property");
         }
     }
     let descriptor = runtime::OrdinaryDescriptor {

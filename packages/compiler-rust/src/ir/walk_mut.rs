@@ -5,6 +5,98 @@ pub(crate) fn function(function: &mut Function, visitor: &mut impl FnMut(&mut Ex
     statements_mut(&mut function.body, visitor);
 }
 
+/// Replaces every read of a local with `read`, and every assignment to it
+/// with the expression `write` builds from the assigned value.
+pub(crate) fn replace_local(
+    body: &mut [Stmt],
+    local: &str,
+    read: &Expr,
+    write: &impl Fn(Expr) -> Expr,
+) {
+    replace_assignments(body, local, write);
+    statements_mut(body, &mut |value| match value {
+        Expr::VarRef { local_id, .. } if local_id == local => *value = read.clone(),
+        Expr::Sequence { stmts, .. } => replace_assignments(stmts, local, write),
+        _ => {}
+    });
+}
+
+/// Whether a statement, at any depth, assigns the local.
+pub(crate) fn assigns_local(body: &mut [Stmt], local: &str) -> bool {
+    let mut found = false;
+    let mut visit = |statement: &mut Stmt| {
+        found |= matches!(statement, Stmt::Assign { local_id, .. } if local_id == local);
+    };
+    each_statement(body, &mut visit);
+    statements_mut(body, &mut |value| {
+        if let Expr::Sequence { stmts, .. } = value {
+            each_statement(stmts, &mut visit);
+        }
+    });
+    found
+}
+
+fn replace_assignments(body: &mut [Stmt], local: &str, write: &impl Fn(Expr) -> Expr) {
+    each_statement(body, &mut |statement| {
+        if let Stmt::Assign {
+            local_id,
+            value,
+            loc,
+            ..
+        } = statement
+            && local_id == local
+        {
+            let loc = loc.clone();
+            let placeholder = Expr::UnitLit {
+                unit: "undefined",
+                r#type: Type::Undefined,
+                loc: loc.clone(),
+            };
+            let value = std::mem::replace(value, placeholder);
+            *statement = Stmt::Expression {
+                expr: write(value),
+                loc,
+            };
+        }
+    });
+}
+
+/// Visits the statements of a body and of its nested bodies, but not the
+/// statements inside expressions.
+fn each_statement(body: &mut [Stmt], visitor: &mut impl FnMut(&mut Stmt)) {
+    for statement in body {
+        visitor(statement);
+        match statement {
+            Stmt::GeneratorForOf { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::Block { body, .. } => each_statement(body, visitor),
+            Stmt::Switch { cases, .. } => {
+                for case in cases {
+                    each_statement(&mut case.body, visitor);
+                }
+            }
+            Stmt::TryCatch {
+                try_body,
+                catch_body,
+                finally_body,
+                ..
+            } => {
+                each_statement(try_body, visitor);
+                for body in [catch_body, finally_body].into_iter().flatten() {
+                    each_statement(body, visitor);
+                }
+            }
+            Stmt::If { then, else_, .. } => {
+                each_statement(then, visitor);
+                if let Some(body) = else_ {
+                    each_statement(body, visitor);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn statements_mut(body: &mut [Stmt], visitor: &mut impl FnMut(&mut Expr)) {
     for statement in body {
         match statement {

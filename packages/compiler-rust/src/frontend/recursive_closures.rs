@@ -164,7 +164,7 @@ impl Lowerer<'_> {
         // function declarations. A hoisted function can capture a `const`
         // declared later in the block (for example onCancel/onWake), while an
         // earlier timer initializer can simultaneously reference that function.
-        for statement in statements.iter().copied() {
+        for (index, statement) in statements.iter().copied().enumerate() {
             if statement.kind() != SyntaxKind::VariableStatement {
                 continue;
             }
@@ -209,7 +209,12 @@ impl Lowerer<'_> {
                         &mut captured,
                         &mut eager,
                     );
-                    let needs_cell = captured_by_hoisted || (captured && !eager);
+                    // `const cleanup = () => socket.destroy()` can come first.
+                    let mut captured_earlier = false;
+                    for earlier in &statements[..index] {
+                        self.delayed_mentions(*earlier, symbol, false, &mut captured_earlier, &mut false);
+                    }
+                    let needs_cell = captured_by_hoisted || captured_earlier || (captured && !eager);
                     if std::env::var_os("JS_RUST_TRACE_BINDINGS").is_some() {
                         eprintln!(
                             "js-rust: forward destructured candidate name={} symbol={} captured={}",
@@ -342,7 +347,7 @@ impl Lowerer<'_> {
                 if !captured || eager {
                     continue;
                 }
-                let ty = self.storage_type(declaration.name())?;
+                let ty = self.forward_storage_type(declaration)?;
                 let ty = if declaration.initializer().is_nil() {
                     self.undefined_storage_type(ty, declaration)?
                 } else {
@@ -568,7 +573,7 @@ impl Lowerer<'_> {
                 if !captured || eager {
                     continue;
                 }
-                let ty = self.storage_type(declaration.name())?;
+                let ty = self.forward_storage_type(declaration)?;
                 if matches!(
                     ty,
                     Type::Void | Type::Undefined | Type::Caught | Type::Classval { .. }

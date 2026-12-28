@@ -94,6 +94,7 @@ impl Lowerer<'_> {
         self.lifted.push(Function {
             is_async: false,
             generator: None,
+            adopts: None,
             rest: false,
             name: adapter_name.clone(),
             params: vec![],
@@ -338,7 +339,13 @@ impl Lowerer<'_> {
             if args.len() != 1 || args[0].kind() == SyntaxKind::SpreadElement {
                 return Err(self.refuse(node, "clearTimeout requires one native timer handle"));
             }
-            let handle = self.expected_expression(args[0], Type::F64)?;
+            // Whatever is not a timer, a missing one above all, clears nothing.
+            let handle = self.expression(args[0])?;
+            let handle = if handle.ty() == Type::F64 {
+                handle
+            } else {
+                self.coerce(handle, Type::Dyn, args[0])?
+            };
             return Ok(Some(Expr::LibCall {
                 r#fn: if name == "clearInterval" {
                     "timers.clearInterval"

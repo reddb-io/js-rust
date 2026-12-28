@@ -12,10 +12,7 @@ const TD_EUC_KR: usize = TD_SHIFT_JIS + 60 * 188;
 const TD_TABLE_END: usize = TD_EUC_KR + 94 * 94;
 
 fn td_input(bytes: &JsBytes<u8>) -> Vec<u8> {
-    bytes.with(|data| {
-        let storage = data.storage.borrow();
-        storage[data.offset..data.offset + data.length].to_vec()
-    })
+    bytes_u8_values(bytes)
 }
 fn td_table(offset: usize, index: usize) -> u32 {
     let byte = (offset + index) * 2;
@@ -75,7 +72,37 @@ pub fn text_decode_fatal(bytes: &JsBytes<u8>, fatal: bool) -> JsString {
     let input = input.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&input);
     match std::str::from_utf8(input) {
         Ok(value) => JsString::from(value),
-        Err(_) => throw_type_error("The encoded data was not valid UTF-8".into()),
+        Err(_) => td_invalid_utf8(),
+    }
+}
+
+fn td_invalid_utf8() -> ! {
+    throw_type_error_code(
+        "The encoded data was not valid for encoding utf-8".into(),
+        "ERR_ENCODING_INVALID_ENCODED_DATA",
+    )
+}
+
+/// The `encoding` of a decoder. Labels of two encodings share an id where one
+/// decoder serves both; the id cannot tell which was asked for.
+pub fn text_decoder_encoding_name(encoding: f64) -> JsString {
+    const NAMES: [&str; 36] = [
+        "ibm866", "iso-8859-2", "iso-8859-3", "iso-8859-4", "iso-8859-5", "iso-8859-6",
+        "iso-8859-7", "", "iso-8859-10", "iso-8859-13", "iso-8859-14", "iso-8859-15",
+        "iso-8859-16", "koi8-r", "koi8-u", "macintosh", "windows-874", "windows-1250",
+        "windows-1251", "windows-1252", "windows-1253", "windows-1254", "windows-1255",
+        "windows-1256", "windows-1257", "windows-1258", "x-mac-cyrillic", "x-user-defined",
+        "utf-16le", "utf-16be", "", "big5", "euc-jp", "iso-2022-jp", "shift_jis", "euc-kr",
+    ];
+    if encoding < 0.0 {
+        return JsString::from("utf-8");
+    }
+    match NAMES.get(encoding as usize) {
+        Some(name) if !name.is_empty() => JsString::from(*name),
+        _ => throw_error_code(
+            "js-rust JSR1031: the name of this TextDecoder encoding is not ported".into(),
+            "JSR1031",
+        ),
     }
 }
 
@@ -692,6 +719,7 @@ pub fn text_decode_selected(
 struct StreamingTextDecoder {
     pending: Vec<u8>,
     bom_decided: bool,
+    ignore_bom: bool,
 }
 
 thread_local! {
@@ -700,13 +728,25 @@ thread_local! {
 }
 
 pub fn text_decoder_new() -> f64 {
+    text_decoder_new_with(false)
+}
+
+/// `ignore_bom` keeps a leading byte order mark in the decoded text.
+pub fn text_decoder_new_with(ignore_bom: bool) -> f64 {
     let id = TEXT_DECODER_NEXT_ID.with(|next| {
         let id = next.get();
         next.set(id.checked_add(1).expect("js-rust: exhausted TextDecoder handles"));
         id
     });
     TEXT_DECODERS.with(|decoders| {
-        decoders.borrow_mut().insert(id, StreamingTextDecoder::default());
+        decoders.borrow_mut().insert(
+            id,
+            StreamingTextDecoder {
+                pending: Vec::new(),
+                bom_decided: ignore_bom,
+                ignore_bom,
+            },
+        );
     });
     id as f64
 }
@@ -765,10 +805,11 @@ pub fn text_decode_stream(
                 }
             }
         }
-        if fatal && invalid {
+        // A sequence cut short is malformed too when nothing follows it.
+        if fatal && (invalid || (!stream && complete < decoder.pending.len())) {
             decoder.pending.clear();
-            decoder.bom_decided = false;
-            throw_type_error("The encoded data was not valid UTF-8".into());
+            decoder.bom_decided = decoder.ignore_bom;
+            td_invalid_utf8();
         }
         if !stream {
             complete = decoder.pending.len();
@@ -777,7 +818,7 @@ pub fn text_decode_stream(
         decoder.pending.drain(..complete);
         if !stream {
             decoder.pending.clear();
-            decoder.bom_decided = false;
+            decoder.bom_decided = decoder.ignore_bom;
         }
         JsString::from(output)
     })

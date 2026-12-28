@@ -65,6 +65,29 @@ pub(super) enum Context {
     Separator,
 }
 
+/// Decodes UTF-8 in which a lone surrogate keeps its three-byte form.
+fn surrogate_units(bytes: &[u8]) -> Option<Vec<u16>> {
+    let mut units = Vec::new();
+    let mut rest = bytes;
+    while let [first, ..] = rest {
+        let width = match first {
+            0x00..=0x7f => 1,
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            _ => 4,
+        };
+        let (text, tail) = rest.split_at_checked(width)?;
+        match text {
+            [0xed, second @ 0xa0..=0xbf, third @ 0x80..=0xbf] => {
+                units.push(0xd000 | u16::from(second & 0x3f) << 6 | u16::from(third & 0x3f));
+            }
+            _ => units.extend(std::str::from_utf8(text).ok()?.encode_utf16()),
+        }
+        rest = tail;
+    }
+    Some(units)
+}
+
 impl Lowerer<'_> {
     pub(super) fn string_addition(
         &mut self,
@@ -72,7 +95,35 @@ impl Lowerer<'_> {
         right: Expr,
         node: Node,
     ) -> Result<Expr, String> {
-        self.string_addition_at(left, right, node, [node.left(), node.right()])
+        let operands = [node.left(), node.right()];
+        // A JavaScript variable can hold a number where the checker inferred a
+        // string: without a proven string, the values choose the operation.
+        if parameter_abi::is_javascript(node) {
+            let first = self.unprojected_operand(&left, operands[0]);
+            let second = self.unprojected_operand(&right, operands[1]);
+            if first.as_ref().unwrap_or(&left).ty() == Type::Dyn
+                && second.as_ref().unwrap_or(&right).ty() != Type::String
+                || second.as_ref().unwrap_or(&right).ty() == Type::Dyn
+                    && first.as_ref().unwrap_or(&left).ty() != Type::String
+            {
+                let left = first.unwrap_or(left);
+                let right = second.unwrap_or(right);
+                if self.numeric_operand_domain(&left.ty())
+                    && self.numeric_operand_domain(&right.ty())
+                {
+                    return self.numeric_binary_at(left, right, "+", node, operands);
+                }
+                return self.string_addition_at(left, right, node, operands);
+            }
+        }
+        self.string_addition_at(left, right, node, operands)
+    }
+
+    /// The live value behind a checked view of `operand`.
+    fn unprojected_operand(&mut self, value: &Expr, operand: Node) -> Option<Expr> {
+        self.raw_record_field(value, operand)
+            .or_else(|| self.raw_array_element(value, operand))
+            .or_else(|| self.raw_primitive_projection(value))
     }
 
     pub(super) fn string_addition_at(
@@ -87,14 +138,10 @@ impl Lowerer<'_> {
         // after a getter changes or a Map lookup misses). JavaScript converts
         // the actual value during addition, not the projected static value.
         let left = self
-            .raw_record_field(&left, operands[0])
-            .or_else(|| self.raw_array_element(&left, operands[0]))
-            .or_else(|| self.raw_primitive_projection(&left))
+            .unprojected_operand(&left, operands[0])
             .unwrap_or(left);
         let right = self
-            .raw_record_field(&right, operands[1])
-            .or_else(|| self.raw_array_element(&right, operands[1]))
-            .or_else(|| self.raw_primitive_projection(&right))
+            .unprojected_operand(&right, operands[1])
             .unwrap_or(right);
         // A typed array's ToPrimitive is its toString, so `x + bytes` is string
         // concatenation with the Buffer's UTF-8 text or the joined elements.
@@ -170,7 +217,9 @@ impl Lowerer<'_> {
                         | Type::Array { .. }
                         // Functions convert through Function.prototype.toString.
                         | Type::Func { .. }
-                ) && !(matches!(ty, Type::Object { .. })
+                ) && !((matches!(ty, Type::Object { .. })
+                    || matches!(ty, Type::Classval { .. } | Type::Record { .. })
+                        && parameter_abi::is_javascript(node))
                     // `"x" + name` with ajv's codegen Name: the instance's own
                     // toString runs through the dynamic ToPrimitive.
                     && self.dynamic_erasure_reason(ty).is_none())
@@ -227,7 +276,7 @@ impl Lowerer<'_> {
         })
     }
 
-    fn string_literal(&self, value: &str, node: Node) -> Expr {
+    pub(super) fn string_literal(&self, value: &str, node: Node) -> Expr {
         Expr::StrLit {
             value: value.into(),
             r#type: Type::String,
@@ -262,28 +311,40 @@ impl Lowerer<'_> {
         }
     }
 
+    /// The value of a string literal or of one part of a template. Text with
+    /// a lone surrogate has no UTF-8 form and travels as UTF-16 code units.
+    pub(super) fn cooked_string(&self, node: Node) -> Result<Expr, String> {
+        let bytes = source_frontend::scanner_util::go_string_bytes(node.text());
+        if let Ok(value) = std::str::from_utf8(&bytes) {
+            return Ok(self.string_literal(value, node));
+        }
+        let units = surrogate_units(&bytes)
+            .ok_or_else(|| self.refuse(node, "string literal text is not Unicode"))?;
+        let units = units.iter().map(|unit| format!("{unit:04x}")).collect::<String>();
+        Ok(Expr::LibCall {
+            r#fn: "string.fromUnits".into(),
+            args: vec![self.string_literal(&units, node)],
+            r#type: Type::String,
+            loc: self.loc(node),
+        })
+    }
+
     pub(super) fn template_expression(&mut self, node: Node) -> Result<Expr, String> {
-        let cooked = |part: Node| -> Result<String, String> {
-            let bytes = source_frontend::scanner_util::go_string_bytes(part.text());
-            std::str::from_utf8(&bytes)
-                .map(str::to_owned)
-                .map_err(|_| self.refuse(part, "lone UTF-16 surrogates are not ported"))
-        };
-        let head = cooked(node.head())?;
+        let head = self.cooked_string(node.head())?;
         let spans = node
             .template_spans()
             .nodes()
             .into_iter()
-            .map(|span| Ok((span.expression(), cooked(span.literal())?)))
+            .map(|span| Ok((span.expression(), self.cooked_string(span.literal())?)))
             .collect::<Result<Vec<_>, String>>()?;
-        let mut result = self.string_literal(&head, node);
+        let mut result = head;
         for (source, tail) in spans {
             let value = self.expression(source)?;
             let value = self.string_value(value, source, Context::Template)?;
             // Nested concatenation converts this substitution before the next
             // expression runs. Passing all substitutions to a helper would not.
             result = self.string_concat(result, value, node);
-            result = self.string_concat(result, self.string_literal(&tail, node), node);
+            result = self.string_concat(result, tail, node);
         }
         Ok(result)
     }
@@ -368,10 +429,7 @@ impl Lowerer<'_> {
             {
                 return Err(self.refuse(part, "invalid tagged-template escapes require undefined-preserving typed array views"));
             } else {
-                let bytes = source_frontend::scanner_util::go_string_bytes(part.text());
-                let value = std::str::from_utf8(&bytes)
-                    .map_err(|_| self.refuse(part, "lone UTF-16 surrogates are not ported"))?;
-                self.string_literal(value, part)
+                self.cooked_string(part)?
             };
             cooked.push(self.coerce(value, Type::Dyn, part)?);
             let value = self.string_literal(&self.template_raw_part(part)?, part);
@@ -536,6 +594,14 @@ impl Lowerer<'_> {
                     self.classes
                         .defer_dynamic_method_for_type(&ty, name, &self.unions);
                 }
+                let value = self.coerce(value, Type::Dyn, node)?;
+                self.string_value(value, node, context)
+            }
+            // The text of a function or class is that of its source.
+            Type::Classval { .. } | Type::Func { .. }
+                if parameter_abi::is_javascript(node)
+                    && self.dynamic_erasure_reason(&ty).is_none() =>
+            {
                 let value = self.coerce(value, Type::Dyn, node)?;
                 self.string_value(value, node, context)
             }

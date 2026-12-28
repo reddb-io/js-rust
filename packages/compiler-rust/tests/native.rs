@@ -594,31 +594,6 @@ fn destructured_builtin_import_without_native_value_rejects() {
 }
 
 #[test]
-fn read_stream_options_refuse_when_they_run() {
-    // `fs.createReadStream(path, options)` needs Node's Readable state
-    // machine; the native port throws JSR1031 when the call runs.
-    let temp = tempfile::tempdir().unwrap();
-    let target = binary(temp.path(), "read-stream-options-refusal");
-    let build = Command::new(compiler())
-        .arg("build")
-        .arg(root().join("tests/corpus/rust-native-fs-read-stream-options-refusal/main.cjs"))
-        .args(["--no-engine", "--out"])
-        .arg(&target)
-        .output()
-        .unwrap();
-    success(&build);
-    let run = Command::new(&target).arg("options").output().unwrap();
-    assert_eq!(run.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&run.stdout),
-        "sync alpha beta gamma true
-read 16 beta
-JSR1031 js-rust: fs.createReadStream with options is not ported
-"
-    );
-}
-
-#[test]
 fn server_side_tls_refuses_when_it_runs() {
     // Unported TLS members (raffel's mock-proxy-server) compile; their calls
     // and constructions throw JSR1031 when executed.
@@ -1000,47 +975,6 @@ fn ordinary_emitter_and_tracing_refusals_throw_when_they_run() {
             "{mode}"
         );
     }
-}
-
-#[test]
-fn byte_subclass_does_not_drop_constructor_arguments() {
-    let temp = tempfile::tempdir().unwrap();
-    let input = temp.path().join("seeded.cjs");
-    std::fs::write(
-        &input,
-        "class Packet extends Uint8Array {} console.log(new Packet(4).length);",
-    )
-    .unwrap();
-    let rejected = Command::new(compiler())
-        .arg("build")
-        .arg(&input)
-        .args(["--no-engine", "--emit", "ir", "--out"])
-        .arg(temp.path().join("seeded.ir.json"))
-        .output()
-        .unwrap();
-    assert!(!rejected.status.success());
-    assert!(
-        String::from_utf8_lossy(&rejected.stderr)
-            .contains("Uint8Array subclass construction with arguments is not ported")
-    );
-}
-
-#[test]
-fn map_subclass_seeded_from_entries_is_refused() {
-    let temp = tempfile::tempdir().unwrap();
-    let input = root().join("tests/corpus/rust-native-js-map-subclass/seeded.cjs");
-    let rejected = Command::new(compiler())
-        .arg("build")
-        .arg(&input)
-        .args(["--no-engine", "--emit", "ir", "--out"])
-        .arg(temp.path().join("seeded.ir.json"))
-        .output()
-        .unwrap();
-    assert!(!rejected.status.success());
-    assert!(
-        String::from_utf8_lossy(&rejected.stderr)
-            .contains("Map subclass construction from entries is not ported")
-    );
 }
 
 #[test]
@@ -3675,6 +3609,8 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-recursive-dsl-union/main.ts",
         "rust-native-iterable-option-from-collection/main.ts",
         "rust-native-js-map-subclass/main.cjs",
+        "rust-native-js-map-subclass/seeded.cjs",
+        "rust-native-js-property-operators/byte-subclass-seeded.cjs",
         "rust-native-erased-map-members/main.cjs",
         "rust-native-js-callable-union-results/main.cjs",
         "rust-native-js-optional-call-result/main.cjs",
@@ -3798,6 +3734,37 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-js-property-operators/rebound.cjs",
         "rust-native-js-property-operators/wrapped-classes.cjs",
         "rust-native-js-property-operators/class-captures.cjs",
+        "rust-native-js-property-operators/wrapped-captures.cjs",
+        "rust-native-js-property-operators/namespace-merge.cjs",
+        "rust-native-js-property-operators/buffer-numbers.cjs",
+        "rust-native-js-property-operators/builtin-destructuring.cjs",
+        "rust-native-js-property-operators/erased-compound-add.cjs",
+        "rust-native-js-property-operators/own-proto-key.cjs",
+        "rust-native-js-property-operators/dataview-bigint.cjs",
+        "rust-native-js-property-operators/encode-into.cjs",
+        "rust-native-js-property-operators/byte-subclass-elements.cjs",
+        "rust-native-js-property-operators/stream-source-shorthand.cjs",
+        "rust-native-js-property-operators/union-element-compound.cjs",
+        "rust-native-js-property-operators/hash-copy.cjs",
+        "rust-native-js-property-operators/class-value-union.cjs",
+        "rust-native-js-property-operators/await-argument-return.cjs",
+        "rust-native-js-property-operators/set-iterators.cjs",
+        "rust-native-js-property-operators/array-symbol-properties.cjs",
+        "rust-native-js-property-operators/generator-object-methods.cjs",
+        "rust-native-js-property-operators/data-view-destructured.cjs",
+        "rust-native-js-property-operators/own-proto-key-record.cjs",
+        "rust-native-js-property-operators/class-identity.cjs",
+        "rust-native-js-property-operators/global-values.cjs",
+        "rust-native-js-property-operators/class-value-members.cjs",
+        "rust-native-js-property-operators/class-prototype-objects.cjs",
+        "rust-native-js-property-operators/replaced-prototype-methods.cjs",
+        "rust-native-js-property-operators/extracted-method-properties.cjs",
+        "rust-native-js-property-operators/override-parameter-types.cjs",
+        "rust-native-js-property-operators/typed-array-statics.cjs",
+        "rust-native-js-property-operators/process-versions-object.cjs",
+        "rust-native-js-property-operators/hash-union.cjs",
+        "rust-native-js-property-operators/late-base-field.cjs",
+        "rust-native-js-property-operators/byte-subclass-methods.cjs",
         "rust-native-relational/effects.ts",
         "rust-native-relational/unions.ts",
         "rust-native-updates/contracts.ts",
@@ -3990,6 +3957,8 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-process-chdir/main.cjs",
         "rust-native-platform/crypto.ts",
         "rust-native-platform/stats.ts",
+        "rust-native-platform/stats-dates.ts",
+        "rust-native-platform/stats-dates-callback.cjs",
         "rust-native-stats-helper/main.cjs",
         "rust-native-platform/stat-errors.ts",
         "rust-native-platform/descriptors.ts",
@@ -4439,6 +4408,67 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-async-context/ownership.ts",
         "rust-native-async-context/shadows.ts",
         "rust-native-async-context/untyped.js",
+        "rust-native-async-context/erased.ts",
+        "rust-native-assert-strict/main.cjs",
+        "rust-native-inspect/main.cjs",
+        "rust-native-inspect/format.cjs",
+        "rust-native-fs-streams/main.cjs",
+        "rust-native-fs-streams/write.cjs",
+        "rust-native-fs-streams/typed.ts",
+        "rust-native-zlib-streams/main.cjs",
+        "rust-native-zlib-streams/synchronous.cjs",
+        "rust-native-streams/main.cjs",
+        "rust-native-streams/legacy-classes.cjs",
+        "rust-native-streams/iteration.cjs",
+        "rust-native-streams/promises.cjs",
+        "rust-native-streams/string-writer.cjs",
+        "rust-native-zlib-streams/options.ts",
+        "rust-native-erased-operations/anonymous-classes.cjs",
+        "rust-native-erased-operations/code-after-finally.cjs",
+        "rust-native-erased-operations/class-values.cjs",
+        "rust-native-erased-operations/map-subclasses.cjs",
+        "rust-native-erased-operations/map-subclass-iteration.cjs",
+        "rust-native-json-values/main.cjs",
+        "rust-native-json-values/each.cjs",
+        "rust-native-erased-operations/function-text.cjs",
+        "rust-native-erased-operations/missing-elements.cjs",
+        "rust-native-erased-operations/constructor-fields.ts",
+        "rust-native-erased-operations/mixed-values.cjs",
+        "rust-native-erased-operations/loop-exits.cjs",
+        "rust-native-bundle-patterns/large-function.cjs",
+        "rust-native-replaced-members/main.cjs",
+        "rust-native-replaced-members/modules.cjs",
+        "rust-native-replaced-members/reads.cjs",
+        "rust-native-string-building/main.cjs",
+        "rust-native-package-classes/main.cjs",
+        "rust-native-package-declarations/main.cjs",
+        "rust-native-package-iteration/main.cjs",
+        "rust-native-package-collections/main.cjs",
+        "rust-native-package-host-values/main.cjs",
+        "rust-native-package-host-values/exit-listeners.cjs",
+        "rust-native-package-host-values/main-module.cjs",
+        "rust-native-package-host-values/module-object.cjs",
+        "rust-native-package-host-values/module-require.cjs",
+        "rust-native-package-host-values/main-filename.cjs",
+        "rust-native-package-host-values/failed-require.cjs",
+        "rust-native-package-classes/new-target.ts",
+        "rust-native-package-classes/method-names.ts",
+        "rust-native-package-declarations/array-pattern-defaults.ts",
+        "rust-native-package-iteration/async-generator-views.ts",
+        "rust-native-package-iteration/thenable-class.ts",
+        "rust-native-package-iteration/void-conditional.ts",
+        "rust-native-package-iteration/void-expressions.cjs",
+        "rust-native-package-collections/chained-map-and-set.ts",
+        "rust-native-package-collections/set-of-booleans.ts",
+        "rust-native-package-collections/promise-all-spread.ts",
+        "rust-native-package-host-values/module-constants.ts",
+        "rust-native-package-host-values/console-functions.ts",
+        "rust-native-package-host-values/http-agents.ts",
+        "1820-static-block-basics.ts",
+        "1821-static-block-order.ts",
+        "1822-static-block-js.js",
+        "1629-require-main-filename.cjs",
+        "2880-cjs-module-graph/main.cjs",
         "rust-native-lexicals/values.ts",
         "rust-native-lexicals/deferred.ts",
         "rust-native-lexicals/completions.ts",
@@ -12873,55 +12903,6 @@ fn tuple_includes_boundaries_preserve_existing_artifacts() {
 }
 
 #[test]
-fn zlib_unimplemented_options_preserve_existing_artifacts() {
-    let temp = tempfile::tempdir().unwrap();
-    metadata_project(temp.path());
-    let input = temp.path().join("main.ts");
-    let target = binary(temp.path(), "zlib-boundary");
-    for source in [
-        "const level=1; deflateSync(new Uint8Array([1]), {level});",
-        "deflateSync(new Uint8Array([1]), {level: 10});",
-        "deflateSync(new Uint8Array([1]), {level: 1, strategy: 1});",
-        "inflateSync(new Uint8Array([1]), {finishFlush: 2});",
-        "deflateSync(new Uint8Array([1]), ...[{}]);",
-    ] {
-        fs::write(
-            &input,
-            format!(
-                "// @ts-nocheck\nimport {{deflateSync,inflateSync}} from 'node:zlib'; {source}\n"
-            ),
-        )
-        .unwrap();
-        for artifact in [
-            &target,
-            &target.with_extension("ir.json"),
-            &target.with_extension("rs"),
-        ] {
-            fs::write(artifact, "preserve").unwrap();
-        }
-        let output = Command::new(compiler())
-            .arg("build")
-            .arg(&input)
-            .args(["--no-engine", "--out"])
-            .arg(&target)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success() && stderr.contains("JSRN1001") && !stderr.contains("panicked"),
-            "{source}: {stderr}"
-        );
-        for artifact in [
-            &target,
-            &target.with_extension("ir.json"),
-            &target.with_extension("rs"),
-        ] {
-            assert_eq!(fs::read_to_string(artifact).unwrap(), "preserve");
-        }
-    }
-}
-
-#[test]
 fn array_reduce_unimplemented_overloads_preserve_existing_artifacts() {
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
@@ -13117,10 +13098,6 @@ fn async_context_boundaries_preserve_existing_artifacts() {
         "const store = new AsyncLocalStorage<string>(); store.disable();",
         "const store = new AsyncLocalStorage<string>(); store.exit(() => 1);",
         "const store = new AsyncLocalStorage<string>(); const run = store.run; run('value', () => 1);",
-        "const value: unknown = new AsyncLocalStorage<string>();",
-        "const value: unknown = { store: new AsyncLocalStorage<string>() };",
-        "const value: unknown = [new AsyncLocalStorage<string>()];",
-        "const store = new AsyncLocalStorage<string>(); const value: unknown = () => store;",
         "class Derived extends AsyncLocalStorage<string> {}",
     ] {
         fs::write(

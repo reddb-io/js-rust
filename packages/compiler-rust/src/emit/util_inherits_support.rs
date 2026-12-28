@@ -9,7 +9,34 @@ fn native_util_inherits_received(value: &NativeValue) -> String {
         NativeValue::Null => "null".into(),
         NativeValue::Number(number) => format!("type number ({})", js_string_number(*number)),
         NativeValue::Boolean(flag) => format!("type boolean ({flag})"),
-        NativeValue::String(text) => format!("type string ('{}')", text.to_utf8_lossy()),
+        NativeValue::String(text) => {
+            let text = text.to_utf8_lossy().to_string();
+            let shown = if text.chars().count() > 28 {
+                format!("{}...", text.chars().take(25).collect::<String>())
+            } else {
+                text
+            };
+            if shown.contains("'") {
+                format!("type string ({shown:?})")
+            } else {
+                format!("type string ('{shown}')")
+            }
+        }
+        function if native_value_is_function(function) => {
+            let name = native_value_get(function.clone(), runtime::string("name"));
+            format!("function {}", native_value_string(name))
+        }
+        object if native_value_test(object, "objectInstance") => {
+            let constructor = native_value_get(object.clone(), runtime::string("constructor"));
+            if native_value_is_function(&constructor)
+                && let NativeValue::String(name) = native_value_get(constructor, runtime::string("name"))
+                && !name.is_empty()
+            {
+                format!("an instance of {name}")
+            } else {
+                native_value_inspect(object.clone())
+            }
+        }
         other => format!("type {}", native_value_inspect(other.clone())),
     }
 }
@@ -93,7 +120,9 @@ fn native_util_inherits(ctor: NativeValue, super_ctor: NativeValue) -> NativeVal
         } else {
             direct
         };
-        matches!(&candidate, NativeValue::Object(object) if native_is_event_emitter_prototype_value(object))
+        let stream = || matches!(&candidate, NativeValue::Object(_)) && native_is_stream_prototype(&candidate);
+        (matches!(&candidate, NativeValue::Object(object) if native_is_event_emitter_prototype_value(object))
+            || (native_value_is_builtin_class(&super_ctor) && stream()))
             .then_some(candidate)
     };
     if emitter_prototype.is_none()

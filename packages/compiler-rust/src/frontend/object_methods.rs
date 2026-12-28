@@ -16,7 +16,7 @@ impl Lowerer<'_> {
             return self.expected_expression(value, target);
         }
         if property.parent().kind() != SyntaxKind::ObjectLiteralExpression
-            || !property.asterisk_token().is_nil()
+            || !property.asterisk_token().is_nil() && !parameter_abi::is_javascript(property)
         {
             return Err(self.refuse(property, "generator object methods are not ported"));
         }
