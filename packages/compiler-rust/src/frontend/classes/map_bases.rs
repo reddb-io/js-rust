@@ -13,7 +13,15 @@ pub(in crate::frontend) const BYTES: &str = "[[TypedArrayData]]";
 /// %TypedArray%.prototype methods a `Uint8Array` subclass inherits and the
 /// erased typed array dispatch answers.
 const TYPED_METHODS: &[&str] = &[
-    "set", "subarray", "slice", "fill", "copyWithin", "indexOf", "includes", "at", "join",
+    "set",
+    "subarray",
+    "slice",
+    "fill",
+    "copyWithin",
+    "indexOf",
+    "includes",
+    "at",
+    "join",
     "toString",
 ];
 
@@ -175,7 +183,8 @@ impl Lowerer<'_> {
     pub(super) fn byte_species_constructor(&mut self, site: Node) -> Result<(), String> {
         self.ensure_exception_classes(site)?;
         let types = vec![Type::Dyn, Type::String, Type::Dyn, Type::Dyn, Type::Dyn];
-        let helper = helpers::Helper::new("byte_species_construct", types, Type::Dyn, self.loc(site));
+        let helper =
+            helpers::Helper::new("byte_species_construct", types, Type::Dyn, self.loc(site));
         let name = self.install_helper(helper.function);
         if !self
             .dynamic_constructors
@@ -346,8 +355,10 @@ impl Lowerer<'_> {
 
     /// Whether `super.member` in the current method reaches the Map method.
     fn super_map_member(&self, member: &str) -> bool {
-        let Some(Type::Object { class_name }) =
-            self.instance_this.as_ref().map(|local| local.r#type.clone())
+        let Some(Type::Object { class_name }) = self
+            .instance_this
+            .as_ref()
+            .map(|local| local.r#type.clone())
         else {
             return false;
         };

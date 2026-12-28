@@ -12,14 +12,26 @@ const ZLIB: &str = "native_builtin_Zlib";
 
 /// A stream class: the module that exports it, its name, the class it extends
 /// and how many arguments its constructor takes.
-struct StreamClass(&'static str, &'static str, &'static str, &'static str, usize);
+struct StreamClass(
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    usize,
+);
 /// A program has all of them or none.
 const CLASSES: [StreamClass; builtins::STREAM_CLASSES.len()] = [
     StreamClass("stream", "Readable", READABLE, event_emitters::CLASS, 1),
     StreamClass("stream", "Writable", WRITABLE, event_emitters::CLASS, 1),
     StreamClass("stream", "Duplex", DUPLEX, READABLE, 1),
     StreamClass("stream", "Transform", TRANSFORM, DUPLEX, 1),
-    StreamClass("stream", "PassThrough", "native_builtin_PassThrough", TRANSFORM, 1),
+    StreamClass(
+        "stream",
+        "PassThrough",
+        "native_builtin_PassThrough",
+        TRANSFORM,
+        1,
+    ),
     StreamClass("fs", "ReadStream", READ_STREAM, READABLE, 2),
     StreamClass("fs", "WriteStream", WRITE_STREAM, WRITABLE, 2),
     StreamClass("internal/zlib", "Zlib", ZLIB, TRANSFORM, 1),
@@ -33,7 +45,9 @@ const CLASSES: [StreamClass; builtins::STREAM_CLASSES.len()] = [
 ];
 /// Whether `name` is the layout of a stream class.
 pub(super) fn is_class(name: &str) -> bool {
-    CLASSES.iter().any(|StreamClass(_, _, class, ..)| *class == name)
+    CLASSES
+        .iter()
+        .any(|StreamClass(_, _, class, ..)| *class == name)
 }
 
 /// Members that only the file streams have.
@@ -365,7 +379,8 @@ impl Lowerer<'_> {
         let name = member.name().text().to_string();
         let call = node != member;
         let inherited = if self.classes.stream_base(class).is_some() {
-            self.classes.stream_method(class, &name) || !call && self.classes.stream_accessor(class, &name)
+            self.classes.stream_method(class, &name)
+                || !call && self.classes.stream_accessor(class, &name)
         } else {
             matches!(name.as_str(), "eventNames" | "rawListeners")
                 && self.classes.subclass(class, event_emitters::CLASS)
@@ -393,7 +408,11 @@ impl Lowerer<'_> {
 
     /// The result of an erased stream operation as the type that TypeScript
     /// declares for it. A function stays a value.
-    pub(in crate::frontend) fn stream_result(&mut self, value: Expr, node: Node) -> Result<Expr, String> {
+    pub(in crate::frontend) fn stream_result(
+        &mut self,
+        value: Expr,
+        node: Node,
+    ) -> Result<Expr, String> {
         if node.parent().kind() == SyntaxKind::ExpressionStatement {
             return Ok(value);
         }
@@ -411,7 +430,10 @@ impl Lowerer<'_> {
     }
 
     /// `Readable.from(...)`, also through a class that extends one.
-    pub(in crate::frontend) fn stream_static_call(&mut self, node: Node) -> Result<Option<Expr>, String> {
+    pub(in crate::frontend) fn stream_static_call(
+        &mut self,
+        node: Node,
+    ) -> Result<Option<Expr>, String> {
         let callee = node.expression();
         if callee.kind() != SyntaxKind::PropertyAccessExpression || callee.name().text() != "from" {
             return Ok(None);
@@ -431,8 +453,7 @@ impl Lowerer<'_> {
             }
         };
         let name = self.classes.definitions[index].name.clone();
-        if self.classes.stream_base(&name).is_none()
-            || self.classes.declares_static(index, "from")
+        if self.classes.stream_base(&name).is_none() || self.classes.declares_static(index, "from")
         {
             return Ok(None);
         }
@@ -525,7 +546,9 @@ impl Lowerer<'_> {
     pub(super) fn standard_node_stream(&self, symbol: u32) -> Option<&'static str> {
         CLASSES
             .iter()
-            .find(|StreamClass(module, name, ..)| self.standard_node_stream_class(symbol, module, name))
+            .find(|StreamClass(module, name, ..)| {
+                self.standard_node_stream_class(symbol, module, name)
+            })
             .map(|StreamClass(_, _, class, ..)| *class)
     }
 

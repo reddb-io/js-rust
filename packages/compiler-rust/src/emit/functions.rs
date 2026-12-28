@@ -94,7 +94,10 @@ impl Storage {
     fn of(targets: &[(usize, &Function)]) -> Self {
         if targets.is_empty() {
             Self::Forward
-        } else if targets.iter().all(|(_, function)| function.captures.is_none()) {
+        } else if targets
+            .iter()
+            .all(|(_, function)| function.captures.is_none())
+        {
             Self::Static
         } else {
             Self::Closure
@@ -177,18 +180,31 @@ fn function_index_closure(function: &runtime::Gc<NativeFunctionClosure>) -> Opti
         // A forwarding wrapper (a value coerced into this function type)
         // answers with the original function value.
         let kind = Storage::of(targets.get(ty).map_or(&[], Vec::as_slice)).name();
-        writeln!(output, "use self::function_original_{kind} as function_original_{name};").unwrap();
-        writeln!(output, "use self::function_index_{kind} as function_index_{name};").unwrap();
+        writeln!(
+            output,
+            "use self::function_original_{kind} as function_original_{name};"
+        )
+        .unwrap();
+        writeln!(
+            output,
+            "use self::function_index_{kind} as function_index_{name};"
+        )
+        .unwrap();
     }
     super::function_table::definitions(module, output);
 }
 
 /// Calls one compiled function from a value of its signature.
 fn target_arm(index: usize, function: &Function, params: &[Type], module: &Emission<'_>) -> String {
-    let captures = function.captures.iter().flatten().enumerate().map(|(i, capture)| {
-        let id = module.capture_id(&rust_type(capture.r#type.clone(), module));
-        format!("native_capture_{id}(captures, {i})")
-    });
+    let captures = function
+        .captures
+        .iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, capture)| {
+            let id = module.capture_id(&rust_type(capture.r#type.clone(), module));
+            format!("native_capture_{id}(captures, {i})")
+        });
     let args = function
         .reads_receiver()
         .then(|| "receiver".to_string())
@@ -315,7 +331,9 @@ fn properties_closure(function: &runtime::Gc<NativeFunctionClosure>) -> runtime:
         }
         output.push_str("} } }\n");
     }
-    output.push_str("fn native_cleared_capture() -> ! { panic!(\"js-rust: cleared function capture\") }\n");
+    output.push_str(
+        "fn native_cleared_capture() -> ! { panic!(\"js-rust: cleared function capture\") }\n",
+    );
     for (id, ty) in captures.iter().enumerate() {
         writeln!(output, "fn native_capture_{id}(captures: &[NativeCapture], index: usize) -> runtime::Gc<NativeCell<{ty}>> {{ match captures.get(index) {{ Some(NativeCapture::C{id}(cell)) => cell.clone(), _ => native_cleared_capture() }} }}").unwrap();
     }
@@ -329,7 +347,12 @@ fn properties_closure(function: &runtime::Gc<NativeFunctionClosure>) -> runtime:
         let storage = Storage::of(targets);
         let shared = storage.type_name();
         writeln!(output, "type {name} = {shared};").unwrap();
-        writeln!(output, "use self::properties_{} as properties_{name};", storage.name()).unwrap();
+        writeln!(
+            output,
+            "use self::properties_{} as properties_{name};",
+            storage.name()
+        )
+        .unwrap();
         let arguments = params
             .iter()
             .enumerate()
@@ -350,12 +373,16 @@ fn properties_closure(function: &runtime::Gc<NativeFunctionClosure>) -> runtime:
                 continue;
             }
             Storage::Static => (
-                format!("let target = match function.with(|target| match target {{ {shared}::Forward {{ original, .. }} => Err(original.clone()), {shared}::Target {{ target, .. }} => Ok(*target) }}) {{ Ok(target) => target, Err(original) => return {forward} }};"),
+                format!(
+                    "let target = match function.with(|target| match target {{ {shared}::Forward {{ original, .. }} => Err(original.clone()), {shared}::Target {{ target, .. }} => Ok(*target) }}) {{ Ok(target) => target, Err(original) => return {forward} }};"
+                ),
                 "",
                 "",
             ),
             Storage::Closure => (
-                format!("let (target, captures) = match function.with(|target| match target {{ {shared}::Forward {{ original, .. }} => Err(original.clone()), {shared}::Target {{ target, captures, .. }} => Ok((*target, captures.clone())) }}) {{ Ok(target) => target, Err(original) => return {forward} }}; let captures = captures.as_deref().unwrap_or_default();"),
+                format!(
+                    "let (target, captures) = match function.with(|target| match target {{ {shared}::Forward {{ original, .. }} => Err(original.clone()), {shared}::Target {{ target, captures, .. }} => Ok((*target, captures.clone())) }}) {{ Ok(target) => target, Err(original) => return {forward} }}; let captures = captures.as_deref().unwrap_or_default();"
+                ),
                 "captures, ",
                 "captures: &[NativeCapture], ",
             ),
@@ -363,13 +390,16 @@ fn properties_closure(function: &runtime::Gc<NativeFunctionClosure>) -> runtime:
         // A signature that thousands of functions share gets one function per
         // group of them, which bounds the work and memory of compiling it.
         const GROUP: usize = 128;
-        let arm = |(index, function): &(usize, &Function)| {
-            target_arm(*index, function, params, module)
-        };
+        let arm =
+            |(index, function): &(usize, &Function)| target_arm(*index, function, params, module);
         let unknown = "_ => unreachable!(\"validated function target\"),";
         if targets.len() <= GROUP {
             let arms = targets.iter().map(arm).collect::<String>();
-            writeln!(output, "{head} {bind} match target {{\n{arms}{unknown} }} }}").unwrap();
+            writeln!(
+                output,
+                "{head} {bind} match target {{\n{arms}{unknown} }} }}"
+            )
+            .unwrap();
             continue;
         }
         let mut groups = String::new();
@@ -377,9 +407,17 @@ fn properties_closure(function: &runtime::Gc<NativeFunctionClosure>) -> runtime:
             let arms = targets.iter().map(arm).collect::<String>();
             writeln!(output, "fn call_{name}_group_{group}(target: usize, {accept}receiver: NativeValue{arguments}) -> {result} {{ match target {{\n{arms}{unknown} }} }}").unwrap();
             let (first, last) = (targets[0].0, targets[targets.len() - 1].0);
-            writeln!(groups, "{first}..={last} => call_{name}_group_{group}(target, {pass}receiver{forwarded}),").unwrap();
+            writeln!(
+                groups,
+                "{first}..={last} => call_{name}_group_{group}(target, {pass}receiver{forwarded}),"
+            )
+            .unwrap();
         }
-        writeln!(output, "{head} {bind} match target {{\n{groups}{unknown} }} }}").unwrap();
+        writeln!(
+            output,
+            "{head} {bind} match target {{\n{groups}{unknown} }} }}"
+        )
+        .unwrap();
     }
     for (index, function) in module.functions.iter().enumerate().filter(|(_, function)| {
         module.callable_function(&function.name) && function.captures.is_none()

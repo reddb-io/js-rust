@@ -144,16 +144,41 @@ impl Lowerer<'_> {
     fn host_callable(&self, name: &str, symbol: u32) -> bool {
         matches!(
             name,
-            "TextEncoder" | "TextDecoder" | "Float16Array" | "AbortController" | "AbortSignal" | "Iterator"
-                | "ReadableStream" | "TransformStream" | "SuppressedError"
-                | "structuredClone" | "atob" | "btoa"
-                | "setImmediate" | "queueMicrotask" | "setTimeout"
-                | "setInterval" | "clearTimeout" | "clearInterval" | "clearImmediate"
+            "TextEncoder"
+                | "TextDecoder"
+                | "Float16Array"
+                | "AbortController"
+                | "AbortSignal"
+                | "Iterator"
+                | "ReadableStream"
+                | "TransformStream"
+                | "SuppressedError"
+                | "structuredClone"
+                | "atob"
+                | "btoa"
+                | "setImmediate"
+                | "queueMicrotask"
+                | "setTimeout"
+                | "setInterval"
+                | "clearTimeout"
+                | "clearInterval"
+                | "clearImmediate"
         ) && self.ambient_reference(symbol)
-            && (symbol == 0 || self.checker.sym(source_frontend::prelude::SymbolId(symbol))
-                .declarations.iter().all(|decl| decl.is_nil() || is_declaration(
-                    &source_file_info(source_frontend::prelude::get_source_file_of_node(*decl)).file_name,
-                )))
+            && (symbol == 0
+                || self
+                    .checker
+                    .sym(source_frontend::prelude::SymbolId(symbol))
+                    .declarations
+                    .iter()
+                    .all(|decl| {
+                        decl.is_nil()
+                            || is_declaration(
+                                &source_file_info(
+                                    source_frontend::prelude::get_source_file_of_node(*decl),
+                                )
+                                .file_name,
+                            )
+                    }))
     }
 
     pub(super) fn unavailable_ambient_typeof(&mut self, node: Node) -> bool {
@@ -363,18 +388,25 @@ impl Lowerer<'_> {
             && self.standard_function_constructor_origin(declaration.initializer(), seen)
     }
 
-    pub(super) fn function_constructor(&mut self, node: Node, direct: bool) -> Result<Expr, String> {
+    pub(super) fn function_constructor(
+        &mut self,
+        node: Node,
+        direct: bool,
+    ) -> Result<Expr, String> {
         self.ensure_exception_classes(node)?;
         let mut stmts = Vec::new();
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
         let mut inputs = Vec::new();
         if direct
             && let Some(&symbol) = self.profile_dispatchers.get(&arguments.len())
-            && arguments.iter().all(|arg| arg.kind() != SyntaxKind::SpreadElement)
+            && arguments
+                .iter()
+                .all(|arg| arg.kind() != SyntaxKind::SpreadElement)
         {
             return self.profiled_function(node, symbol, &arguments);
         }
-        if direct && let [source] = arguments.as_slice()
+        if direct
+            && let [source] = arguments.as_slice()
             && source.kind() != SyntaxKind::SpreadElement
         {
             let value = self.expression(*source)?;
@@ -495,8 +527,7 @@ impl Lowerer<'_> {
     pub(super) fn standard_web_function(&mut self, node: Node) -> bool {
         let symbol = self.symbol(node);
         if symbol == 0 {
-            return parameter_abi::is_javascript(node)
-                && self.host_callable(node.text(), symbol);
+            return parameter_abi::is_javascript(node) && self.host_callable(node.text(), symbol);
         }
         let symbol = self.checker.sym(source_frontend::prelude::SymbolId(symbol));
         symbol.name.as_ref() == node.text()
@@ -1109,7 +1140,10 @@ impl Lowerer<'_> {
             && !matches!(&self.records[shape_id].fields[..], [field] if field.name == "length" && field.r#type == Type::F64)
         {
             self.coerce(source, Type::Dyn, source_node)?
-        } else if !matches!(source.ty(), Type::Array { .. } | Type::Set { .. } | Type::Record { .. } | Type::Dyn) {
+        } else if !matches!(
+            source.ty(),
+            Type::Array { .. } | Type::Set { .. } | Type::Record { .. } | Type::Dyn
+        ) {
             // Maps, strings, generators and values that are one of several
             // iterables are read by the iteration protocol.
             self.coerce(source, Type::Dyn, source_node)?
@@ -1462,13 +1496,18 @@ impl Lowerer<'_> {
         };
         let symbol = self.symbol(name);
         if symbol == 0
-            || !self.checker.sym(source_frontend::core::SymbolId(symbol)).declarations.iter().any(|node| {
-                crate::project::standard_lib_name(
-                    &source_file_info(source_frontend::prelude::get_source_file_of_node(*node))
-                        .file_name,
-                )
-                .is_some()
-            })
+            || !self
+                .checker
+                .sym(source_frontend::core::SymbolId(symbol))
+                .declarations
+                .iter()
+                .any(|node| {
+                    crate::project::standard_lib_name(
+                        &source_file_info(source_frontend::prelude::get_source_file_of_node(*node))
+                            .file_name,
+                    )
+                    .is_some()
+                })
         {
             return;
         }
@@ -1583,7 +1622,10 @@ impl Lowerer<'_> {
             && matches!(node.name().text(), "toString" | "bind" | "call" | "apply")
             && node.expression().kind() == SyntaxKind::PropertyAccessExpression
             && node.expression().name().text() == "prototype"
-            && self.standard_function_constructor_origin(node.expression().expression(), &mut HashSet::new())
+            && self.standard_function_constructor_origin(
+                node.expression().expression(),
+                &mut HashSet::new(),
+            )
         {
             return Ok(Some(Expr::Intrinsic {
                 name: format!("function.{}.value", node.name().text()),

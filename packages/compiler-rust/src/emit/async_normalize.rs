@@ -546,9 +546,7 @@ fn suspends(value: &Expr) -> bool {
     // `await` in a ternary arm therefore used to escape normalization and the
     // continuation planner only saw the later suspensions in the function.
     let mut found = suspension(value);
-    crate::ir::walk_expression(value, &mut |value| {
-        found |= suspension(value)
-    });
+    crate::ir::walk_expression(value, &mut |value| found |= suspension(value));
     found
 }
 

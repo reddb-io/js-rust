@@ -233,16 +233,17 @@ impl Lowerer<'_> {
                 "String" => {
                     if (parameter_abi::is_javascript(node) && value.ty() == Type::Dyn)
                         || !self.native_type_contains(&value.ty(), |t| {
-                        !matches!(
-                            t,
-                            Type::F64
-                                | Type::String
-                                | Type::Bool
-                                | Type::Null
-                                | Type::Undefined
-                                | Type::Union { .. }
-                        )
-                    }) {
+                            !matches!(
+                                t,
+                                Type::F64
+                                    | Type::String
+                                    | Type::Bool
+                                    | Type::Null
+                                    | Type::Undefined
+                                    | Type::Union { .. }
+                            )
+                        })
+                    {
                         self.string_value(value, node, strings::Context::Template)?
                     } else {
                         return Err(self.refuse(node, "String wrapper construction needs represented primitives; object hooks are not ported"));
@@ -475,11 +476,32 @@ impl Lowerer<'_> {
         if node.kind() == SyntaxKind::PropertyAccessExpression
             && matches!(
                 node.name().text(),
-                "split" | "startsWith" | "slice" | "includes" | "endsWith" | "trim"
-                    | "trimStart" | "trimEnd" | "toLowerCase" | "toUpperCase" | "substring"
-                    | "substr" | "repeat" | "charAt" | "charCodeAt" | "codePointAt" | "indexOf"
-                    | "lastIndexOf" | "localeCompare" | "isWellFormed" | "toWellFormed"
-                    | "padStart" | "padEnd" | "match" | "replace" | "normalize"
+                "split"
+                    | "startsWith"
+                    | "slice"
+                    | "includes"
+                    | "endsWith"
+                    | "trim"
+                    | "trimStart"
+                    | "trimEnd"
+                    | "toLowerCase"
+                    | "toUpperCase"
+                    | "substring"
+                    | "substr"
+                    | "repeat"
+                    | "charAt"
+                    | "charCodeAt"
+                    | "codePointAt"
+                    | "indexOf"
+                    | "lastIndexOf"
+                    | "localeCompare"
+                    | "isWellFormed"
+                    | "toWellFormed"
+                    | "padStart"
+                    | "padEnd"
+                    | "match"
+                    | "replace"
+                    | "normalize"
             )
             && self.standard_string_prototype_member(node)
         {

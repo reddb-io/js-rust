@@ -367,8 +367,18 @@ impl Lowerer<'_> {
             info.name.as_ref(),
             // A `Duplex` annotation (ws's `@param {Duplex} socket`) is usually
             // a net.Socket at runtime: the same open owner as Readable/Writable.
-            "Readable" | "Writable" | "Duplex" | "ReadStream" | "WriteStream" | "Deflate" | "Inflate" | "Gzip"
-                | "Gunzip" | "DeflateRaw" | "InflateRaw" | "Unzip"
+            "Readable"
+                | "Writable"
+                | "Duplex"
+                | "ReadStream"
+                | "WriteStream"
+                | "Deflate"
+                | "Inflate"
+                | "Gzip"
+                | "Gunzip"
+                | "DeflateRaw"
+                | "InflateRaw"
+                | "Unzip"
         ) && info
             .flags
             .intersects(SymbolFlags::CLASS | SymbolFlags::INTERFACE)
@@ -380,9 +390,15 @@ impl Lowerer<'_> {
                     declaration.kind(),
                     SyntaxKind::ClassDeclaration | SyntaxKind::InterfaceDeclaration
                 ) && file.file_name.contains("/@types/node/")
-                    && ["/stream.d.ts", "/tty.d.ts", "/fs.d.ts", "/process.d.ts", "/zlib.d.ts"]
-                        .iter()
-                        .any(|suffix| file.file_name.ends_with(suffix))
+                    && [
+                        "/stream.d.ts",
+                        "/tty.d.ts",
+                        "/fs.d.ts",
+                        "/process.d.ts",
+                        "/zlib.d.ts",
+                    ]
+                    .iter()
+                    .any(|suffix| file.file_name.ends_with(suffix))
             })
     }
 
@@ -462,7 +478,10 @@ impl Lowerer<'_> {
         if (2..=3).contains(&arguments.len())
             && parameter_abi::is_javascript(node)
             && arguments[1].kind() == SyntaxKind::StringLiteral
-            && matches!(arguments[1].text().to_ascii_lowercase().as_str(), "utf8" | "utf-8")
+            && matches!(
+                arguments[1].text().to_ascii_lowercase().as_str(),
+                "utf8" | "utf-8"
+            )
         {
             arguments.remove(1);
         }

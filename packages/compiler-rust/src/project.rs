@@ -202,7 +202,14 @@ fn implicit_type_packages(config: &Path) -> Vec<String> {
     let major = manifest
         .and_then(|path| inputs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|json| json.get("version")?.as_str()?.split_once('.')?.0.parse::<u32>().ok());
+        .and_then(|json| {
+            json.get("version")?
+                .as_str()?
+                .split_once('.')?
+                .0
+                .parse::<u32>()
+                .ok()
+        });
     if major.is_some_and(|version| version >= 6) {
         Vec::new()
     } else {
@@ -421,17 +428,26 @@ fn load_project(
     // whenever a dependency adds a type-only reference. Direct references
     // still resolve from source. Preserve ambient roots for project builds,
     // TypeScript and files with an explicit checking directive.
-    if options.config.parsed_config.compiler_options.types.as_ref().is_some_and(Vec::is_empty) {
+    if options
+        .config
+        .parsed_config
+        .compiler_options
+        .types
+        .as_ref()
+        .is_some_and(Vec::is_empty)
+    {
         let _scope = source_frontend::core::enter_program(Some(program));
         let files = program::source_files();
-        let plain_js = project.is_none() && files.iter().all(|&file| {
-            let info = source_file_info(file);
-            info.is_declaration_file || info.file_name.ends_with(".json")
-                || source_frontend::ast::is_plain_js_file(
-                    file,
-                    options.config.parsed_config.compiler_options.check_js,
-                )
-        });
+        let plain_js = project.is_none()
+            && files.iter().all(|&file| {
+                let info = source_file_info(file);
+                info.is_declaration_file
+                    || info.file_name.ends_with(".json")
+                    || source_frontend::ast::is_plain_js_file(
+                        file,
+                        options.config.parsed_config.compiler_options.check_js,
+                    )
+            });
         let mut roots = options.config.parsed_config.file_names.clone();
         let before = roots.len();
         for file in files.into_iter().filter(|_| !plain_js) {
@@ -820,7 +836,10 @@ pub(crate) fn resolve_runtime_module(
     specifier: &str,
     declaration: &str,
 ) -> Option<String> {
-    if !declaration.is_empty() && !is_declaration(declaration) && inputs::is_file(Path::new(declaration)) {
+    if !declaration.is_empty()
+        && !is_declaration(declaration)
+        && inputs::is_file(Path::new(declaration))
+    {
         let runtime =
             inputs::canonicalize(declaration).unwrap_or_else(|_| PathBuf::from(declaration));
         return Some(path_for_frontend(&runtime));

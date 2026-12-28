@@ -251,12 +251,18 @@ impl<'a> Emission<'a> {
         if let Some(source) = self.sources.borrow().get(file) {
             return source.clone();
         }
-        let source = crate::incremental::inputs::read_to_string(file).ok().map(|text| {
-            let ends = text.bytes().enumerate().filter(|(_, byte)| *byte == b'\n');
-            let lines = std::iter::once(0).chain(ends.map(|(at, _)| at + 1)).collect();
-            std::rc::Rc::new(SourceText { text, lines })
-        });
-        self.sources.borrow_mut().insert(file.to_string(), source.clone());
+        let source = crate::incremental::inputs::read_to_string(file)
+            .ok()
+            .map(|text| {
+                let ends = text.bytes().enumerate().filter(|(_, byte)| *byte == b'\n');
+                let lines = std::iter::once(0)
+                    .chain(ends.map(|(at, _)| at + 1))
+                    .collect();
+                std::rc::Rc::new(SourceText { text, lines })
+            });
+        self.sources
+            .borrow_mut()
+            .insert(file.to_string(), source.clone());
         source
     }
 

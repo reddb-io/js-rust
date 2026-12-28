@@ -95,16 +95,25 @@ impl Lowerer<'_> {
             {
                 let file = source_frontend::prelude::get_source_file_of_node(declaration);
                 let text = source_frontend::prelude::source_file_text(file);
-                let start = source_frontend::prelude::get_token_pos_of_node(declaration, file, false).max(0) as usize;
-                let source = text.get(start..declaration.end().max(0) as usize)
+                let start = source_frontend::prelude::get_token_pos_of_node(
+                    declaration,
+                    file,
+                    false,
+                )
+                .max(0) as usize;
+                let source = text
+                    .get(start..declaration.end().max(0) as usize)
                     .ok_or_else(|| self.refuse(node, "function key source is unavailable"))?;
                 return Ok(Expr::LibCall {
                     r#fn: "dyn.declaredFunctionKey".into(),
-                    args: vec![self.coerce(value, Type::Dyn, node)?, Expr::StrLit {
-                        value: source.into(),
-                        r#type: Type::String,
-                        loc: self.loc(node),
-                    }],
+                    args: vec![
+                        self.coerce(value, Type::Dyn, node)?,
+                        Expr::StrLit {
+                            value: source.into(),
+                            r#type: Type::String,
+                            loc: self.loc(node),
+                        },
+                    ],
                     r#type: Type::String,
                     loc: self.loc(node),
                 });

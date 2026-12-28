@@ -372,10 +372,7 @@ impl Lowerer<'_> {
                 .arms
                 .iter()
                 .all(|arm| matches!(arm, Type::Generator { .. })));
-        if !erased_receiver
-            && !several
-            && !matches!(checker_receiver, Ok(Type::Generator { .. }))
-        {
+        if !erased_receiver && !several && !matches!(checker_receiver, Ok(Type::Generator { .. })) {
             return Ok(None);
         }
         if operation == "throw"

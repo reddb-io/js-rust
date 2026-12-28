@@ -30,10 +30,7 @@ pub(super) const EXPORTS: &[(&str, &str)] = &[
         "crypto",
         "argon2 argon2Sync checkPrime checkPrimeSync createCipheriv createDecipheriv createDiffieHellman createDiffieHellmanGroup createECDH createHash createHmac createPrivateKey createPublicKey createSecretKey createSign createVerify diffieHellman generatePrime generatePrimeSync getCiphers getCipherInfo getCurves getDiffieHellman getHashes hkdf hkdfSync pbkdf2 pbkdf2Sync generateKeyPair generateKeyPairSync generateKey generateKeySync privateDecrypt privateEncrypt publicDecrypt publicEncrypt randomBytes randomFill randomFillSync randomInt randomUUID scrypt scryptSync sign setEngine timingSafeEqual getFips setFips verify hash encapsulate decapsulate Certificate Cipheriv Decipheriv DiffieHellman DiffieHellmanGroup ECDH Hash Hmac KeyObject Sign Verify X509Certificate secureHeapUsed -fips= constants= webcrypto= subtle= getRandomValues -prng -pseudoRandomBytes -rng",
     ),
-    (
-        "dgram",
-        "_createSocketHandle createSocket Socket",
-    ),
+    ("dgram", "_createSocketHandle createSocket Socket"),
     (
         "diagnostics_channel",
         "channel hasSubscribers subscribe tracingChannel unsubscribe Channel",
@@ -46,10 +43,7 @@ pub(super) const EXPORTS: &[(&str, &str)] = &[
         "dns/promises",
         "lookup lookupService Resolver getDefaultResultOrder setDefaultResultOrder setServers NODATA= FORMERR= SERVFAIL= NOTFOUND= NOTIMP= REFUSED= BADQUERY= BADNAME= BADFAMILY= BADRESP= CONNREFUSED= TIMEOUT= EOF= FILE= NOMEM= DESTRUCTION= BADSTR= BADFLAGS= NONAME= BADHINTS= NOTINITIALIZED= LOADIPHLPAPI= ADDRGETNETWORKPARAMS= CANCELLED= getServers resolve resolve4 resolve6 resolveAny resolveCaa resolveCname resolveMx resolveNaptr resolveNs resolvePtr resolveSoa resolveSrv resolveTlsa resolveTxt reverse",
     ),
-    (
-        "domain",
-        "_stack= Domain createDomain create active=",
-    ),
+    ("domain", "_stack= Domain createDomain create active="),
     (
         "events",
         "addAbortListener once on getEventListeners getMaxListeners listenerCount EventEmitter usingDomains= captureRejectionSymbol= captureRejections= EventEmitterAsyncResource errorMonitor= defaultMaxListeners= -kMaxEventTargetListeners= -kMaxEventTargetListenersWarned= setMaxListeners init",
@@ -106,10 +100,7 @@ pub(super) const EXPORTS: &[(&str, &str)] = &[
         "perf_hooks",
         "Performance PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserver PerformanceObserverEntryList PerformanceResourceTiming monitorEventLoopDelay eventLoopUtilization timerify createHistogram performance= constants=",
     ),
-    (
-        "punycode",
-        "version= ucs2= decode encode toASCII toUnicode",
-    ),
+    ("punycode", "version= ucs2= decode encode toASCII toUnicode"),
     (
         "querystring",
         "unescapeBuffer unescape escape stringify encode parse decode",
@@ -118,10 +109,7 @@ pub(super) const EXPORTS: &[(&str, &str)] = &[
         "readline",
         "Interface clearLine clearScreenDown createInterface cursorTo emitKeypressEvents moveCursor promises=",
     ),
-    (
-        "readline/promises",
-        "Interface Readline createInterface",
-    ),
+    ("readline/promises", "Interface Readline createInterface"),
     (
         "repl",
         "start writer REPLServer REPL_MODE_SLOPPY= REPL_MODE_STRICT= Recoverable isValidSyntax -builtinModules= -_builtinLibs=",
@@ -138,18 +126,12 @@ pub(super) const EXPORTS: &[(&str, &str)] = &[
         "stream/consumers",
         "arrayBuffer blob buffer bytes text json",
     ),
-    (
-        "stream/promises",
-        "finished pipeline",
-    ),
+    ("stream/promises", "finished pipeline"),
     (
         "stream/web",
         "ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamBYOBRequest ReadableByteStreamController ReadableStreamDefaultController TransformStream TransformStreamDefaultController WritableStream WritableStreamDefaultWriter WritableStreamDefaultController ByteLengthQueuingStrategy CountQueuingStrategy TextEncoderStream TextDecoderStream CompressionStream DecompressionStream",
     ),
-    (
-        "string_decoder",
-        "StringDecoder",
-    ),
+    ("string_decoder", "StringDecoder"),
     (
         "timers",
         "setTimeout clearTimeout setImmediate clearImmediate setInterval clearInterval promises=",
@@ -162,14 +144,8 @@ pub(super) const EXPORTS: &[(&str, &str)] = &[
         "tls",
         "CLIENT_RENEG_LIMIT= CLIENT_RENEG_WINDOW= DEFAULT_CIPHERS= DEFAULT_ECDH_CURVE= DEFAULT_MIN_VERSION= DEFAULT_MAX_VERSION= getCiphers rootCertificates= getCACertificates setDefaultCACertificates convertALPNProtocols checkServerIdentity createSecureContext SecureContext TLSSocket Server createServer connect",
     ),
-    (
-        "trace_events",
-        "createTracing getEnabledCategories",
-    ),
-    (
-        "tty",
-        "isatty ReadStream WriteStream",
-    ),
+    ("trace_events", "createTracing getEnabledCategories"),
+    ("tty", "isatty ReadStream WriteStream"),
     (
         "url",
         "Url parse resolve resolveObject format URL URLPattern URLSearchParams domainToASCII domainToUnicode pathToFileURL fileURLToPath fileURLToPathBuffer urlToHttpOptions",
@@ -190,10 +166,7 @@ pub(super) const EXPORTS: &[(&str, &str)] = &[
         "vm",
         "Script createContext createScript runInContext runInNewContext runInThisContext isContext compileFunction measureMemory constants=",
     ),
-    (
-        "wasi",
-        "WASI",
-    ),
+    ("wasi", "WASI"),
     (
         "worker_threads",
         "isInternalThread= isMainThread= MessagePort MessageChannel markAsUncloneable markAsUntransferable isMarkedAsUntransferable moveMessagePortToContext receiveMessageOnPort resourceLimits= postMessageToThread threadId= threadName= SHARE_ENV= Worker parentPort= workerData= BroadcastChannel setEnvironmentData getEnvironmentData locks=",

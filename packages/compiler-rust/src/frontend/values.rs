@@ -73,11 +73,12 @@ impl Lowerer<'_> {
     pub(super) fn dynamic_literal(&mut self, node: Node) -> Result<Expr, String> {
         let loc = self.loc(node);
         if node.kind() == SyntaxKind::ArrayLiteralExpression {
-            if node
-                .elements()
-                .into_iter()
-                .any(|element| matches!(element.kind(), SyntaxKind::SpreadElement | SyntaxKind::OmittedExpression))
-            {
+            if node.elements().into_iter().any(|element| {
+                matches!(
+                    element.kind(),
+                    SyntaxKind::SpreadElement | SyntaxKind::OmittedExpression
+                )
+            }) {
                 let array = self.array_spread_literal(
                     node,
                     Type::Array {

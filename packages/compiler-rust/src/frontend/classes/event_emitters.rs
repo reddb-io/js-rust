@@ -41,10 +41,7 @@ impl Lowerer<'_> {
         }
         let name = member.name().text();
         let methods = (0..self.classes.definitions.len())
-            .filter(|index| {
-                self.classes
-                    .subclass_at(*index, CLASS)
-            })
+            .filter(|index| self.classes.subclass_at(*index, CLASS))
             .filter_map(|index| {
                 self.classes
                     .method(index, name)
@@ -175,7 +172,8 @@ impl Lowerer<'_> {
             } else {
                 Some(index)
             };
-            if start.is_some_and(|start| self.classes.method(start, member.name().text()).is_some()) {
+            if start.is_some_and(|start| self.classes.method(start, member.name().text()).is_some())
+            {
                 return Ok(None);
             }
         }

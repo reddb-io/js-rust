@@ -38,7 +38,11 @@ impl<'a> Code<'a> {
                     token.kind,
                     K::Whitespace | K::LineComment | K::BlockComment { .. }
                 );
-                (!trivia).then_some(Token { kind: token.kind, start, end: offset })
+                (!trivia).then_some(Token {
+                    kind: token.kind,
+                    start,
+                    end: offset,
+                })
             })
             .collect();
         Self { text, tokens }
@@ -82,8 +86,12 @@ impl<'a> Code<'a> {
             let ends = match self.tokens[index].kind {
                 K::Semi => true,
                 K::CloseBrace => {
-                    let block = matches!(self.tokens[start].kind, K::OpenBrace | K::Lifetime { .. })
-                        || matches!(self.word(start), "if" | "match" | "loop" | "while" | "for");
+                    let block =
+                        matches!(self.tokens[start].kind, K::OpenBrace | K::Lifetime { .. })
+                            || matches!(
+                                self.word(start),
+                                "if" | "match" | "loop" | "while" | "for"
+                            );
                     let next = index + 1;
                     block
                         && (next == body.end
@@ -140,19 +148,27 @@ fn binding<'a>(code: &Code<'a>, statement: &std::ops::Range<usize>) -> Option<Bi
 /// Splits the function in `text`. The error says which form is not covered.
 pub(super) fn split(text: &str) -> Result<String, String> {
     let code = Code::new(text);
-    let open = (0..code.tokens.len()).find(|index| code.kind(*index) == Some(K::OpenBrace)).ok_or("no body")?;
+    let open = (0..code.tokens.len())
+        .find(|index| code.kind(*index) == Some(K::OpenBrace))
+        .ok_or("no body")?;
     let close = code.tokens.len() - 1;
     if code.word(0) != "fn" || code.kind(close) != Some(K::CloseBrace) {
         return Err("not a function".into());
     }
     let name = code.word(1);
     let header = &text[..code.tokens[open].start];
-    let signature = syn::parse_str::<syn::ItemFn>(&format!("{header}{{}}")).map_err(|error| error.to_string())?.sig;
+    let signature = syn::parse_str::<syn::ItemFn>(&format!("{header}{{}}"))
+        .map_err(|error| error.to_string())?
+        .sig;
     // Parameters and captures come first in the frame.
     let mut parameters = Vec::new();
     for input in &signature.inputs {
-        let syn::FnArg::Typed(input) = input else { return Err("a receiver".into()) };
-        let syn::Pat::Ident(pattern) = &*input.pat else { return Err("a parameter pattern".into()) };
+        let syn::FnArg::Typed(input) = input else {
+            return Err("a receiver".into());
+        };
+        let syn::Pat::Ident(pattern) = &*input.pat else {
+            return Err("a parameter pattern".into());
+        };
         let ty = &input.ty;
         parameters.push((pattern.ident.to_string(), quote::quote!(#ty).to_string()));
     }
@@ -165,7 +181,9 @@ pub(super) fn split(text: &str) -> Result<String, String> {
     let mut fields = Vec::<(&str, &str, &str)>::new();
     let mut first = 0;
     for statement in &statements {
-        let Some(found) = binding(&code, statement) else { break };
+        let Some(found) = binding(&code, statement) else {
+            break;
+        };
         let Some(ty) = found.r#type else {
             // The guard of the source stack, or a captured parameter's cell.
             if let Some((_, ty)) = parameters.iter_mut().find(|(name, _)| name == found.name) {
@@ -181,13 +199,18 @@ pub(super) fn split(text: &str) -> Result<String, String> {
             continue;
         };
         // Initial values are constants. Anything else runs in its place.
-        if code.idents(found.value.clone()).any(|word| names.contains_key(word))
+        if code
+            .idents(found.value.clone())
+            .any(|word| names.contains_key(word))
             || names.contains_key(found.name)
         {
             break;
         }
         let group = fields.len() / FIELDS;
-        names.insert(found.name.to_string(), format!("{FRAME}.s{group}.{}", found.name));
+        names.insert(
+            found.name.to_string(),
+            format!("{FRAME}.s{group}.{}", found.name),
+        );
         fields.push((found.name, ty, code.slice(&found.value)));
         first += 1;
     }
@@ -202,12 +225,16 @@ pub(super) fn split(text: &str) -> Result<String, String> {
         let mut at = index;
         while at < end {
             if code.word(statements[at].start) == "let" {
-                let found = binding(&code, &statements[at])
-                    .ok_or_else(|| format!("a binding: {}", excerpt(code.slice(&statements[at]))))?;
+                let found = binding(&code, &statements[at]).ok_or_else(|| {
+                    format!("a binding: {}", excerpt(code.slice(&statements[at])))
+                })?;
                 bound.insert(found.name);
                 let last = statements
                     .iter()
-                    .rposition(|statement| code.idents(statement.clone()).any(|word| bound.contains(word)))
+                    .rposition(|statement| {
+                        code.idents(statement.clone())
+                            .any(|word| bound.contains(word))
+                    })
                     .expect("the binding itself");
                 end = end.max(last + 1);
             }
@@ -215,9 +242,11 @@ pub(super) fn split(text: &str) -> Result<String, String> {
         }
         let group = statements[index..end].to_vec();
         let inline = group.iter().any(|statement| {
-            code.idents(statement.clone()).any(|word| matches!(word, "return" | "await"))
+            code.idents(statement.clone())
+                .any(|word| matches!(word, "return" | "await"))
                 || !matches!(code.kind(statement.end - 1), Some(K::Semi | K::CloseBrace))
-        }) || (end == statements.len() && code.kind(statements[end - 1].end - 1) != Some(K::Semi));
+        }) || (end == statements.len()
+            && code.kind(statements[end - 1].end - 1) != Some(K::Semi));
         parts.push((inline, group));
         index = end;
     }
@@ -254,7 +283,11 @@ pub(super) fn split(text: &str) -> Result<String, String> {
     let mut count = 0;
     let mut flush = |part: &mut String, body: &mut String| {
         if !part.is_empty() {
-            writeln!(output, "fn native_part_{count}_{name}({FRAME}: &mut NativeFrame_{name}) {{\n{part}}}").unwrap();
+            writeln!(
+                output,
+                "fn native_part_{count}_{name}({FRAME}: &mut NativeFrame_{name}) {{\n{part}}}"
+            )
+            .unwrap();
             writeln!(body, "native_part_{count}_{name}({FRAME});").unwrap();
             part.clear();
             count += 1;
@@ -330,7 +363,9 @@ fn rewrite(
             closures.push(depth);
             continue;
         }
-        let Some(place) = names.get(word) else { continue };
+        let Some(place) = names.get(word) else {
+            continue;
+        };
         let before = index.checked_sub(1).map_or("", |index| code.word(index));
         if before == "." || hidden.iter().any(|(name, _)| *name == word) {
             continue;
@@ -341,7 +376,10 @@ fn rewrite(
         }
         let labels = code.word(index + 1) == ":" && code.word(index + 2) != ":";
         if matches!(before, "mut" | "|" | "'") || labels || !closures.is_empty() {
-            return Err(format!("{word} is not a plain use: {}", excerpt(code.slice(&statement))));
+            return Err(format!(
+                "{word} is not a plain use: {}",
+                excerpt(code.slice(&statement))
+            ));
         }
         output.push_str(&code.text[copied..token.start]);
         output.push_str(place);
@@ -359,7 +397,10 @@ mod tests {
     fn locals_move_to_a_frame() {
         let source = "\nfn f(c0: Cell, mut p0: Value) -> () {\nlet _source_frame = push();\nlet p0 = native_cell(p0);\nlet mut v1: U3 = U3::V1(());\nlet v2: Cell = native_cell(U3::V1(()));\nv1 = U3::V0(text(\"v1\"));\nlet late: Value = make(v1.clone());\nuse_it(late, p0.clone(), data.v1);\nif v1.is_ok() { return; }\nnative_cell_write(&v2, v1.clone());\n}\n";
         let text = split(source).unwrap();
-        assert!(text.contains("struct NativeFrame0_f {\nv1: U3,\nv2: Cell,\n}"), "{text}");
+        assert!(
+            text.contains("struct NativeFrame0_f {\nv1: U3,\nv2: Cell,\n}"),
+            "{text}"
+        );
         assert!(text.contains("struct NativeFrame_f {\nc0: Cell,\np0: runtime::Gc<NativeCell<Value>>,\ns0: NativeFrame0_f,\n}"), "{text}");
         assert!(text.contains("native_frame.s0.v1 = U3::V0(text(\"v1\"));\nlet late: Value = make(native_frame.s0.v1.clone());\nuse_it(late, native_frame.p0.clone(), data.v1);"), "{text}");
         assert!(text.contains("native_part_0_f(native_frame);\nif native_frame.s0.v1.is_ok() { return; }\nnative_part_1_f(native_frame);\n}"), "{text}");
@@ -378,15 +419,25 @@ g(vec![{ let v1 = v1.clone(); h(move |a, b| v1.set(a, b)) }], v1.get());
 
     #[test]
     fn an_owning_closure_cannot_use_the_frame() {
-        assert!(split("fn f() -> () {
+        assert!(
+            split(
+                "fn f() -> () {
 let mut v1: U3 = U3::V1(());
 g(move || v1.clone());
 }
-").is_err());
-        assert!(split("fn f() -> () {
+"
+            )
+            .is_err()
+        );
+        assert!(
+            split(
+                "fn f() -> () {
 let mut v1: U3 = U3::V1(());
 g(|v1| v1.clone());
 }
-").is_err());
+"
+            )
+            .is_err()
+        );
     }
 }

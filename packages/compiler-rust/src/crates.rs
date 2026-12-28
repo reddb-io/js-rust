@@ -409,7 +409,10 @@ mod profile_tests {
 
     #[test]
     fn compact_profile_limits_large_object_initializers_per_function() {
-        let write = format!("native_value_set(object.clone(), key, value);{}", " ".repeat(100));
+        let write = format!(
+            "native_value_set(object.clone(), key, value);{}",
+            " ".repeat(100)
+        );
         let init = format!("\npub fn init() {{ {} }}", write.repeat(3_100));
         assert!(super::dense_item(&init));
         let small = format!("\npub fn init() {{ {} }}", write.repeat(100));

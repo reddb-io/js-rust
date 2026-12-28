@@ -118,12 +118,7 @@ impl Lowerer<'_> {
     ) -> Result<Vec<Stmt>, String> {
         let name = element.name();
         if name.kind() == SyntaxKind::ArrayBindingPattern {
-            return self.bind_sequence_pattern_value(
-                name,
-                (value, source_type),
-                mutable,
-                module,
-            );
+            return self.bind_sequence_pattern_value(name, (value, source_type), mutable, module);
         }
         if name.kind() == SyntaxKind::ObjectBindingPattern {
             let value = self.coerce(value, source_type, element)?;
@@ -195,12 +190,7 @@ impl Lowerer<'_> {
         } else {
             init.ty()
         };
-        self.bind_sequence_pattern_value(
-            node.name(),
-            (init, source_type),
-            mutable,
-            module,
-        )
+        self.bind_sequence_pattern_value(node.name(), (init, source_type), mutable, module)
     }
 
     pub(super) fn bind_sequence_pattern(

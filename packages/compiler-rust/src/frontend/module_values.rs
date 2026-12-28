@@ -26,9 +26,7 @@ fn only_tested(node: Node) -> bool {
     }
     match parent.kind() {
         SyntaxKind::TypeOfExpression => true,
-        SyntaxKind::PrefixUnaryExpression => {
-            parent.operator() == SyntaxKind::ExclamationToken
-        }
+        SyntaxKind::PrefixUnaryExpression => parent.operator() == SyntaxKind::ExclamationToken,
         SyntaxKind::IfStatement | SyntaxKind::ConditionalExpression => {
             let condition = if parent.kind() == SyntaxKind::IfStatement {
                 parent.expression()
@@ -108,7 +106,8 @@ impl Observed {
         let parent = node.parent();
         let require = node.text() == "require";
         if require && parent.kind() == SyntaxKind::CallExpression && parent.expression() == node {
-            self.retries |= commonjs::function_local(parent) || modules::caught_by_enclosing_try(parent);
+            self.retries |=
+                commonjs::function_local(parent) || modules::caught_by_enclosing_try(parent);
             return;
         }
         if only_tested(node) {

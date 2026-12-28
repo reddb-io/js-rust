@@ -1763,13 +1763,17 @@ impl Lowerer<'_> {
         // callee's value is adapted after it runs, so any represented result
         // that is not a thenable can settle the erased promise.
         let compatible = *ret == *result
-            || (parameter_abi::is_javascript(call)
-                && (*result == Type::Dyn || *ret == Type::Dyn))
+            || (parameter_abi::is_javascript(call) && (*result == Type::Dyn || *ret == Type::Dyn))
             || (plain_record(&ret)
                 && (*result == Type::Dyn
                     || (plain_record(result)
-                        && ir::record_views::view_pairs(&ret, result, &self.records, &self.unions)
-                            .is_some())));
+                        && ir::record_views::view_pairs(
+                            &ret,
+                            result,
+                            &self.records,
+                            &self.unions,
+                        )
+                        .is_some())));
         if params.is_empty() || *result == Type::Void || !compatible {
             return Err(self.refuse(
                 call,
@@ -1823,7 +1827,10 @@ impl Lowerer<'_> {
         ];
         // A direct case return introduces temporary locals that belong
         // only to its continuation, outside the shared switch scope.
-        if matches!(body.kind(), SyntaxKind::CaseClause | SyntaxKind::DefaultClause) {
+        if matches!(
+            body.kind(),
+            SyntaxKind::CaseClause | SyntaxKind::DefaultClause
+        ) {
             Ok(Some(vec![Stmt::Block {
                 body: continuation,
                 loc: self.loc(statement),
@@ -2639,9 +2646,7 @@ impl Lowerer<'_> {
                         unreachable!()
                     };
                     // `[...running, last]`: spread entries decide the length.
-                    let homogeneous = |ty: &Type| {
-                        matches!(ty, Type::Array { elem } if matches!(elem.as_ref(), Type::Promise { .. }))
-                    };
+                    let homogeneous = |ty: &Type| matches!(ty, Type::Array { elem } if matches!(elem.as_ref(), Type::Promise { .. }));
                     let values = if spread && !self.ty(*sequence).is_ok_and(|ty| homogeneous(&ty)) {
                         self.expected_expression(
                             *sequence,
@@ -2684,7 +2689,8 @@ impl Lowerer<'_> {
                     };
                     // The checker can expect other results of JavaScript than
                     // its promises carry: settle the entries as values.
-                    let differs = matches!(elem.as_ref(), Type::Promise { inner } if !settles_alike(inner));
+                    let differs =
+                        matches!(elem.as_ref(), Type::Promise { inner } if !settles_alike(inner));
                     let (values, elem) = if differs && parameter_abi::is_javascript(node) {
                         let values = Expr::LibCall {
                             r#fn: "dyn.iterableToArray".into(),

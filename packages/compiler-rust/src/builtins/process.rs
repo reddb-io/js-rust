@@ -118,7 +118,12 @@ pub(super) fn apis() -> Vec<Api> {
         "process",
         "versions.node",
         Lowering::Special,
-        vec![call!("process.versionsNode", [], String, "process_versions_node")],
+        vec![call!(
+            "process.versionsNode",
+            [],
+            String,
+            "process_versions_node"
+        )],
         "process.versions.node reads the target Node version",
         &["tests/corpus/rust-native-process-versions/main.cjs"],
     ));

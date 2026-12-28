@@ -570,7 +570,9 @@ impl Lowerer<'_> {
             && self.ty(declaration.name()).ok() == Some(Type::F64)
             && self.ty(initializer.argument_expression()).ok() == Some(Type::F64)
         {
-            return self.undefined_storage_type(Type::F64, initializer).map(Some);
+            return self
+                .undefined_storage_type(Type::F64, initializer)
+                .map(Some);
         }
         if !declaration.type_().is_nil() {
             return Ok(None);
@@ -1434,7 +1436,11 @@ impl Lowerer<'_> {
             && left.index_value.is_none()
             && right.index_value.is_none()
             && !left.fields.is_empty()
-            && left.fields.iter().map(|f| &f.name).eq(right.fields.iter().map(|f| &f.name))
+            && left
+                .fields
+                .iter()
+                .map(|f| &f.name)
+                .eq(right.fields.iter().map(|f| &f.name))
     }
 
     pub(super) fn call_record_storage(&self, source: &Type, inferred: &Type) -> bool {

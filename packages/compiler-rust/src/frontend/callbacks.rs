@@ -20,7 +20,8 @@ impl Lowerer<'_> {
                     && self.receiver_free_initializer(value.when_false())
             }
             SyntaxKind::PropertyAccessExpression => {
-                self.error_capture_stack_trace_member(value) || self.receiver_free_static_copy(value)
+                self.error_capture_stack_trace_member(value)
+                    || self.receiver_free_static_copy(value)
             }
             SyntaxKind::CallExpression => {
                 // An immutable factory like `const make = x => y => ...`
@@ -1010,34 +1011,32 @@ impl Lowerer<'_> {
         let loc = self.loc(node);
         let reads = live
             .into_iter()
-            .map(|(local_id, index, owner, r#type)| {
-                Stmt::VarDecl {
-                    local_id,
-                    init: Expr::LibCall {
-                        r#fn: "class.capture".into(),
-                        args: vec![
-                            Expr::VarRef {
-                                local_id: receiver.id.clone(),
-                                r#type: receiver.r#type.clone(),
-                                loc: loc.clone(),
-                            },
-                            Expr::NumLit {
-                                value: index as f64,
-                                spelling: None,
-                                r#type: Type::F64,
-                                loc: loc.clone(),
-                            },
-                            Expr::StrLit {
-                                value: owner,
-                                r#type: Type::String,
-                                loc: loc.clone(),
-                            },
-                        ],
-                        r#type,
-                        loc: loc.clone(),
-                    },
+            .map(|(local_id, index, owner, r#type)| Stmt::VarDecl {
+                local_id,
+                init: Expr::LibCall {
+                    r#fn: "class.capture".into(),
+                    args: vec![
+                        Expr::VarRef {
+                            local_id: receiver.id.clone(),
+                            r#type: receiver.r#type.clone(),
+                            loc: loc.clone(),
+                        },
+                        Expr::NumLit {
+                            value: index as f64,
+                            spelling: None,
+                            r#type: Type::F64,
+                            loc: loc.clone(),
+                        },
+                        Expr::StrLit {
+                            value: owner,
+                            r#type: Type::String,
+                            loc: loc.clone(),
+                        },
+                    ],
+                    r#type,
                     loc: loc.clone(),
-                }
+                },
+                loc: loc.clone(),
             })
             .collect::<Vec<_>>();
         body.splice(0..0, reads);
@@ -1082,7 +1081,6 @@ impl Lowerer<'_> {
             .find_map(|scope| scope.get(&symbol))
             .cloned();
         if source.is_none() && std::env::var_os("JS_RUST_TRACE_BINDINGS").is_some() {
-
             let info = self.checker.sym(source_frontend::prelude::SymbolId(symbol));
             eprintln!(
                 "js-rust: unlowered binding symbol={symbol} name={} value_file={:?} flags={:?} declarations={:?} module={:?}",
@@ -1174,8 +1172,7 @@ impl Lowerer<'_> {
                 .bindings
                 .get(&symbol)
                 .is_some_and(|local| local.r#type == Type::Dyn && local.boxed);
-        if !declared && self.closure_mentions(node.body(), symbol)
-        {
+        if !declared && self.closure_mentions(node.body(), symbol) {
             let mut ty = self.storage_type(name)?;
             // `function Codegen(line) { body.push(line); return Codegen; }`
             // (@protobufjs/codegen) has a self-referential type: a
@@ -1381,9 +1378,9 @@ impl Lowerer<'_> {
         let generator_return = if is_generator {
             let signature = self.checker.get_signature_from_declaration(node);
             let checker_return = self.checker.get_return_type_of_signature(signature);
-            let generator =
-                self.generator_type(checker_return)
-                    .unwrap_or_else(|| Self::unknown_generator(node));
+            let generator = self
+                .generator_type(checker_return)
+                .unwrap_or_else(|| Self::unknown_generator(node));
             if let Some(Type::Func { params, rest, .. }) = inferred_callable.clone() {
                 inferred_callable = Some(Type::Func {
                     params,
@@ -1433,15 +1430,22 @@ impl Lowerer<'_> {
             requested.clone()
         };
         if parameter_abi::is_javascript(node)
-            && let Type::Func { params, rest: false, .. } = &mut implementation_requested
+            && let Type::Func {
+                params,
+                rest: false,
+                ..
+            } = &mut implementation_requested
         {
             // Keep omitted arguments observable in the body even when a
             // contextual callable view was cached before absence planning.
             for (parameter, slot) in receivers::parameters(node).into_iter().zip(params) {
                 let symbol = self.parameter_symbol(parameter);
-                if symbol != 0 && (self.js_absence_parameters.contains(&symbol)
-                    || (matches!(slot, Type::Array { .. }) && self.guards_array_argument(parameter, symbol)))
-                    && parameter.initializer().is_nil() && !self.optional_storage(slot)
+                if symbol != 0
+                    && (self.js_absence_parameters.contains(&symbol)
+                        || (matches!(slot, Type::Array { .. })
+                            && self.guards_array_argument(parameter, symbol)))
+                    && parameter.initializer().is_nil()
+                    && !self.optional_storage(slot)
                 {
                     *slot = Type::Dyn;
                 }
@@ -1605,7 +1609,9 @@ impl Lowerer<'_> {
         // Forwarding a decorated factory through a closure must preserve
         // the same return ABI as calling it directly. A contextual JSDoc
         // class describes the public surface, not the callable's layout.
-        if parameter_abi::is_javascript(node) && !is_async && !is_generator
+        if parameter_abi::is_javascript(node)
+            && !is_async
+            && !is_generator
             && let Type::Func { ret, .. } = &mut ty
             && matches!(**ret, Type::Object { .. })
         {
@@ -1615,14 +1621,21 @@ impl Lowerer<'_> {
             } else {
                 returns.push(node.body());
             }
-            if returns.into_iter().any(|value| !value.is_nil() && self.owning_function_result_call(value)) {
+            if returns
+                .into_iter()
+                .any(|value| !value.is_nil() && self.owning_function_result_call(value))
+            {
                 **ret = Type::Dyn;
             }
         }
         // A contextual function view (e.g. an object literal property)
         // must not narrow the JS implementation back to its JSDoc string.
         if parameter_abi::is_javascript(node)
-            && let Type::Func { params, rest: false, .. } = &mut ty
+            && let Type::Func {
+                params,
+                rest: false,
+                ..
+            } = &mut ty
         {
             for (param, slot) in receivers::parameters(node).iter().zip(params) {
                 if *slot == Type::String && param.name().kind() == SyntaxKind::Identifier {
@@ -1767,7 +1780,9 @@ impl Lowerer<'_> {
                 // Keep checking record views, including records inside arrays.
                 if parameter.name().kind() == SyntaxKind::Identifier
                     && match self.ty(parameter.name()) {
-                        Ok(Type::Dyn | Type::String | Type::F64 | Type::Bool | Type::Bigint) => true,
+                        Ok(Type::Dyn | Type::String | Type::F64 | Type::Bool | Type::Bigint) => {
+                            true
+                        }
                         Ok(Type::Array { elem }) => {
                             matches!(*elem, Type::String | Type::Bool | Type::F64)
                         }
@@ -1849,208 +1864,217 @@ impl Lowerer<'_> {
             .map(|(symbol, _)| *symbol)
             .collect::<Vec<_>>();
         for symbol in caught {
-            let alias = self.caught_aliases.get(&symbol).expect("catch snapshot").clone();
+            let alias = self
+                .caught_aliases
+                .get(&symbol)
+                .expect("catch snapshot")
+                .clone();
             captured_scope.insert(symbol, alias);
         }
         self.outer.push(captured_scope);
         let loc = self.loc(node);
         let lower_body = || -> Result<_, String> {
-        if node.body().kind() == SyntaxKind::Block {
-            self.plan_function_local_storage(node)?;
-        }
-        let nodes = parameters;
-        let mut params = Vec::new();
-        let mut body = Vec::new();
-        let lexical_this =
-            if node.kind() == SyntaxKind::ArrowFunction && receivers::reads_this(node) {
-                if let Some(source) = &saved_this {
-                    let local = Local {
-                        id: "lexical_this".into(),
-                        name: "lexical this".into(),
-                        r#type: source.r#type.clone(),
-                        mutable: false,
-                        boxed: true,
-                    };
-                    self.locals.push(local.clone());
-                    self.instance_this = Some(local.clone());
-                    Some((
-                        source.clone(),
-                        Param {
-                            local_id: local.id,
-                            name: local.name,
-                            r#type: local.r#type,
-                        },
-                    ))
-                } else if self.static_initializer_this(node).is_some() {
-                    None
+            if node.body().kind() == SyntaxKind::Block {
+                self.plan_function_local_storage(node)?;
+            }
+            let nodes = parameters;
+            let mut params = Vec::new();
+            let mut body = Vec::new();
+            let lexical_this =
+                if node.kind() == SyntaxKind::ArrowFunction && receivers::reads_this(node) {
+                    if let Some(source) = &saved_this {
+                        let local = Local {
+                            id: "lexical_this".into(),
+                            name: "lexical this".into(),
+                            r#type: source.r#type.clone(),
+                            mutable: false,
+                            boxed: true,
+                        };
+                        self.locals.push(local.clone());
+                        self.instance_this = Some(local.clone());
+                        Some((
+                            source.clone(),
+                            Param {
+                                local_id: local.id,
+                                name: local.name,
+                                r#type: local.r#type,
+                            },
+                        ))
+                    } else if self.static_initializer_this(node).is_some() {
+                        None
+                    } else {
+                        body.extend(self.initialize_module_arrow_receiver(node)?);
+                        None
+                    }
                 } else {
-                    body.extend(self.initialize_module_arrow_receiver(node)?);
+                    if node.kind() != SyntaxKind::ArrowFunction {
+                        body.extend(self.initialize_receiver(node)?);
+                    }
                     None
-                }
-            } else {
-                if node.kind() != SyntaxKind::ArrowFunction {
-                    body.extend(self.initialize_receiver(node)?);
-                }
-                None
-            };
-        if fixed_rest_pattern {
-            let elements = nodes[0].name().elements();
-            for (index, ty) in types.iter().enumerate() {
-                let param = Param {
-                    local_id: format!("p{index}"),
-                    name: (index < elements.len())
+                };
+            if fixed_rest_pattern {
+                let elements = nodes[0].name().elements();
+                for (index, ty) in types.iter().enumerate() {
+                    let param = Param {
+                        local_id: format!("p{index}"),
+                        name: (index < elements.len())
+                            .then(|| elements.get(index))
+                            .filter(|element| !bindings::omitted(*element))
+                            .map(|element| element.name().text().to_string())
+                            .unwrap_or_else(|| format!("ignored{index}")),
+                        r#type: ty.clone(),
+                    };
+                    if let Some(element) = (index < elements.len())
                         .then(|| elements.get(index))
                         .filter(|element| !bindings::omitted(*element))
-                        .map(|element| element.name().text().to_string())
-                        .unwrap_or_else(|| format!("ignored{index}")),
+                    {
+                        body.extend(self.bind_parameter(Some(element), &param)?);
+                    } else {
+                        body.extend(self.bind_parameter(None, &param)?);
+                    }
+                    params.push(param);
+                }
+            }
+            for (index, ty) in types
+                .iter()
+                .enumerate()
+                .filter(|_| !unpack_rest && !fixed_rest_pattern)
+            {
+                let name = nodes
+                    .get(index)
+                    .map(|n| {
+                        if n.name().kind() == SyntaxKind::Identifier {
+                            n.name().text().to_string()
+                        } else {
+                            format!("binding{index}")
+                        }
+                    })
+                    .unwrap_or_else(|| format!("ignored{index}"));
+                let param = Param {
+                    local_id: format!("p{index}"),
+                    name,
                     r#type: ty.clone(),
                 };
-                if let Some(element) = (index < elements.len())
-                    .then(|| elements.get(index))
-                    .filter(|element| !bindings::omitted(*element))
-                {
-                    body.extend(self.bind_parameter(Some(element), &param)?);
-                } else {
-                    body.extend(self.bind_parameter(None, &param)?);
-                }
+                body.extend(self.bind_parameter(nodes.get(index).copied(), &param)?);
                 params.push(param);
             }
-        }
-        for (index, ty) in types
-            .iter()
-            .enumerate()
-            .filter(|_| !unpack_rest && !fixed_rest_pattern)
-        {
-            let name = nodes
-                .get(index)
-                .map(|n| {
-                    if n.name().kind() == SyntaxKind::Identifier {
-                        n.name().text().to_string()
-                    } else {
-                        format!("binding{index}")
+            if unpack_rest {
+                let incoming = Param {
+                    local_id: "p0".into(),
+                    name: "arguments".into(),
+                    r#type: types[0].clone(),
+                };
+                body.extend(self.bind_parameter(None, &incoming)?);
+                if node.kind() != SyntaxKind::ArrowFunction
+                    && let Some(arguments) = parameters::arguments_reference(node)
+                {
+                    let symbol = self.symbol(arguments);
+                    if symbol != 0 {
+                        let local = self
+                            .locals
+                            .last()
+                            .expect("arguments transport local")
+                            .clone();
+                        self.bindings.insert(symbol, local);
                     }
-                })
-                .unwrap_or_else(|| format!("ignored{index}"));
-            let param = Param {
-                local_id: format!("p{index}"),
-                name,
-                r#type: ty.clone(),
-            };
-            body.extend(self.bind_parameter(nodes.get(index).copied(), &param)?);
-            params.push(param);
-        }
-        if unpack_rest {
-            let incoming = Param {
-                local_id: "p0".into(),
-                name: "arguments".into(),
-                r#type: types[0].clone(),
-            };
-            body.extend(self.bind_parameter(None, &incoming)?);
-            if node.kind() != SyntaxKind::ArrowFunction
-                && let Some(arguments) = parameters::arguments_reference(node)
+                }
+                body.extend(self.bind_erased_rest_formals(&nodes, &incoming)?);
+                params.push(incoming);
+            }
+            if node.body().kind() == SyntaxKind::Block {
+                body.extend(self.hoist_local_vars(node.body())?);
+                body.extend(self.hoist_forward_closures(node.body())?);
+            }
+            body.extend(if node.body().kind() == SyntaxKind::Block {
+                self.statements(node.body().statements())?
+            } else if is_async
+                && let Some(value) = self.terminal_nullish_await(node.body(), &body_return)?
             {
-                let symbol = self.symbol(arguments);
-                if symbol != 0 {
-                    let local = self
-                        .locals
-                        .last()
-                        .expect("arguments transport local")
-                        .clone();
-                    self.bindings.insert(symbol, local);
+                vec![Stmt::Return {
+                    value: Some(value),
+                    loc: self.loc(node.body()),
+                }]
+            } else if is_async && node.body().kind() == SyntaxKind::AwaitExpression {
+                vec![Stmt::Return {
+                    value: Some(self.terminal_await(node.body(), &body_return)?),
+                    loc: self.loc(node.body()),
+                }]
+            } else if body_return == Type::Void
+                && !(is_async
+                    && matches!(
+                        self.ty(node.body()),
+                        Ok(Type::Promise { .. } | Type::Dyn | Type::Union { .. })
+                    ))
+            {
+                vec![
+                    Stmt::Expression {
+                        expr: self.expression(node.body())?,
+                        loc: self.loc(node.body()),
+                    },
+                    Stmt::Return {
+                        value: None,
+                        loc: loc.clone(),
+                    },
+                ]
+            } else if is_async && body_return == Type::Void {
+                let value = self.expression(node.body())?;
+                let value = self.coerce(value, Type::Dyn, node.body())?;
+                vec![Stmt::Return {
+                    value: Some(self.returned_promise(value, &body_return, node.body())),
+                    loc: self.loc(node.body()),
+                }]
+            } else if is_async && matches!(self.ty(node.body()), Ok(Type::Promise { .. })) {
+                let promise = self.expected_expression(
+                    node.body(),
+                    Type::Promise {
+                        inner: Box::new(body_return.clone()),
+                    },
+                )?;
+                let Type::Promise { inner } = promise.ty() else {
+                    unreachable!("contextual async callback Promise")
+                };
+                if *inner != body_return && *inner != Type::Dyn && body_return != Type::Dyn {
+                    return Err(self.refuse(
+                        node.body(),
+                        "async callback Promise payload differs from its native result",
+                    ));
+                }
+                vec![Stmt::Return {
+                    value: Some(self.returned_promise(promise, &body_return, node.body())),
+                    loc: self.loc(node.body()),
+                }]
+            } else if is_async
+                && let Some(value) = self.async_union_return(node.body(), &body_return)?
+            {
+                vec![Stmt::Return {
+                    value: Some(value),
+                    loc: self.loc(node.body()),
+                }]
+            } else if let Some(transport) = parametric_transport {
+                let value = self.expected_expression(node.body(), transport)?;
+                vec![Stmt::Return {
+                    value: Some(self.parametric_object_transport(value, node.body())?),
+                    loc: self.loc(node.body()),
+                }]
+            } else {
+                vec![Stmt::Return {
+                    value: Some(self.expected_expression(node.body(), body_return.clone())?),
+                    loc: self.loc(node.body()),
+                }]
+            });
+            self.complete_function_body(
+                &mut body,
+                &body_return,
+                node,
+                "callback can fall through",
+            )?;
+            self.read_member_captures_live(&mut body, is_async || generator.is_some(), node)?;
+            if generator.is_some() {
+                for local in &mut self.locals {
+                    local.boxed = true;
                 }
             }
-            body.extend(self.bind_erased_rest_formals(&nodes, &incoming)?);
-            params.push(incoming);
-        }
-        if node.body().kind() == SyntaxKind::Block {
-            body.extend(self.hoist_local_vars(node.body())?);
-            body.extend(self.hoist_forward_closures(node.body())?);
-        }
-        body.extend(if node.body().kind() == SyntaxKind::Block {
-            self.statements(node.body().statements())?
-        } else if is_async
-            && let Some(value) = self.terminal_nullish_await(node.body(), &body_return)?
-        {
-            vec![Stmt::Return {
-                value: Some(value),
-                loc: self.loc(node.body()),
-            }]
-        } else if is_async && node.body().kind() == SyntaxKind::AwaitExpression {
-            vec![Stmt::Return {
-                value: Some(self.terminal_await(node.body(), &body_return)?),
-                loc: self.loc(node.body()),
-            }]
-        } else if body_return == Type::Void
-            && !(is_async
-                && matches!(
-                    self.ty(node.body()),
-                    Ok(Type::Promise { .. } | Type::Dyn | Type::Union { .. })
-                ))
-        {
-            vec![
-                Stmt::Expression {
-                    expr: self.expression(node.body())?,
-                    loc: self.loc(node.body()),
-                },
-                Stmt::Return {
-                    value: None,
-                    loc: loc.clone(),
-                },
-            ]
-        } else if is_async && body_return == Type::Void {
-            let value = self.expression(node.body())?;
-            let value = self.coerce(value, Type::Dyn, node.body())?;
-            vec![Stmt::Return {
-                value: Some(self.returned_promise(value, &body_return, node.body())),
-                loc: self.loc(node.body()),
-            }]
-        } else if is_async && matches!(self.ty(node.body()), Ok(Type::Promise { .. })) {
-            let promise = self.expected_expression(
-                node.body(),
-                Type::Promise {
-                    inner: Box::new(body_return.clone()),
-                },
-            )?;
-            let Type::Promise { inner } = promise.ty() else {
-                unreachable!("contextual async callback Promise")
-            };
-            if *inner != body_return && *inner != Type::Dyn && body_return != Type::Dyn {
-                return Err(self.refuse(
-                    node.body(),
-                    "async callback Promise payload differs from its native result",
-                ));
-            }
-            vec![Stmt::Return {
-                value: Some(self.returned_promise(promise, &body_return, node.body())),
-                loc: self.loc(node.body()),
-            }]
-        } else if is_async
-            && let Some(value) = self.async_union_return(node.body(), &body_return)?
-        {
-            vec![Stmt::Return {
-                value: Some(value),
-                loc: self.loc(node.body()),
-            }]
-        } else if let Some(transport) = parametric_transport {
-            let value = self.expected_expression(node.body(), transport)?;
-            vec![Stmt::Return {
-                value: Some(self.parametric_object_transport(value, node.body())?),
-                loc: self.loc(node.body()),
-            }]
-        } else {
-            vec![Stmt::Return {
-                value: Some(self.expected_expression(node.body(), body_return.clone())?),
-                loc: self.loc(node.body()),
-            }]
-        });
-        self.complete_function_body(&mut body, &body_return, node, "callback can fall through")?;
-        self.read_member_captures_live(&mut body, is_async || generator.is_some(), node)?;
-        if generator.is_some() {
-            for local in &mut self.locals {
-                local.boxed = true;
-            }
-        }
-        Ok((params, body, lexical_this))
+            Ok((params, body, lexical_this))
         };
         let lowered = lower_body();
         // Everything of the enclosing function returns even when this body is
@@ -2329,7 +2353,10 @@ impl Lowerer<'_> {
         callee: &mut Expr,
         stmts: &mut Vec<Stmt>,
     ) -> Result<Option<Expr>, String> {
-        if !matches!(member.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression) {
+        if !matches!(
+            member.kind(),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) {
             return Ok(None);
         }
         let mut reference = callee;
@@ -2338,7 +2365,9 @@ impl Lowerer<'_> {
         }
         let base = match reference {
             Expr::DynKeyGet { value, .. } => value,
-            Expr::RecordGet { obj, .. } | Expr::RecordKeyGet { obj, .. } | Expr::FieldGet { obj, .. } => obj,
+            Expr::RecordGet { obj, .. }
+            | Expr::RecordKeyGet { obj, .. }
+            | Expr::FieldGet { obj, .. } => obj,
             Expr::ArrayGet { arr, .. } => arr,
             _ => return Ok(None),
         };
@@ -2484,7 +2513,7 @@ impl Lowerer<'_> {
                     .get(&symbol)
                     .is_some_and(|cell| cell.mutable && cell.r#type == Type::Dyn))
                 && let Some(mut signature) =
-                self.request_function(symbol, node, functions::UseKind::Call)?
+                    self.request_function(symbol, node, functions::UseKind::Call)?
             {
                 let mut changed = false;
                 for (index, argument) in node.arguments().into_iter().enumerate() {
@@ -2909,7 +2938,9 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             });
         }
-        let needs_missing_arguments = params.iter().skip(source_arguments.len())
+        let needs_missing_arguments = params
+            .iter()
+            .skip(source_arguments.len())
             .any(|ty| *ty != Type::Dyn && self.undefined_tag(ty).is_none());
         // An erased JS callable can carry a different argument contract
         // from its JSDoc projection. A RegExp literal cannot occupy a
@@ -2918,7 +2949,10 @@ impl Lowerer<'_> {
             *param == Type::String
                 && receivers::reference_node(*arg).kind() == SyntaxKind::RegularExpressionLiteral
         });
-        if !rest && (source_arguments.len() > params.len() || needs_missing_arguments || conflicting_argument)
+        if !rest
+            && (source_arguments.len() > params.len()
+                || needs_missing_arguments
+                || conflicting_argument)
             && parameter_abi::is_javascript(node)
         {
             // A fixed view from JSDoc can also require a parameter that the
@@ -2929,7 +2963,9 @@ impl Lowerer<'_> {
             // (`holder.count(1)` over `function count() { return
             // arguments.length }`). Call the function object with every value.
             let result_type = if conflicting_argument && matches!(&*ret, Type::Array { .. }) {
-                Type::Array { elem: Box::new(Type::Dyn) }
+                Type::Array {
+                    elem: Box::new(Type::Dyn),
+                }
             } else {
                 (*ret).clone()
             };

@@ -647,15 +647,25 @@ impl Lowerer<'_> {
             || member.name().text() != "getPrototypeOf"
             || !(self.standard_object(member.expression()) || {
                 let receiver = member.expression();
-                if receiver.kind() == SyntaxKind::Identifier && parameter_abi::is_javascript(receiver) {
+                if receiver.kind() == SyntaxKind::Identifier
+                    && parameter_abi::is_javascript(receiver)
+                {
                     let id = self.symbol(receiver);
-                    let decl = if id == 0 { Node::NIL } else {
-                        self.checker.sym(source_frontend::prelude::SymbolId(id)).value_declaration
+                    let decl = if id == 0 {
+                        Node::NIL
+                    } else {
+                        self.checker
+                            .sym(source_frontend::prelude::SymbolId(id))
+                            .value_declaration
                     };
-                    !decl.is_nil() && decl.kind() == SyntaxKind::VariableDeclaration
+                    !decl.is_nil()
+                        && decl.kind() == SyntaxKind::VariableDeclaration
                         && decl.parent().flags().intersects(NodeFlags::CONST)
-                        && !decl.initializer().is_nil() && self.standard_object(decl.initializer())
-                } else { false }
+                        && !decl.initializer().is_nil()
+                        && self.standard_object(decl.initializer())
+                } else {
+                    false
+                }
             })
         {
             return Ok(None);
@@ -679,8 +689,7 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn object_prototype_value(&mut self, node: Node) -> Result<Option<Expr>, String> {
-        if node.kind() != SyntaxKind::PropertyAccessExpression
-            || node.name().text() != "prototype"
+        if node.kind() != SyntaxKind::PropertyAccessExpression || node.name().text() != "prototype"
         {
             return Ok(None);
         }

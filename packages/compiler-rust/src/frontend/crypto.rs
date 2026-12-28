@@ -383,20 +383,26 @@ impl Lowerer<'_> {
         }
         let bytes = Type::bytes();
         let hmac = match operation {
-            "importKey" => arguments.len() == 5
-                && receivers::reference_node(arguments[0]).kind() == SyntaxKind::StringLiteral
-                && receivers::reference_node(arguments[0]).text() == "raw",
+            "importKey" => {
+                arguments.len() == 5
+                    && receivers::reference_node(arguments[0]).kind() == SyntaxKind::StringLiteral
+                    && receivers::reference_node(arguments[0]).text() == "raw"
+            }
             "sign" => arguments.len() == 3 && self.ty(arguments[1]).ok() != Some(bytes.clone()),
             "verify" => arguments.len() == 4,
             _ => false,
         };
         if hmac {
-            let args = arguments.iter().map(|arg| self.expected_expression(*arg, Type::Dyn))
+            let args = arguments
+                .iter()
+                .map(|arg| self.expected_expression(*arg, Type::Dyn))
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(Some(Expr::Intrinsic {
                 name: format!("crypto.subtle.{operation}"),
                 args,
-                r#type: Type::Promise { inner: Box::new(Type::Dyn) },
+                r#type: Type::Promise {
+                    inner: Box::new(Type::Dyn),
+                },
                 loc: self.loc(node),
             }));
         }
@@ -658,7 +664,10 @@ impl Lowerer<'_> {
             let explicit_utf8 = update_args.len() == 2
                 && parameter_abi::is_javascript(create_call)
                 && update_args[1].kind() == SyntaxKind::StringLiteral
-                && matches!(update_args[1].text().to_ascii_lowercase().as_str(), "utf8" | "utf-8");
+                && matches!(
+                    update_args[1].text().to_ascii_lowercase().as_str(),
+                    "utf8" | "utf-8"
+                );
             if (update_args.len() != 1 && !explicit_utf8)
                 || update_args[0].kind() == SyntaxKind::SpreadElement
             {

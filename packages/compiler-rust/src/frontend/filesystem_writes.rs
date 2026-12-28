@@ -183,7 +183,10 @@ impl Lowerer<'_> {
             && (append || data != Some(Type::bytes()))
         {
             let (module, member) = if promise {
-                ("fs/promises", if append { "appendFile" } else { "writeFile" })
+                (
+                    "fs/promises",
+                    if append { "appendFile" } else { "writeFile" },
+                )
             } else {
                 ("fs", operation)
             };

@@ -677,12 +677,7 @@ impl Lowerer<'_> {
         {
             let class_name = self.classes.definitions[owner].name.clone();
             let overrides = (0..self.classes.definitions.len())
-                .filter(|child| {
-                    *child != owner
-                        && self
-                            .classes
-                            .subclass_at(*child, &class_name)
-                })
+                .filter(|child| *child != owner && self.classes.subclass_at(*child, &class_name))
                 .filter_map(|child| {
                     let (implementation, method) = self.classes.method(child, name)?;
                     (implementation != owner && parameter_abi::is_javascript(method))
@@ -955,7 +950,10 @@ impl Lowerer<'_> {
         let receiver = member.expression();
         let ty = match receiver.kind() {
             SyntaxKind::SuperKeyword => None,
-            SyntaxKind::ThisKeyword => self.instance_this.as_ref().map(|local| local.r#type.clone()),
+            SyntaxKind::ThisKeyword => self
+                .instance_this
+                .as_ref()
+                .map(|local| local.r#type.clone()),
             _ => self.ty(receiver).ok(),
         };
         let Some(Type::Object { class_name }) = ty else {
@@ -1036,11 +1034,7 @@ impl Lowerer<'_> {
         let signature = self.request_method(owner, name, declaration)?;
         let mut overridden = false;
         for child in 0..self.classes.definitions.len() {
-            if child == index
-                || !self
-                    .classes
-                    .subclass_at(child, &class_name)
-            {
+            if child == index || !self.classes.subclass_at(child, &class_name) {
                 continue;
             }
             if let Some((implementation, declaration)) = self.classes.method(child, name)
@@ -1355,10 +1349,9 @@ impl Lowerer<'_> {
             let mut values = vec![object];
             for argument in call.arguments() {
                 if argument.kind() == SyntaxKind::SpreadElement {
-                    return Err(self.refuse(
-                        argument,
-                        "native Console method spreads are not ported",
-                    ));
+                    return Err(
+                        self.refuse(argument, "native Console method spreads are not ported")
+                    );
                 }
                 let value = self.expression(argument)?;
                 values.push(self.coerce(value, Type::Dyn, argument)?);
@@ -1439,11 +1432,7 @@ impl Lowerer<'_> {
         }
         if !is_super {
             for child in 0..self.classes.definitions.len() {
-                if child == index
-                    || !self
-                        .classes
-                        .subclass_at(child, &class_name)
-                {
+                if child == index || !self.classes.subclass_at(child, &class_name) {
                     continue;
                 }
                 if let Some((implementation, node)) = self.classes.method(child, name)
@@ -1514,7 +1503,11 @@ impl Lowerer<'_> {
                             && !widened_result)
                     {
                         // A JavaScript call then dispatches on the instance.
-                        let site = if parameter_abi::is_javascript(call) { call } else { node };
+                        let site = if parameter_abi::is_javascript(call) {
+                            call
+                        } else {
+                            node
+                        };
                         return Err(self.refuse(
                             site,
                             &format!(

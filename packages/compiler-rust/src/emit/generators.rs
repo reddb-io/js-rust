@@ -58,9 +58,13 @@ pub(super) fn expression(
         }
     };
     let call = if r#async {
-        format!("{call}, |step| match step {{ runtime::AsyncGeneratorStep::Yielded(value) => native_iterator_result({yielded}, false), runtime::AsyncGeneratorStep::Returned(value) => native_iterator_result({returned}, true) }})")
+        format!(
+            "{call}, |step| match step {{ runtime::AsyncGeneratorStep::Yielded(value) => native_iterator_result({yielded}, false), runtime::AsyncGeneratorStep::Returned(value) => native_iterator_result({returned}, true) }})"
+        )
     } else {
-        format!("match {call}) {{ runtime::GeneratorStep::Yielded(value) => native_iterator_result({yielded}, false), runtime::GeneratorStep::Returned(value) => native_iterator_result({returned}, true) }}")
+        format!(
+            "match {call}) {{ runtime::GeneratorStep::Yielded(value) => native_iterator_result({yielded}, false), runtime::GeneratorStep::Returned(value) => native_iterator_result({returned}, true) }}"
+        )
     };
     Some(format!("{{ let generator = {generator}; {call} }}"))
 }
@@ -349,7 +353,10 @@ fn normalize_body(
                         || !matches!(catch.last(), Some(Stmt::Throw { .. }))
                         || catch.iter().any(statement_has_yield)
                         || catch.iter().any(statement_has_await))
-                    && try_body.iter().chain(catch).chain(finally_body.iter().flatten())
+                    && try_body
+                        .iter()
+                        .chain(catch)
+                        .chain(finally_body.iter().flatten())
                         .any(|s| statement_has_yield(s) || statement_has_await(s))
                 {
                     *try_body = vec![Stmt::TryCatch {
@@ -650,7 +657,11 @@ pub(super) fn unsupported_reason(function: &Function) -> String {
                 continue;
             }
             let here = format!("{path}[{index}]");
-            let operation = if statement_has_yield(stmt) { "yield" } else { "await" };
+            let operation = if statement_has_yield(stmt) {
+                "yield"
+            } else {
+                "await"
+            };
             match stmt {
                 Stmt::If {
                     cond, then, else_, ..
@@ -1051,11 +1062,17 @@ fn await_start(
     output: &mut String,
 ) -> &'static str {
     let Expr::LibCall { r#fn, args, .. } = value else {
-        output.push_str(&format!("let sc_awaited = {};\n", expr(value, function, module)));
+        output.push_str(&format!(
+            "let sc_awaited = {};\n",
+            expr(value, function, module)
+        ));
         return "runtime::async_generator_await(sc_awaited)";
     };
     if r#fn != "asyncGenerator.delegate" {
-        output.push_str(&format!("let sc_awaited = {};\n", expr(value, function, module)));
+        output.push_str(&format!(
+            "let sc_awaited = {};\n",
+            expr(value, function, module)
+        ));
         return "runtime::async_generator_await(sc_awaited)";
     }
     let channels = function.generator.as_ref().expect("generator channels");
@@ -1063,7 +1080,10 @@ fn await_start(
         if matches!(ty, Type::Void | Type::Undefined) {
             "|value: NativeValue| { let _ = value; }".into()
         } else {
-            format!("|value: NativeValue| {}", values::checked_value(ty, "value", module))
+            format!(
+                "|value: NativeValue| {}",
+                values::checked_value(ty, "value", module)
+            )
         }
     };
     let from = |ty: &Type| {
@@ -1560,7 +1580,13 @@ fn handler_captures<'a>(function: &'a Function, active: &'a [String]) -> Vec<&'a
         .reads_receiver()
         .then_some("native_this")
         .into_iter()
-        .chain(function.captures.iter().flatten().map(|c| c.local_id.as_str()))
+        .chain(
+            function
+                .captures
+                .iter()
+                .flatten()
+                .map(|c| c.local_id.as_str()),
+        )
         .chain(active.iter().map(String::as_str))
         .collect()
 }
@@ -1632,7 +1658,9 @@ fn protected_sequence(
         module,
         output,
         &mut return_active,
-        Completion::Code(format!("runtime::GeneratorStep::Returned({pending_return})\n")),
+        Completion::Code(format!(
+            "runtime::GeneratorStep::Returned({pending_return})\n"
+        )),
         next_helper,
     );
     output.push_str("}\n");
@@ -2071,7 +2099,9 @@ fn sequence(
                 output.push_str("runtime::GeneratorStep::Returned(None)\n");
             }
             command_match_close(output, &completion);
-            output.push_str(&format!("}});\nruntime::GeneratorStep::Yielded({awaiting})\n"));
+            output.push_str(&format!(
+                "}});\nruntime::GeneratorStep::Yielded({awaiting})\n"
+            ));
         }
         Stmt::Return { value, .. } => {
             if let Some(on_return) = completion.on_return() {
@@ -2480,7 +2510,9 @@ fn sequence(
                 next_helper,
             );
             command_match_close(output, &completion);
-            output.push_str(&format!("}});\nruntime::GeneratorStep::Yielded({awaiting})\n"));
+            output.push_str(&format!(
+                "}});\nruntime::GeneratorStep::Yielded({awaiting})\n"
+            ));
         }
         Stmt::Expression {
             expr: Expr::Await { value, .. },
@@ -2501,7 +2533,9 @@ fn sequence(
                 next_helper,
             );
             command_match_close(output, &completion);
-            output.push_str(&format!("}});\nruntime::GeneratorStep::Yielded({awaiting})\n"));
+            output.push_str(&format!(
+                "}});\nruntime::GeneratorStep::Yielded({awaiting})\n"
+            ));
         }
         Stmt::VarDecl { local_id, .. } => {
             statement(first, function, module, output);

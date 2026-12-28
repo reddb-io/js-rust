@@ -722,10 +722,11 @@ impl Lowerer<'_> {
                 } else {
                     source
                 };
-                let checked_iterable = (source.ty() == Type::Dyn && !parameter_abi::is_javascript(source_node))
-                    .then(|| self.ty(source_node).ok())
-                    .flatten()
-                    .filter(|ty| matches!(ty, Type::Set { .. } | Type::Map { .. } | Type::String));
+                let checked_iterable = (source.ty() == Type::Dyn
+                    && !parameter_abi::is_javascript(source_node))
+                .then(|| self.ty(source_node).ok())
+                .flatten()
+                .filter(|ty| matches!(ty, Type::Set { .. } | Type::Map { .. } | Type::String));
                 // Only the live value of a union tells how to iterate it.
                 let source = match source.ty() {
                     Type::Union { union_id }
@@ -3138,7 +3139,8 @@ impl Lowerer<'_> {
     /// runtime because JavaScript preserves non-array values unchanged.
     fn array_flat(&mut self, node: Node) -> Result<Expr, String> {
         if node.arguments().into_iter().next().is_some() {
-            if parameter_abi::is_javascript(node) && node.arguments().len() == 1
+            if parameter_abi::is_javascript(node)
+                && node.arguments().len() == 1
                 && node.arguments().get(0).kind() != SyntaxKind::SpreadElement
             {
                 let source = node.expression().expression();

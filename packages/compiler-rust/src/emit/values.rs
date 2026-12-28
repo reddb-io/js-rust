@@ -321,7 +321,8 @@ pub(super) fn collect_types(
             );
         }
         global_object |= matches!(e, Expr::Intrinsic { name, .. } if name == "global.object");
-        dynamic_u8 |= matches!(e, Expr::Intrinsic { name, .. } if name == "global.uint8ArrayConstructor");
+        dynamic_u8 |=
+            matches!(e, Expr::Intrinsic { name, .. } if name == "global.uint8ArrayConstructor");
         visit(&e.ty(), &mut out, &mut seen);
     });
     // The global object hands out constructors as values too.
@@ -634,7 +635,8 @@ fn http_agent_kinds(module: &Emission<'_>) -> String {
     ];
     if module.classes.is_empty() {
         return "fn native_http_agent_kind(_: &NativeValue) -> Option<bool> { None }
-".into();
+"
+        .into();
     }
     let mut out = String::from("fn native_http_agent_kind(value: &NativeValue) -> Option<bool> { let NativeValue::Instance(object) = value else { return None }; match object.with(|instance| instance.kind) {
 ");
@@ -656,8 +658,10 @@ fn http_agent_kinds(module: &Emission<'_>) -> String {
             current = owner.base.as_deref().and_then(|base| module.class(base));
         }
     }
-    out.push_str("_ => None, } }
-");
+    out.push_str(
+        "_ => None, } }
+",
+    );
     out
 }
 
@@ -745,12 +749,7 @@ fn dispatch_groups(
 // Property reads have one arm per record and array type. Large programs move
 // those arms into bounded functions for the same reason as `dispatch_groups`:
 // LLVM needs far more than linear time to optimize one enormous match.
-fn property_groups(
-    out: &mut String,
-    helpers: &mut String,
-    arms: &[(usize, String)],
-    kind: &str,
-) {
+fn property_groups(out: &mut String, helpers: &mut String, arms: &[(usize, String)], kind: &str) {
     const LIMIT: usize = 96 * 1024;
     if arms.iter().map(|(_, arm)| arm.len()).sum::<usize>() < LIMIT {
         for (_, arm) in arms {
@@ -778,7 +777,11 @@ fn property_groups(
             .collect::<Vec<_>>()
             .join("|");
         writeln!(out, "{variants} => {name}(value, key),").unwrap();
-        writeln!(helpers, "fn {name}(value: NativeValue, key: runtime::JsString) -> NativeValue {{ match value {{").unwrap();
+        writeln!(
+            helpers,
+            "fn {name}(value: NativeValue, key: runtime::JsString) -> NativeValue {{ match value {{"
+        )
+        .unwrap();
         for (_, arm) in group {
             helpers.push_str(arm);
         }
@@ -811,9 +814,7 @@ fn function_call_body(ty: &Type, module: &Emission<'_>) -> String {
                 } else {
                     value
                 };
-                return format!(
-                    ", runtime::array_new(args.map(|item| {value}).collect())"
-                );
+                return format!(", runtime::array_new(args.map(|item| {value}).collect())");
             }
             format!(
                 ", {}",
@@ -890,7 +891,10 @@ fn record_tag_pattern(tags: &[usize]) -> String {
             "_ if {{ const BITS: &[u64] = &{words:?}; BITS.get((*tag / 64).wrapping_sub({first})).is_some_and(|word| *word & (1u64 << (*tag % 64)) != 0) }}"
         )
     } else {
-        tags.iter().map(usize::to_string).collect::<Vec<_>>().join(" | ")
+        tags.iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(" | ")
     }
 }
 
@@ -1276,7 +1280,11 @@ fn native_crypto_hash_has_method(recv: &NativeValue, method: &str) -> bool { mat
     );
     for (index, ty) in types.iter().enumerate() {
         if matches!(ty, Type::Bytes { .. }) {
-            writeln!(out, "NativeValue::V{index}(bytes) => Some(runtime::bytes_byte_view(bytes)),").unwrap();
+            writeln!(
+                out,
+                "NativeValue::V{index}(bytes) => Some(runtime::bytes_byte_view(bytes)),"
+            )
+            .unwrap();
         }
     }
     out.push_str(
@@ -1594,14 +1602,23 @@ fn native_array_prototype_value() -> NativeValue {
         }
     }
     out.push_str("_ => None } }\n");
-    let arrays = types.iter().enumerate().filter(|(_, ty)| {
-        matches!(ty, Type::Array { elem } if **elem != Type::Dyn)
-    });
+    let arrays = types
+        .iter()
+        .enumerate()
+        .filter(|(_, ty)| matches!(ty, Type::Array { elem } if **elem != Type::Dyn));
     let mut arms = String::new();
     let mut used = String::new();
     for (i, _) in arrays {
-        writeln!(arms, "NativeValue::V{i}(array) => runtime::array_weak_key(array),").unwrap();
-        writeln!(used, "NativeValue::V{i}(array) => runtime::array_was_weak_key(array),").unwrap();
+        writeln!(
+            arms,
+            "NativeValue::V{i}(array) => runtime::array_weak_key(array),"
+        )
+        .unwrap();
+        writeln!(
+            used,
+            "NativeValue::V{i}(array) => runtime::array_was_weak_key(array),"
+        )
+        .unwrap();
     }
     writeln!(out, "/// Named array properties with attributes live beside the array's elements.
 fn native_array_weak_key(value: &NativeValue) -> Option<runtime::WeakKey> {{ Some(match value {{ NativeValue::Array(array) => runtime::array_weak_key(array),\n{arms}_ => return None }}) }}
@@ -1617,9 +1634,11 @@ fn native_array_was_weak_key(value: &NativeValue) -> Option<bool> {{ Some(match 
                 "NativeValue::V{i}(value) => runtime::WeakKey::new(&value.storage),"
             )
             .unwrap(),
-            Type::Bytes { .. } | Type::Promise { .. } => {
-                writeln!(arms, "NativeValue::V{i}(value) => runtime::WeakKey::new(value),").unwrap()
-            }
+            Type::Bytes { .. } | Type::Promise { .. } => writeln!(
+                arms,
+                "NativeValue::V{i}(value) => runtime::WeakKey::new(value),"
+            )
+            .unwrap(),
             _ => {}
         }
     }
@@ -1867,7 +1886,8 @@ fn native_array_index_of(receiver: NativeValue, args: Vec<NativeValue>) -> Nativ
         let mut arms = String::new();
         let mut originals = String::new();
         if !module.generated.is_empty() {
-            let compiled = "NativeCallableTarget::Factory(_) | NativeCallableTarget::Generated(_) => None, ";
+            let compiled =
+                "NativeCallableTarget::Factory(_) | NativeCallableTarget::Generated(_) => None, ";
             arms.push_str(compiled);
             originals.push_str(compiled);
         }
@@ -2984,23 +3004,25 @@ fn native_reflect_set(
                 // arms. Skip the entire records x unions scan in that case.
                 if arms.iter().any(|arm| matches!(arm, Type::Record { .. }))
                     && (checked_unions.contains(union_id)
-                        || types.iter().any(|array| {
-                            matches!(array, Type::Array { elem } if elem.as_ref() == ty)
-                        }))
+                        || types.iter().any(
+                            |array| matches!(array, Type::Array { elem } if elem.as_ref() == ty),
+                        ))
                 {
                     let mut mappings = std::collections::BTreeMap::new();
                     for shape_id in &array_record_sources {
                         if trace_progress && last_progress.elapsed().as_secs() >= 15 {
                             eprintln!(
                                 "js-rust: checking value type {i}/{}, union {union_id}, source record {shape_id}/{}",
-                                types.len(), module.records.len()
+                                types.len(),
+                                module.records.len()
                             );
                             last_progress = std::time::Instant::now();
                         }
                         let source = Type::Record {
                             shape_id: *shape_id,
                         };
-                        if let Some(pairs) = view_checks.pairs(&source, ty, checked_unions.contains(union_id))
+                        if let Some(pairs) =
+                            view_checks.pairs(&source, ty, checked_unions.contains(union_id))
                             && let Some((_, target)) = pairs.first()
                         {
                             mappings.entry(record_tags[*shape_id]).or_insert(*target);
@@ -3418,7 +3440,11 @@ fn native_value_missing_kind<K: runtime::JsStringSource + ?Sized>(key: &K, kind:
     out.push_str("\"nativeIterable\" => matches!(value, NativeValue::FormData(_) | NativeValue::FormDataIterator(..) | NativeValue::SearchParams(_) | NativeValue::SearchParamsIterator(..) | NativeValue::ArrayIterator(_)),\n");
     // Any object that brings its own iterator; arrays and typed arrays are
     // read by index.
-    let instance = if module.classes.is_empty() { "" } else { " | NativeValue::Instance(_)" };
+    let instance = if module.classes.is_empty() {
+        ""
+    } else {
+        " | NativeValue::Instance(_)"
+    };
     out.push_str(&format!("\"classIterable\" => matches!(value, NativeValue::Object(_) | NativeValue::Record(..) | NativeValue::Callable(_) | NativeValue::Proxy(_){instance}) && !native_value_is_array(value) && native_value_has_symbol_key(value.clone(), NativeValue::Symbol(runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator))),\n"));
     out.push_str("\"object\" => !matches!(value, NativeValue::Undefined | NativeValue::Null | NativeValue::BigInt(_) | NativeValue::Number(_) | NativeValue::Boolean(_) | NativeValue::String(_) | NativeValue::Symbol(_)) && !native_value_test(value, \"function\"), \"syncGenerator\" => native_value_is_sync_generator(value), \"mapValuesIterator\" => matches!(value, NativeValue::MapValuesIterator(_)), \"objectInstance\" => !matches!(value, NativeValue::Undefined | NativeValue::Null | NativeValue::BigInt(_) | NativeValue::Number(_) | NativeValue::Boolean(_) | NativeValue::String(_) | NativeValue::Symbol(_)), _ => false } }\n");
 
@@ -4473,7 +4499,9 @@ fn native_value_get(value: NativeValue, key: runtime::JsString) -> NativeValue {
     property_groups(out, &mut helpers, &arms, "array");
     if !module.classes.is_empty() {
         let method_slots = instance_method_slots(module);
-        let getters = module.functions.iter()
+        let getters = module
+            .functions
+            .iter()
             .filter(|f| f.name.contains(".get:") && f.params.len() == 1)
             .map(|f| (f.name.as_str(), f))
             .collect::<std::collections::HashMap<_, _>>();
@@ -4516,8 +4544,10 @@ fn native_value_get(value: NativeValue, key: runtime::JsString) -> NativeValue {
                 }
             }
         }
-        helpers.push_str("_ => { let _ = object; None } } }
-");
+        helpers.push_str(
+            "_ => { let _ = object; None } } }
+",
+        );
         // Compiled decorators read the descriptor from ctor.prototype and
         // write it back with defineProperty. Materialize this object once
         // per live constructor. Inherited methods are not own descriptors.
@@ -4525,7 +4555,11 @@ fn native_value_get(value: NativeValue, key: runtime::JsString) -> NativeValue {
         for (index, ty) in types.iter().enumerate() {
             if let Type::Classval { class_name } = ty {
                 let layout = module.class_index(class_name);
-                writeln!(helpers, "{layout} => native_method_prototype(class, NativeValue::V{index}(class)),").unwrap();
+                writeln!(
+                    helpers,
+                    "{layout} => native_method_prototype(class, NativeValue::V{index}(class)),"
+                )
+                .unwrap();
             }
         }
         helpers.push_str(r#"
@@ -4691,9 +4725,8 @@ fn native_class_dynamic_member(
                 out.push_str("\"encoding\" => NativeValue::String(runtime::string(\"utf-8\")),\n");
             }
             if c.name == "native_builtin_TextDecoder" {
-                let field = |name: &str| {
-                    format!("instance_get_{i}_{}(object.clone())", field_name(name))
-                };
+                let field =
+                    |name: &str| format!("instance_get_{i}_{}(object.clone())", field_name(name));
                 writeln!(
                     out,
                     "\"fatal\" => {},\n\"ignoreBOM\" => {},\n\"encoding\" => NativeValue::String(runtime::text_decoder_encoding_name(match {} {{ NativeValue::Number(encoding) => encoding, _ => -1.0 }})),\n\"decode\" => NativeValue::WebConstructor(108),",
@@ -4799,7 +4832,14 @@ fn native_class_dynamic_member(
         // A Number, String or Boolean object reads its own properties, then
         // those of the primitive it wraps.
         helpers.push_str("#[allow(dead_code)] fn native_boxed_member(object: &runtime::Gc<NativeInstance>, key: &runtime::JsString) -> NativeValue { if !object.with(|instance| instance.own_keys.contains(key)) && let Some((_, payload)) = native_boxed_payload(&NativeValue::Instance(object.clone())) { let member = native_value_get(payload, key.clone()); if !matches!(member, NativeValue::Undefined) { return member; } } native_instance_inherited_member(object, key) }\n");
-        dispatch_groups(out, &mut helpers, arms, "get", "object:runtime::Gc<NativeInstance>,key:runtime::JsString)->NativeValue", "object,key");
+        dispatch_groups(
+            out,
+            &mut helpers,
+            arms,
+            "get",
+            "object:runtime::Gc<NativeInstance>,key:runtime::JsString)->NativeValue",
+            "object,key",
+        );
         out.push_str("_ => unreachable!(\"validated native instance kind\") } },\n");
     }
     out.push_str("_ => native_value_missing(&key) } }\n");
@@ -4963,7 +5003,9 @@ NativeValue::WebConstructor(14) => match args.first() {
 },
 "#);
     out.push_str("NativeValue::TimerMethod(method) => { if matches!(receiver, NativeValue::Undefined | NativeValue::Null) { runtime::throw_type_error(\"Invalid timer method receiver\".into()); } /* native timer handles are numeric ids; refresh/unref/ref return the handle */ match (receiver.clone(), method) { (NativeValue::Number(id), 0) => { runtime::timer_refresh(id); receiver } (NativeValue::Number(id), 1) => { runtime::timer_set_ref(id, false); receiver } (NativeValue::Number(id), 2) => { runtime::timer_set_ref(id, true); receiver } (NativeValue::Number(id), _) => NativeValue::Boolean(runtime::timer_has_ref(id)), _ => runtime::throw_error_code(\"js-rust: erased timer method receivers are not supported yet\".into(), \"JSR1031\") } },\n");
-    out.push_str("NativeValue::BlobMethod(bytes, method) => native_blob_method(bytes, method, args),\n");
+    out.push_str(
+        "NativeValue::BlobMethod(bytes, method) => native_blob_method(bytes, method, args),\n",
+    );
     out.push_str("NativeValue::WritableMethod(source, method) => native_writable_method(*source, method, args),\n");
     out.push_str(
         "NativeValue::FormDataMethod(method) => native_form_data_call(receiver, method, args),\n",
@@ -5000,7 +5042,13 @@ NativeValue::WebConstructor(14) => match args.first() {
         if let Some(owner) = normal
             .name
             .strip_prefix("%native_builtin_Http")
-            .map(|name| if name.starts_with('s') { "https.Agent" } else { "http.Agent" })
+            .map(|name| {
+                if name.starts_with('s') {
+                    "https.Agent"
+                } else {
+                    "http.Agent"
+                }
+            })
         {
             arms.push(format!("{slot} => native_http_agent_method({owner:?}, {method:?}, receiver, args.first().cloned().unwrap_or(NativeValue::Undefined)),
 "));
@@ -5045,7 +5093,14 @@ NativeValue::WebConstructor(14) => match args.first() {
         writeln!(out, "{slot} => {result},").unwrap();
         arms.push(std::mem::take(out));
     }
-    dispatch_groups(out, &mut helpers, arms, "invoke", "receiver:NativeValue,args:Vec<NativeValue>)->NativeValue", "receiver,args");
+    dispatch_groups(
+        out,
+        &mut helpers,
+        arms,
+        "invoke",
+        "receiver:NativeValue,args:Vec<NativeValue>)->NativeValue",
+        "receiver,args",
+    );
     for (descriptor_index, descriptor) in module
         .classes
         .iter()
@@ -5116,7 +5171,11 @@ NativeValue::WebConstructor(14) => match args.first() {
                     continue;
                 }
                 if class_name == "native_builtin_EventEmitter" {
-                    writeln!(out, "NativeValue::V{i}(_) => native_event_emitter_call(receiver),").unwrap();
+                    writeln!(
+                        out,
+                        "NativeValue::V{i}(_) => native_event_emitter_call(receiver),"
+                    )
+                    .unwrap();
                     continue;
                 }
                 writeln!(
@@ -5268,7 +5327,8 @@ fn native_value_for_await_iterator(value: NativeValue) -> NativeValue {
             ("", returned_arg.as_str())
         };
         let returned = if unit {
-            "match value { Some(()) => answer.borrow().clone(), None => NativeValue::Undefined }".into()
+            "match value { Some(()) => answer.borrow().clone(), None => NativeValue::Undefined }"
+                .into()
         } else {
             returned
         };
@@ -5323,13 +5383,22 @@ fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) 
             out.push_str("_ => {} },\n");
             arms.push(std::mem::take(out));
         }
-        dispatch_groups(out, &mut helpers, arms, "delete", "object:&runtime::Gc<NativeInstance>,key:&runtime::JsString)", "object,key");
+        dispatch_groups(
+            out,
+            &mut helpers,
+            arms,
+            "delete",
+            "object:&runtime::Gc<NativeInstance>,key:&runtime::JsString)",
+            "object,key",
+        );
         out.push_str("_ => unreachable!(\"validated native instance kind\"), }\nobject.with_mut(|instance| instance.own_keys.retain(|existing| existing != key)); Some(true)\n");
     }
     out.push_str("}\n");
     out.push_str("fn native_instance_property_set(value: &NativeValue, key: &runtime::JsString, field: &NativeValue) -> bool {\n");
     if !module.classes.is_empty() {
-        let setters = module.functions.iter()
+        let setters = module
+            .functions
+            .iter()
             .filter(|f| f.name.contains(".set:") && f.params.len() == 2)
             .map(|f| (f.name.as_str(), f))
             .collect::<std::collections::HashMap<_, _>>();
@@ -5356,7 +5425,10 @@ fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) 
             // receiver. An own field shadows a prototype setter.
             if !setters.is_empty() {
                 let mut owner = Some(class);
-                let mut seen = class.fields.iter().map(|field| &field.name)
+                let mut seen = class
+                    .fields
+                    .iter()
+                    .map(|field| &field.name)
                     .collect::<std::collections::HashSet<_>>();
                 while let Some(current) = owner {
                     for method in &current.method_names {
@@ -5372,7 +5444,11 @@ fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) 
                             );
                             let value = checked(&setter.params[1].r#type, "field.clone()", module);
                             let call = function_name(&name);
-                            writeln!(out, "{method:?} => {{ {call}({receiver}, {value}); true }},").unwrap();
+                            writeln!(
+                                out,
+                                "{method:?} => {{ {call}({receiver}, {value}); true }},"
+                            )
+                            .unwrap();
                         }
                     }
                     owner = current.base.as_deref().and_then(|base| module.class(base));
@@ -5382,7 +5458,14 @@ fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) 
             arms.push(std::mem::take(out));
         }
         helpers.push_str("fn native_instance_define_member(object: &runtime::Gc<NativeInstance>, key: &runtime::JsString, field: &NativeValue) -> bool { if native_stream_property_set(&NativeValue::Instance(object.clone()), key, field) { true } else if object.with(|instance| instance.error.is_some()) { object.with_mut(|instance| js_data_set(&mut instance.error.as_mut().expect(\"validated Error receiver\").own, key.clone(), field.clone())); true } else { let defined = native_define_ordinary_data_descriptor(&NativeValue::Instance(object.clone()), key, runtime::DataDescriptor { value: Some(field.clone()), writable: Some(true), enumerable: Some(true), configurable: Some(true) }); if defined { object.with_mut(|instance| if !instance.own_keys.contains(key) { instance.own_keys.push(key.clone()); }); } defined } }\n");
-        dispatch_groups(out, &mut helpers, arms, "set", "object:&runtime::Gc<NativeInstance>,key:&runtime::JsString,field:&NativeValue)->bool", "object,key,field");
+        dispatch_groups(
+            out,
+            &mut helpers,
+            arms,
+            "set",
+            "object:&runtime::Gc<NativeInstance>,key:&runtime::JsString,field:&NativeValue)->bool",
+            "object,key,field",
+        );
         out.push_str("_ => unreachable!(\"validated native instance kind\") }\n");
     } else {
         out.push_str("let _ = (value, key, field); false\n");
@@ -5400,7 +5483,9 @@ fn own_key_definitions(types: &[Type], module: &Emission<'_>, out: &mut String) 
         }
     }
     out.push_str("_ => None, } }\n");
-    out.push_str("fn native_instance_method_metadata(slot: usize) -> (&'static str, usize) { match slot {\n");
+    out.push_str(
+        "fn native_instance_method_metadata(slot: usize) -> (&'static str, usize) { match slot {\n",
+    );
     for (slot, (class, name)) in instance_method_slots(module).iter().enumerate() {
         let method = module
             .method(&module.classes[*class].name, name)
@@ -5454,8 +5539,10 @@ fn clear_native_instance_method_properties() { INSTANCE_METHOD_PROPERTIES.with(|
     if !module.classes.is_empty() {
         out.push_str("NativeValue::Instance(object) => native_instance_own_keys(object),\n");
     }
-    out.push_str("NativeValue::Map(_) => Vec::new(),
-");
+    out.push_str(
+        "NativeValue::Map(_) => Vec::new(),
+",
+    );
     for (i, ty) in types.iter().enumerate() {
         if (matches!(ty, Type::Map { .. } | Type::Set { .. }) && specialized(ty, module))
             || matches!(ty, Type::Generator { .. })
@@ -5591,10 +5678,18 @@ fn native_instance_defines(_: &NativeValue, _: &runtime::JsString) -> bool { fal
     for (index, ty) in types.iter().enumerate() {
         match ty {
             Type::Array { elem } if **elem != Type::Dyn => {
-                writeln!(out, "NativeValue::V{index}(array) => runtime::array_property_keys(array),").unwrap();
+                writeln!(
+                    out,
+                    "NativeValue::V{index}(array) => runtime::array_property_keys(array),"
+                )
+                .unwrap();
             }
             Type::Bytes { .. } => {
-                writeln!(out, "NativeValue::V{index}(bytes) => native_bytes_expando_keys(bytes),").unwrap();
+                writeln!(
+                    out,
+                    "NativeValue::V{index}(bytes) => native_bytes_expando_keys(bytes),"
+                )
+                .unwrap();
             }
             _ => {}
         }
@@ -5606,7 +5701,11 @@ fn native_instance_defines(_: &NativeValue, _: &runtime::JsString) -> bool { fal
             Type::Array { elem } if **elem != Type::Dyn => "native_array_index_keys(array)",
             _ => continue,
         };
-        writeln!(out, "NativeValue::V{index}(array) if !runtime::array_was_weak_key(array) => {keys},").unwrap();
+        writeln!(
+            out,
+            "NativeValue::V{index}(array) if !runtime::array_was_weak_key(array) => {keys},"
+        )
+        .unwrap();
     }
     out.push_str("_ => native_value_own_keys(&value) }; keys.retain(|key| native_getter_enumerable(&value, key)); keys.sort_by_key(|key| key.parse::<u32>().ok().filter(|i| *i != u32::MAX && *key == i.to_string()).map(|i| (0, i)).unwrap_or((1, 0))); NativeValue::Array(runtime::array_new(keys.into_iter().map(NativeValue::String).collect())) }\n");
 }
@@ -6709,7 +6808,11 @@ pub(super) fn promise_expression(
     }
     if name == "formData.new" {
         if !args.is_empty() {
-            let values = args.iter().map(|arg| expr(arg, function, module)).collect::<Vec<_>>().join(", ");
+            let values = args
+                .iter()
+                .map(|arg| expr(arg, function, module))
+                .collect::<Vec<_>>()
+                .join(", ");
             return Some(format!(
                 r#"{{ let args = [{values}]; if !matches!(&args[0], NativeValue::Undefined) {{ runtime::throw_type_error("FormData constructor: Argument 1 could not be converted to: undefined.".into()); }} NativeValue::FormData(runtime::array_new(Vec::new())) }}"#
             ));
@@ -7130,7 +7233,11 @@ pub(super) fn promise_expression(
         ));
     }
     if let Some(op @ ("importKey" | "sign" | "verify")) = name.strip_prefix("crypto.subtle.") {
-        let args = args.iter().map(|a| expr(a, function, module)).collect::<Vec<_>>().join(", ");
+        let args = args
+            .iter()
+            .map(|a| expr(a, function, module))
+            .collect::<Vec<_>>()
+            .join(", ");
         return Some(format!("native_hmac_promise({op:?}, vec![{args}])"));
     }
     if name == "promise.rejectUnported" {
@@ -7202,7 +7309,14 @@ mod tests {
         let arms = (0..5)
             .map(|i| format!("{i} => {i},/*{}*/\n", "x".repeat(50 * 1024)))
             .collect();
-        super::dispatch_groups(&mut calls, &mut helpers, arms, "invoke", "v:usize)->usize", "v");
+        super::dispatch_groups(
+            &mut calls,
+            &mut helpers,
+            arms,
+            "invoke",
+            "v:usize)->usize",
+            "v",
+        );
         assert_eq!(calls.lines().count(), 3);
         for range in ["0..=1", "2..=3", "4..=4"] {
             assert!(calls.contains(&format!("InstanceMethod(kind @ {range}, _)")));
@@ -7221,7 +7335,12 @@ mod tests {
             (i, format!("NativeValue::V{i}(_) => {i},/*{filler}*/\n"))
         };
         let (mut calls, mut helpers) = (String::new(), String::new());
-        super::property_groups(&mut calls, &mut helpers, &[arm(3, 10), arm(7, 10)], "record");
+        super::property_groups(
+            &mut calls,
+            &mut helpers,
+            &[arm(3, 10), arm(7, 10)],
+            "record",
+        );
         assert!(helpers.is_empty());
         assert_eq!(calls.lines().count(), 2);
 
@@ -7313,7 +7432,9 @@ fn array_symbol_definitions(types: &[Type], out: &mut String) {
     for arm in &arrays {
         write!(out, "{arm} => runtime::array_symbol_get(array, key), ").unwrap();
     }
-    out.push_str("_ => None }; stored.and_then(|value| value.downcast_ref::<NativeValue>().cloned()) }\n");
+    out.push_str(
+        "_ => None }; stored.and_then(|value| value.downcast_ref::<NativeValue>().cloned()) }\n",
+    );
     out.push_str("fn native_array_symbol_set(value: &NativeValue, key: &runtime::JsSymbol, field: &NativeValue) -> bool { match value { ");
     for arm in &arrays {
         write!(out, "{arm} => {{ if native_object_frozen(value) {{ runtime::throw_type_error(\"Cannot add property, object is not extensible\".into()); }} runtime::array_symbol_set(array, key.clone(), std::rc::Rc::new(field.clone())); }}, ").unwrap();
@@ -7384,15 +7505,28 @@ fn byte_subclass_definitions(module: &Emission<'_>, out: &mut String) {
             }
             own.extend(owner.method_names.iter().cloned());
             own.extend(owner.fields.iter().map(|field| field.name.clone()));
-            current = owner.base.as_ref().and_then(|name| {
-                module.classes.iter().find(|class| &class.name == name)
-            });
+            current = owner
+                .base
+                .as_ref()
+                .and_then(|name| module.classes.iter().find(|class| &class.name == name));
         }
         own.retain(|name| {
             matches!(
                 name.as_str(),
-                "length" | "byteLength" | "byteOffset" | "buffer" | "set" | "subarray" | "slice"
-                    | "fill" | "copyWithin" | "indexOf" | "includes" | "at" | "join" | "toString"
+                "length"
+                    | "byteLength"
+                    | "byteOffset"
+                    | "buffer"
+                    | "set"
+                    | "subarray"
+                    | "slice"
+                    | "fill"
+                    | "copyWithin"
+                    | "indexOf"
+                    | "includes"
+                    | "at"
+                    | "join"
+                    | "toString"
                     | "valueOf"
             )
         });
@@ -7437,22 +7571,38 @@ fn node_functions(module: &Emission<'_>, out: &mut String) {
     out.push_str(include_str!("node_functions_support.rs"));
     let mut arms = String::new();
     for (owner, source) in [
-        ("child_process", include_str!("node_functions/child_process.rs")),
+        (
+            "child_process",
+            include_str!("node_functions/child_process.rs"),
+        ),
         ("crypto", include_str!("node_functions/crypto.rs")),
         ("dns", include_str!("node_functions/dns.rs")),
         ("fs/promises", include_str!("node_functions/fs_promises.rs")),
         ("os", include_str!("node_functions/os.rs")),
         ("stream", include_str!("node_functions/stream.rs")),
-        ("stream/consumers", include_str!("node_functions/stream_consumers.rs")),
-        ("stream/promises", include_str!("node_functions/stream_promises.rs")),
-        ("timers/promises", include_str!("node_functions/timers_promises.rs")),
+        (
+            "stream/consumers",
+            include_str!("node_functions/stream_consumers.rs"),
+        ),
+        (
+            "stream/promises",
+            include_str!("node_functions/stream_promises.rs"),
+        ),
+        (
+            "timers/promises",
+            include_str!("node_functions/timers_promises.rs"),
+        ),
         ("util", include_str!("node_functions/util.rs")),
         ("zlib", include_str!("node_functions/zlib.rs")),
     ] {
         if used(owner) {
             out.push_str(source);
             let function = owner.replace('/', "_");
-            write!(arms, "{owner:?} => native_node_{function}_call(name, receiver, args), ").unwrap();
+            write!(
+                arms,
+                "{owner:?} => native_node_{function}_call(name, receiver, args), "
+            )
+            .unwrap();
         }
     }
     writeln!(
@@ -7493,7 +7643,11 @@ fn node_module_tables(module: &Emission<'_>, out: &mut String) {
             Some(crate::builtins::node_values(name)).filter(|values| !values.is_empty())
         }),
     ] {
-        writeln!(out, "fn {function}(module: &str) -> &'static str {{ match module {{").unwrap();
+        writeln!(
+            out,
+            "fn {function}(module: &str) -> &'static str {{ match module {{"
+        )
+        .unwrap();
         let hosts = ["process", "performance"].map(str::to_owned);
         for name in module.node_modules.iter().chain(&hosts) {
             if let Some(text) = table(name) {

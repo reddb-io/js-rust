@@ -137,9 +137,7 @@ impl Lowerer<'_> {
         // the checker while its owner still contains undefined (for example
         // after a getter changes or a Map lookup misses). JavaScript converts
         // the actual value during addition, not the projected static value.
-        let left = self
-            .unprojected_operand(&left, operands[0])
-            .unwrap_or(left);
+        let left = self.unprojected_operand(&left, operands[0]).unwrap_or(left);
         let right = self
             .unprojected_operand(&right, operands[1])
             .unwrap_or(right);
@@ -183,10 +181,16 @@ impl Lowerer<'_> {
                 Type::String,
                 self.loc(node),
             );
-            let first =
-                self.string_value(helper.read(&helper.param(0)), operands[0], Context::Template)?;
-            let second =
-                self.string_value(helper.read(&helper.param(1)), operands[1], Context::Template)?;
+            let first = self.string_value(
+                helper.read(&helper.param(0)),
+                operands[0],
+                Context::Template,
+            )?;
+            let second = self.string_value(
+                helper.read(&helper.param(1)),
+                operands[1],
+                Context::Template,
+            )?;
             helper.function.body.push(Stmt::Return {
                 value: Some(self.string_concat(first, second, node)),
                 loc: helper.loc(),
@@ -320,7 +324,10 @@ impl Lowerer<'_> {
         }
         let units = surrogate_units(&bytes)
             .ok_or_else(|| self.refuse(node, "string literal text is not Unicode"))?;
-        let units = units.iter().map(|unit| format!("{unit:04x}")).collect::<String>();
+        let units = units
+            .iter()
+            .map(|unit| format!("{unit:04x}"))
+            .collect::<String>();
         Ok(Expr::LibCall {
             r#fn: "string.fromUnits".into(),
             args: vec![self.string_literal(&units, node)],

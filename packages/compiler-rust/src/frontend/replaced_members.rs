@@ -71,19 +71,19 @@ impl Lowerer<'_> {
         }
         for (symbol, member) in self.native_functions.iter() {
             // An import of an ES module keeps the builtin.
-            let destructured = self
-                .checker
-                .sym(SymbolId(*symbol))
-                .declarations
-                .iter()
-                .any(|declaration| {
-                    !declaration.is_nil()
-                        && matches!(
-                            declaration.kind(),
-                            SyntaxKind::BindingElement | SyntaxKind::VariableDeclaration
-                        )
-                        && parameter_abi::is_javascript(*declaration)
-                });
+            let destructured =
+                self.checker
+                    .sym(SymbolId(*symbol))
+                    .declarations
+                    .iter()
+                    .any(|declaration| {
+                        !declaration.is_nil()
+                            && matches!(
+                                declaration.kind(),
+                                SyntaxKind::BindingElement | SyntaxKind::VariableDeclaration
+                            )
+                            && parameter_abi::is_javascript(*declaration)
+                    });
             if destructured && replaced.members.contains(member) {
                 replaced.bindings.insert(*symbol, member.clone());
             }

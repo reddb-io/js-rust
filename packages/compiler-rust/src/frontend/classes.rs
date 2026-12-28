@@ -78,7 +78,9 @@ struct Definitions {
 
 impl Definitions {
     fn push(&mut self, definition: Definition) {
-        self.names.entry(definition.name.clone()).or_insert(self.list.len());
+        self.names
+            .entry(definition.name.clone())
+            .or_insert(self.list.len());
         self.list.push(definition.into());
     }
 
@@ -525,7 +527,6 @@ impl ClassGraph {
             .find(|definition| definition.node == method.parent())
             .map(|definition| (definition.name.clone(), definition.captures.clone()))
     }
-
 
     pub(super) fn describe(&self, name: &str) -> String {
         let Some(definition) = self
@@ -1945,8 +1946,11 @@ impl Lowerer<'_> {
             let heritage = self
                 .collection_base_heritage(expression)
                 .or_else(|| self.loop_class_heritage(expression))
-                .or_else(|| (expression.kind() == SyntaxKind::Identifier)
-                    .then(|| self.native_binding_class(expression)).flatten())
+                .or_else(|| {
+                    (expression.kind() == SyntaxKind::Identifier)
+                        .then(|| self.native_binding_class(expression))
+                        .flatten()
+                })
                 .or_else(|| self.class_symbol(expression))
                 .or_else(|| self.native_member_class(expression))
                 .or_else(|| self.assigned_class_heritage(expression))
@@ -2069,7 +2073,8 @@ impl Lowerer<'_> {
                                         match lowerer.ty(current) {
                                             // `var Agent = void 0`, which a
                                             // closure assigns later.
-                                            Ok(Type::Undefined | Type::Null | Type::Void) | Err(_) => Type::Dyn,
+                                            Ok(Type::Undefined | Type::Null | Type::Void)
+                                            | Err(_) => Type::Dyn,
                                             Ok(ty) => ty,
                                         }
                                     };

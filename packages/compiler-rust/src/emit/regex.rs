@@ -175,11 +175,16 @@ pub(super) fn expression(
                             string_tag,
                             undefined_tag,
                         } = layout;
-                        format!("runtime::regex_split_into(&subject, &regex, limit, |piece| match piece {{ Some(text) => U{capture}::V{string_tag}(text), None => U{capture}::V{undefined_tag}(()), }})")
+                        format!(
+                            "runtime::regex_split_into(&subject, &regex, limit, |piece| match piece {{ Some(text) => U{capture}::V{string_tag}(text), None => U{capture}::V{undefined_tag}(()), }})"
+                        )
                     } else {
                         "runtime::regex_split(&subject, &regex, limit)".to_owned()
                     };
-                    format!("{{ let subject = {receiver}; let regex = {}; let limit = {limit}; {split} }}", arg.unwrap())
+                    format!(
+                        "{{ let subject = {receiver}; let regex = {}; let limit = {limit}; {split} }}",
+                        arg.unwrap()
+                    )
                 }
                 "replace" | "replaceAll" => {
                     let replacement = expr(&args[1], function, module);

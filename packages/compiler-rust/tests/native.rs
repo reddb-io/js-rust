@@ -1,12 +1,12 @@
 //! Node is exclusively the differential oracle, never a compiler dependency.
-#[path = "native/incremental.rs"]
-mod incremental;
 #[path = "native/compact.rs"]
 mod compact;
 #[path = "native/dynamic_builtins.rs"]
 mod dynamic_builtins;
 #[path = "native/function_profiles.rs"]
 mod function_profiles;
+#[path = "native/incremental.rs"]
+mod incremental;
 #[path = "native/rewrite.rs"]
 mod rewrite;
 
@@ -373,7 +373,11 @@ fn computed_class_prototype_write_matches_node() {
         .unwrap();
     success(&build);
     let run = Command::new(&target).arg("install").output().unwrap();
-    let expected = Command::new(oracle()).arg(&input).arg("install").output().unwrap();
+    let expected = Command::new(oracle())
+        .arg(&input)
+        .arg("install")
+        .output()
+        .unwrap();
     success(&expected);
     success(&run);
     assert_eq!(expected.stdout, b"closed\nfunction\n");
@@ -1035,13 +1039,20 @@ fn process_exit_listeners_run_on_explicit_exit_and_other_events_refuse() {
         .unwrap();
     success(&built);
     let explicit = Command::new(&target).arg("explicit").output().unwrap();
-    let expected = Command::new(oracle()).arg(&input).arg("explicit").output().unwrap();
+    let expected = Command::new(oracle())
+        .arg(&input)
+        .arg("explicit")
+        .output()
+        .unwrap();
     assert_eq!(explicit.status.code(), expected.status.code());
     assert_eq!(explicit.stdout, expected.stdout);
     let refused = Command::new(&target).arg("before").output().unwrap();
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("process.on(\"beforeExit\") listeners are not ported"), "{stderr}");
+    assert!(
+        stderr.contains("process.on(\"beforeExit\") listeners are not ported"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -1058,10 +1069,16 @@ fn created_require_of_oversized_commonjs_refuses_when_it_runs() {
         .output()
         .unwrap();
     success(&built);
-    let run = Command::new(&target).arg("transpile-only").output().unwrap();
+    let run = Command::new(&target)
+        .arg("transpile-only")
+        .output()
+        .unwrap();
     success(&run);
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "require failed JSR1031
-");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "require failed JSR1031
+"
+    );
 }
 
 #[test]
@@ -1079,9 +1096,12 @@ fn fs_watch_refuses_when_it_runs() {
     success(&built);
     let run = Command::new(&target).arg("watch").output().unwrap();
     success(&run);
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "start
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "start
 watch JSR1031
-");
+"
+    );
 }
 
 #[test]
@@ -1100,12 +1120,18 @@ fn oversized_lazy_commonjs_dependencies_reject_when_imported() {
     success(&built);
     let skipped = Command::new(&target).output().unwrap();
     success(&skipped);
-    assert_eq!(String::from_utf8_lossy(&skipped.stdout), "start
-");
+    assert_eq!(
+        String::from_utf8_lossy(&skipped.stdout),
+        "start
+"
+    );
     let refused = Command::new(&target).arg("load").output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&refused.stdout), "start
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stdout),
+        "start
 rejected JSR1031
-");
+"
+    );
     let required = Command::new(&target).arg("require").output().unwrap();
     success(&required);
     assert_eq!(
@@ -1116,9 +1142,12 @@ require failed JSR1031
     );
     let chained = Command::new(&target).arg("then").output().unwrap();
     success(&chained);
-    assert_eq!(String::from_utf8_lossy(&chained.stdout), "start
+    assert_eq!(
+        String::from_utf8_lossy(&chained.stdout),
+        "start
 rejected JSR1031
-");
+"
+    );
 }
 
 #[test]
@@ -6985,7 +7014,10 @@ fn receiver_trace_reports_all_sites_and_preserves_the_first_diagnostic() {
         .filter_map(|line| line.strip_prefix(prefix))
         .collect();
     assert_eq!(sites.len(), 30, "{trace}");
-    let first = plain.lines().find(|line| line.starts_with("JSRN1001:")).unwrap();
+    let first = plain
+        .lines()
+        .find(|line| line.starts_with("JSRN1001:"))
+        .unwrap();
     assert!(first.contains("namespace method this"));
     assert!(sites.contains(first));
     assert!(trace.lines().any(|line| line == first));
@@ -7005,11 +7037,26 @@ fn receiver_boundaries_preserve_previous_native_artifacts() {
     // native representations. Check the observed receiver, including the
     // distinction between a strict directive and a similar string literal.
     for (name, source) in [
-        ("sloppy.cjs", "const f = function() { return this; }; console.log(f.call(null) === globalThis);"),
-        ("escaped.cjs", "'use\\x20strict'; const f = function() { return this; }; console.log(f.call(null) === globalThis);"),
-        ("directive-suffix.cjs", r#""prefix\"use strict"; const f = function() { return this; }; console.log(f.call(null) === globalThis);"#),
-        ("async.mts", "async function f(this: any): Promise<any> { return this; } const item = {}; f.call(item).then((value: unknown) => console.log(value === item));"),
-        ("set.mts", "const object = {set: new Set([1]), method: function(this: any): any { return this; }}; const other = {set: new Set([1]), method(this: unknown): unknown { return this; }}; console.log(object.method() === object, other.method() === other);"),
+        (
+            "sloppy.cjs",
+            "const f = function() { return this; }; console.log(f.call(null) === globalThis);",
+        ),
+        (
+            "escaped.cjs",
+            "'use\\x20strict'; const f = function() { return this; }; console.log(f.call(null) === globalThis);",
+        ),
+        (
+            "directive-suffix.cjs",
+            r#""prefix\"use strict"; const f = function() { return this; }; console.log(f.call(null) === globalThis);"#,
+        ),
+        (
+            "async.mts",
+            "async function f(this: any): Promise<any> { return this; } const item = {}; f.call(item).then((value: unknown) => console.log(value === item));",
+        ),
+        (
+            "set.mts",
+            "const object = {set: new Set([1]), method: function(this: any): any { return this; }}; const other = {set: new Set([1]), method(this: unknown): unknown { return this; }}; console.log(object.method() === object, other.method() === other);",
+        ),
     ] {
         let input = temp.path().join(name);
         fs::write(&input, format!("// @ts-nocheck\n{source}")).unwrap();
@@ -7158,12 +7205,21 @@ fn static_eval_rejects_unavailable_or_unsupported_code() {
     let entry = temp.path().join("main.cjs");
     let out = temp.path().join("program.rs");
     for (source, reason) in [
-        ("function run(code) { return eval(code); } console.log(run('2'));", "known at build time"),
+        (
+            "function run(code) { return eval(code); } console.log(run('2'));",
+            "known at build time",
+        ),
         ("console.log(eval('1 +'));", "not valid JavaScript"),
         ("console.log(eval('1; 2'));", "one supported expression"),
         ("console.log(eval('let x = 2'));", "declarations"),
-        ("console.log(eval('missing + 1'));", "unresolved lexical name"),
-        ("console.log(eval('Math.random()'));", "unsupported expression"),
+        (
+            "console.log(eval('missing + 1'));",
+            "unresolved lexical name",
+        ),
+        (
+            "console.log(eval('Math.random()'));",
+            "unsupported expression",
+        ),
     ] {
         fs::write(&entry, source).unwrap();
         fs::write(&out, "previous").unwrap();
@@ -8169,7 +8225,11 @@ fn cargo_failure_preserves_executable_and_both_sidecars() {
     let temp = tempfile::tempdir().unwrap();
     let input = root().join("tests/corpus/rust-native-reachability/main.ts");
     let target = binary(temp.path(), "previous build");
-    let files = [target.clone(), target.with_extension("rs"), target.with_extension("ir.json")];
+    let files = [
+        target.clone(),
+        target.with_extension("rs"),
+        target.with_extension("ir.json"),
+    ];
     for file in &files {
         fs::write(file, b"previous").unwrap();
     }
@@ -8226,7 +8286,10 @@ fn independent_crates_reuse_unchanged_bodies_and_relink_edits() {
             .find_map(|line| line.strip_prefix("js-rust: crates built="))
             .unwrap();
         let (built, fresh) = counts.split_once(" fresh=").unwrap();
-        (built.parse::<usize>().unwrap(), fresh.parse::<usize>().unwrap())
+        (
+            built.parse::<usize>().unwrap(),
+            fresh.parse::<usize>().unwrap(),
+        )
     };
     let (cold, _) = build(1, "outer-one");
     assert!(cold >= 3);
@@ -8266,7 +8329,10 @@ fn physical_rust_modules_preserve_cross_chunk_calls() {
         if kind == "rust" {
             assert!(!String::from_utf8_lossy(&emitted.stderr).contains("IR serialization"));
         }
-        assert_eq!(fs::read(direct).unwrap(), fs::read(target.with_extension(extension)).unwrap());
+        assert_eq!(
+            fs::read(direct).unwrap(),
+            fs::read(target.with_extension(extension)).unwrap()
+        );
     }
     let actual = Command::new(&target)
         .env("JS_RUST_RUST_HEAP_AUDIT", "1")
@@ -9181,7 +9247,8 @@ fn project_ambient_types_follow_installed_compiler_and_explicit_lists() {
             serde_json::json!({"version": version}).to_string(),
         )
         .unwrap();
-        let mut options = serde_json::json!({"strict": true, "target": "ES2022", "lib": ["ES2022"]});
+        let mut options =
+            serde_json::json!({"strict": true, "target": "ES2022", "lib": ["ES2022"]});
         if let Some(types) = explicit {
             options["types"] = serde_json::json!(types);
         }
@@ -9200,8 +9267,16 @@ fn project_ambient_types_follow_installed_compiler_and_explicit_lists() {
             .output()
             .unwrap();
         let err = String::from_utf8_lossy(&result.stderr);
-        assert_eq!(err.contains("TS2304"), !visible, "{version} {options}: {err}");
-        assert_eq!(result.status.success(), visible, "{version} {options}: {err}");
+        assert_eq!(
+            err.contains("TS2304"),
+            !visible,
+            "{version} {options}: {err}"
+        );
+        assert_eq!(
+            result.status.success(),
+            visible,
+            "{version} {options}: {err}"
+        );
     }
 }
 
@@ -9232,7 +9307,11 @@ fn default_binding_still_requires_a_contextual_property() {
             .unwrap();
         let err = String::from_utf8_lossy(&result.stderr);
         assert!(!result.status.success(), "{source}");
-        let code = if source.starts_with("interface") { "TS2322" } else { "TS7031" };
+        let code = if source.starts_with("interface") {
+            "TS2322"
+        } else {
+            "TS7031"
+        };
         assert!(err.contains(code), "{source}: {err}");
     }
 }
@@ -9454,16 +9533,29 @@ fn standalone_javascript_keeps_transitive_globals_out_of_runtime_inference() {
     let types = temp.path().join("node_modules/@types/node");
     fs::create_dir_all(&pkg).unwrap();
     fs::create_dir_all(&types).unwrap();
-    fs::write(pkg.join("package.json"), r#"{"main":"index.js","types":"index.d.ts"}"#).unwrap();
+    fs::write(
+        pkg.join("package.json"),
+        r#"{"main":"index.js","types":"index.d.ts"}"#,
+    )
+    .unwrap();
     fs::write(pkg.join("index.js"), "exports.value = 42;").unwrap();
     fs::write(
         pkg.join("index.d.ts"),
         "/// <reference types=\"node\" />\nexport declare const value: Item;",
-    ).unwrap();
+    )
+    .unwrap();
     let ambient = types.join("index.d.ts");
-    fs::write(&ambient, "type Item = number; declare function extraHost(): void;").unwrap();
+    fs::write(
+        &ambient,
+        "type Item = number; declare function extraHost(): void;",
+    )
+    .unwrap();
     let input = temp.path().join("entry.mjs");
-    fs::write(&input, "import { value } from 'catalog'; console.log(value, typeof extraHost);").unwrap();
+    fs::write(
+        &input,
+        "import { value } from 'catalog'; console.log(value, typeof extraHost);",
+    )
+    .unwrap();
     let target = binary(temp.path(), "plain");
     let build = |path: &Path| {
         Command::new(compiler())
@@ -12327,8 +12419,16 @@ console.log(value, read(bytes), bytes[0]);
         assert!(dir.join("descriptor-fixture").is_file());
         result
     };
-    let expected = run("node", Command::new(oracle()).arg(&input).env("NODE_NO_WARNINGS", "1"));
-    let result = run("rust", Command::new(&target).env("JS_RUST_RUST_HEAP_AUDIT", "1"));
+    let expected = run(
+        "node",
+        Command::new(oracle())
+            .arg(&input)
+            .env("NODE_NO_WARNINGS", "1"),
+    );
+    let result = run(
+        "rust",
+        Command::new(&target).env("JS_RUST_RUST_HEAP_AUDIT", "1"),
+    );
     assert_eq!(result.stdout, expected.stdout);
     assert_eq!(result.stderr, expected.stderr);
 }
@@ -16063,7 +16163,11 @@ fn diagnose_filters_linked_files_before_paging_and_rejects_unlinked_files() {
     let dep = temp.path().join("dep.mts");
     let outside = temp.path().join("unused.mts");
     fs::write(&entry, "import { f } from './dep.mjs'; console.log(f());").unwrap();
-    fs::write(&dep, "export function f() { return 1; }\nexport const a = 2;\nexport const b = 3;").unwrap();
+    fs::write(
+        &dep,
+        "export function f() { return 1; }\nexport const a = 2;\nexport const b = 3;",
+    )
+    .unwrap();
     fs::write(&outside, "export const c = 4;").unwrap();
     let out = temp.path().join("report.json");
     let run = |files: &[&Path]| {
@@ -18157,16 +18261,12 @@ fn diagnose_recovers_inside_function_and_commonjs_without_publishing_ir() {
         assert_eq!(json["truncated"], false);
         assert_eq!(json["skippedCommonjsModules"], 0);
         assert!(
-            json["units"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|unit| {
-                    let errors = unit["diagnostics"].as_array().unwrap();
-                    errors.len() == 2
-                        && errors[0].as_str().unwrap().contains("WeakSet seeds")
-                        && errors[1].as_str().unwrap().contains("extracted methods")
-                }),
+            json["units"].as_array().unwrap().iter().any(|unit| {
+                let errors = unit["diagnostics"].as_array().unwrap();
+                errors.len() == 2
+                    && errors[0].as_str().unwrap().contains("WeakSet seeds")
+                    && errors[1].as_str().unwrap().contains("extracted methods")
+            }),
             "{name}: {}",
             json["diagnosticGroups"]
         );

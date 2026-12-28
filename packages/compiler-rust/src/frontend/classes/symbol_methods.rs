@@ -353,9 +353,7 @@ impl Lowerer<'_> {
         } else {
             for child in 0..self.classes.definitions.len() {
                 if child == index
-                    || !self
-                        .classes
-                        .subclass_at(child, &class_name)
+                    || !self.classes.subclass_at(child, &class_name)
                     || self.classes.symbol_method(child, key).is_none()
                 {
                     continue;
@@ -602,11 +600,7 @@ impl Lowerer<'_> {
         let mut variants = Vec::new();
         if !is_super {
             for child in 0..self.classes.definitions.len() {
-                if child == index
-                    || !self
-                        .classes
-                        .subclass_at(child, &class_name)
-                {
+                if child == index || !self.classes.subclass_at(child, &class_name) {
                     continue;
                 }
                 if let Some((implementation, node)) = self.classes.symbol_method(child, key) {

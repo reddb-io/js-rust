@@ -275,8 +275,8 @@ impl Lowerer<'_> {
                 && index == 0
                 && argument.kind() == SyntaxKind::Identifier)
                 .then(|| self.symbol(argument));
-            let boolean_predicate =
-                predicate_symbol.is_some_and(|symbol| self.primitive_symbol(symbol, "Boolean", None));
+            let boolean_predicate = predicate_symbol
+                .is_some_and(|symbol| self.primitive_symbol(symbol, "Boolean", None));
             let value = if boolean_predicate {
                 // `filter(Boolean)` and `find(Boolean)` are standard truthy
                 // idioms. Represent the global Boolean call as an ordinary
@@ -375,8 +375,8 @@ impl Lowerer<'_> {
             } else if matches!(name, "find" | "findIndex")
                 && index == 0
                 && !indices_are_defined
-                && let Some(predicate) = predicate_symbol
-                    .and_then(|symbol| self.functions.source_node(symbol))
+                && let Some(predicate) =
+                    predicate_symbol.and_then(|symbol| self.functions.source_node(symbol))
                 && predicate.kind() == SyntaxKind::FunctionDeclaration
                 && predicate.parent().kind() == SyntaxKind::SourceFile
                 && !predicate.body().is_nil()
@@ -1101,7 +1101,9 @@ impl Lowerer<'_> {
             _ => None,
         };
         let result_type = match &kept_type {
-            Some(kept) => Type::Array { elem: Box::new(kept.clone()) },
+            Some(kept) => Type::Array {
+                elem: Box::new(kept.clone()),
+            },
             None => result_type,
         };
         self.ensure_exception_classes(node)?;

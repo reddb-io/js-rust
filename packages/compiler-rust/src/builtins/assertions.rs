@@ -49,8 +49,18 @@ pub(super) fn apis() -> Vec<Api> {
         strict.push(family(module, "notStrictEqual", not_equal, 3));
         strict.push(family(module, "deepStrictEqual", deep, 3));
         strict.push(family(module, "notDeepStrictEqual", not_deep, 3));
-        strict.push(family(module, "fail", ("assert.fail", "native_assert_fail"), 1));
-        strict.push(family(module, "ifError", ("assert.ifError", "native_assert_if_error"), 1));
+        strict.push(family(
+            module,
+            "fail",
+            ("assert.fail", "native_assert_fail"),
+            1,
+        ));
+        strict.push(family(
+            module,
+            "ifError",
+            ("assert.ifError", "native_assert_if_error"),
+            1,
+        ));
     }
     strict.push(family("assert/strict", "equal", equal, 3));
     strict.push(family("assert/strict", "notEqual", not_equal, 3));

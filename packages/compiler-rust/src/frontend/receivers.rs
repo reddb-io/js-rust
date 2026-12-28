@@ -50,12 +50,14 @@ pub(super) fn parameters(node: Node) -> Vec<Node> {
 pub(super) fn reads_this(node: Node) -> bool {
     fn visit(node: Node, root: bool) -> bool {
         // `super.m()` in an arrow reads the enclosing method's receiver too.
-        if matches!(node.kind(), SyntaxKind::ThisKeyword | SyntaxKind::SuperKeyword) {
+        if matches!(
+            node.kind(),
+            SyntaxKind::ThisKeyword | SyntaxKind::SuperKeyword
+        ) {
             return true;
         }
         // `new.target` is read from the instance under construction.
-        if node.kind() == SyntaxKind::MetaProperty
-            && node.keyword_token() == SyntaxKind::NewKeyword
+        if node.kind() == SyntaxKind::MetaProperty && node.keyword_token() == SyntaxKind::NewKeyword
         {
             return true;
         }
@@ -174,9 +176,11 @@ pub(super) fn package_type_module(path: &std::path::Path) -> bool {
                 if !crate::incremental::inputs::is_file(&package) {
                     return None;
                 }
-                let value = crate::incremental::inputs::read(package).ok().and_then(|contents| {
-                    serde_json::from_slice::<serde_json::Value>(&contents).ok()
-                });
+                let value = crate::incremental::inputs::read(package)
+                    .ok()
+                    .and_then(|contents| {
+                        serde_json::from_slice::<serde_json::Value>(&contents).ok()
+                    });
                 Some(
                     value
                         .and_then(|value| {
@@ -339,13 +343,28 @@ impl Lowerer<'_> {
                     }
                     && matches!(
                         method.name().text(),
-                        "slice" | "indexOf" | "join" | "concat" | "map" | "filter"
-                            | "forEach" | "some" | "every" | "reduce" | "includes"
+                        "slice"
+                            | "indexOf"
+                            | "join"
+                            | "concat"
+                            | "map"
+                            | "filter"
+                            | "forEach"
+                            | "some"
+                            | "every"
+                            | "reduce"
+                            | "includes"
                     )
             }
-            && let Some((target, rest)) = node.arguments().into_iter().collect::<Vec<_>>().split_first()
+            && let Some((target, rest)) = node
+                .arguments()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .split_first()
             && target.kind() != SyntaxKind::SpreadElement
-            && rest.iter().all(|argument| argument.kind() != SyntaxKind::SpreadElement)
+            && rest
+                .iter()
+                .all(|argument| argument.kind() != SyntaxKind::SpreadElement)
         {
             let method = member.expression().name().text().to_string();
             let receiver = self.expression(*target)?;
@@ -425,7 +444,9 @@ impl Lowerer<'_> {
         if member.name().text() == "call"
             && arguments.len() > 1
             && arguments[0].kind() != SyntaxKind::SpreadElement
-            && arguments[1..].iter().any(|arg| arg.kind() == SyntaxKind::SpreadElement)
+            && arguments[1..]
+                .iter()
+                .any(|arg| arg.kind() == SyntaxKind::SpreadElement)
         {
             let this_arg = self.expected_expression(arguments[0], Type::Dyn)?;
             let rest = self.array_spread_elements(

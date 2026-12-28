@@ -595,7 +595,11 @@ impl Lowerer<'_> {
 
     /// `new value(...list)` for a constructor value: the argument count is
     /// known only at run time.
-    fn spread_constructor_call(&mut self, node: Node, callee: Expr) -> Result<Option<Expr>, String> {
+    fn spread_constructor_call(
+        &mut self,
+        node: Node,
+        callee: Expr,
+    ) -> Result<Option<Expr>, String> {
         if !node
             .arguments()
             .into_iter()
@@ -636,11 +640,13 @@ impl Lowerer<'_> {
         // ambient constructor and its fallback. Construct the live value.
         let guarded = node.expression().kind() == SyntaxKind::Identifier && {
             let id = self.symbol(node.expression());
-            id != 0 && self.guarded_class_initializer(self.checker.sym(SymbolId(id)).value_declaration)
+            id != 0
+                && self.guarded_class_initializer(self.checker.sym(SymbolId(id)).value_declaration)
         };
-        if guarded || root.kind() == SyntaxKind::Identifier
-            && root.text() != "File"
-            && (self.unavailable_ambient_typeof(root) || self.webassembly_global(root))
+        if guarded
+            || root.kind() == SyntaxKind::Identifier
+                && root.text() != "File"
+                && (self.unavailable_ambient_typeof(root) || self.webassembly_global(root))
         {
             let callee = self.expression(node.expression())?;
             // Keep the live constructor instead of projecting it into the
@@ -725,7 +731,8 @@ impl Lowerer<'_> {
             .iter()
             .any(|(existing, _, _)| *existing == name)
         {
-            self.dynamic_constructors.push((name.clone(), Some(arity), node));
+            self.dynamic_constructors
+                .push((name.clone(), Some(arity), node));
             // `new (context.WeakMap)()` and `new (context.WeakSet)()` reach
             // the native collections through a value, so their storage
             // layouts must exist.
@@ -841,65 +848,65 @@ impl Lowerer<'_> {
                 },
             };
             if let Some(arity) = arity {
-            let regex_constructor = Expr::LibCall {
-                r#fn: "regex.constructorValue".into(),
-                args: vec![],
-                r#type: Type::Dyn,
-                loc: helper.loc(),
-            };
-            helper.function.body.push(Stmt::If {
-                cond: Expr::DynScalarEq {
-                    left: Box::new(helper.read(&constructor)),
-                    right: Box::new(regex_constructor),
-                    negated: false,
-                    r#type: Type::Bool,
-                    loc: helper.loc(),
-                },
-                then: vec![Stmt::Return {
-                    value: Some(Expr::LibCall {
-                        r#fn: "regex.constructDynamic".into(),
-                        args: (0..arity)
-                            .map(|i| helper.read(&helper.param(i + 2)))
-                            .collect(),
-                        r#type: Type::Dyn,
-                        loc: helper.loc(),
-                    }),
-                    loc: helper.loc(),
-                }],
-                else_: None,
-                loc: helper.loc(),
-            });
-            if (1..=2).contains(&arity) && self.better_sqlite_used {
-                let marker = Expr::LibCall {
-                    r#fn: "sqlite.betterConstructorValue".into(),
+                let regex_constructor = Expr::LibCall {
+                    r#fn: "regex.constructorValue".into(),
                     args: vec![],
-                    r#type: Type::Dyn,
-                    loc: helper.loc(),
-                };
-                let open = Expr::LibCall {
-                    r#fn: "sqlite.betterOpen".into(),
-                    args: (0..arity)
-                        .map(|i| helper.read(&helper.param(i + 2)))
-                        .collect(),
                     r#type: Type::Dyn,
                     loc: helper.loc(),
                 };
                 helper.function.body.push(Stmt::If {
                     cond: Expr::DynScalarEq {
                         left: Box::new(helper.read(&constructor)),
-                        right: Box::new(marker),
+                        right: Box::new(regex_constructor),
                         negated: false,
                         r#type: Type::Bool,
                         loc: helper.loc(),
                     },
                     then: vec![Stmt::Return {
-                        value: Some(open),
+                        value: Some(Expr::LibCall {
+                            r#fn: "regex.constructDynamic".into(),
+                            args: (0..arity)
+                                .map(|i| helper.read(&helper.param(i + 2)))
+                                .collect(),
+                            r#type: Type::Dyn,
+                            loc: helper.loc(),
+                        }),
                         loc: helper.loc(),
                     }],
                     else_: None,
                     loc: helper.loc(),
                 });
-            }
+                if (1..=2).contains(&arity) && self.better_sqlite_used {
+                    let marker = Expr::LibCall {
+                        r#fn: "sqlite.betterConstructorValue".into(),
+                        args: vec![],
+                        r#type: Type::Dyn,
+                        loc: helper.loc(),
+                    };
+                    let open = Expr::LibCall {
+                        r#fn: "sqlite.betterOpen".into(),
+                        args: (0..arity)
+                            .map(|i| helper.read(&helper.param(i + 2)))
+                            .collect(),
+                        r#type: Type::Dyn,
+                        loc: helper.loc(),
+                    };
+                    helper.function.body.push(Stmt::If {
+                        cond: Expr::DynScalarEq {
+                            left: Box::new(helper.read(&constructor)),
+                            right: Box::new(marker),
+                            negated: false,
+                            r#type: Type::Bool,
+                            loc: helper.loc(),
+                        },
+                        then: vec![Stmt::Return {
+                            value: Some(open),
+                            loc: helper.loc(),
+                        }],
+                        else_: None,
+                        loc: helper.loc(),
+                    });
+                }
             }
             let marker = Expr::LibCall {
                 r#fn: "set.constructorValue".into(),
@@ -1190,35 +1197,35 @@ impl Lowerer<'_> {
                 loc: loc.clone(),
             };
             if arity.is_some() {
-            helper.function.body.push(Stmt::If {
-                cond: Expr::DynTest {
-                    value: Box::new(helper.read(&constructor)),
-                    test: "constructor".into(),
-                    negated: false,
-                    r#type: Type::Bool,
-                    loc: helper.loc(),
-                },
-                // Any other function value (an ordinary JavaScript
-                // constructor function, Buffer's species constructor)
-                // constructs through its live callable: prototype link,
-                // `this` binding and object-result rule.
-                then: vec![Stmt::Return {
-                    value: Some(Expr::LibCall {
-                        r#fn: "dyn.constructCallable".into(),
-                        args: std::iter::once(helper.read(&constructor))
-                            .chain(
-                                (2..helper.function.params.len())
-                                    .map(|index| helper.read(&helper.param(index))),
-                            )
-                            .collect(),
-                        r#type: Type::Dyn,
+                helper.function.body.push(Stmt::If {
+                    cond: Expr::DynTest {
+                        value: Box::new(helper.read(&constructor)),
+                        test: "constructor".into(),
+                        negated: false,
+                        r#type: Type::Bool,
                         loc: helper.loc(),
-                    }),
+                    },
+                    // Any other function value (an ordinary JavaScript
+                    // constructor function, Buffer's species constructor)
+                    // constructs through its live callable: prototype link,
+                    // `this` binding and object-result rule.
+                    then: vec![Stmt::Return {
+                        value: Some(Expr::LibCall {
+                            r#fn: "dyn.constructCallable".into(),
+                            args: std::iter::once(helper.read(&constructor))
+                                .chain(
+                                    (2..helper.function.params.len())
+                                        .map(|index| helper.read(&helper.param(index))),
+                                )
+                                .collect(),
+                            r#type: Type::Dyn,
+                            loc: helper.loc(),
+                        }),
+                        loc: helper.loc(),
+                    }],
+                    else_: None,
                     loc: helper.loc(),
-                }],
-                else_: None,
-                loc: helper.loc(),
-            });
+                });
             }
             helper
                 .function
@@ -2390,9 +2397,9 @@ impl Lowerer<'_> {
         // A base JavaScript constructor may return any object, including
         // a callable. Keep that result erased until its use site.
         let result_type = if self.classes.definitions[index].base.is_none()
-            && constructor.is_some_and(|ctor| parameter_abi::is_javascript(ctor)
-                && constructors::has_value_return(ctor.body()))
-        {
+            && constructor.is_some_and(|ctor| {
+                parameter_abi::is_javascript(ctor) && constructors::has_value_return(ctor.body())
+            }) {
             Type::Dyn
         } else {
             self.classes.object(index)
@@ -2893,7 +2900,11 @@ impl Lowerer<'_> {
         // The instance exists before `super()` returns; only `this` does not.
         let instance = match &self.instance_this {
             Some(local) => Some(local.clone()),
-            None if !nested => self.locals.first().filter(|local| local.id == "p0").cloned(),
+            None if !nested => self
+                .locals
+                .first()
+                .filter(|local| local.id == "p0")
+                .cloned(),
             None => None,
         };
         let instance = (owner.kind() == SyntaxKind::Constructor)
@@ -3287,11 +3298,15 @@ impl Lowerer<'_> {
             {
                 let owner = self.expression(receiver.expression())?;
                 let owner = self.coerce(owner, Type::Dyn, receiver.expression())?;
-                let prototype = self.dynamic_get(receiver, owner, Expr::StrLit {
-                    value: "prototype".into(),
-                    r#type: Type::String,
-                    loc: self.loc(receiver),
-                });
+                let prototype = self.dynamic_get(
+                    receiver,
+                    owner,
+                    Expr::StrLit {
+                        value: "prototype".into(),
+                        r#type: Type::String,
+                        loc: self.loc(receiver),
+                    },
+                );
                 let key = self.dynamic_read_key_expression(key)?;
                 return Ok(self.dynamic_get(node, prototype, key));
             }
@@ -3573,7 +3588,9 @@ impl Lowerer<'_> {
             let value = self.expression(constructor)?;
             let class = self.coerce(
                 value,
-                Type::Classval { class_name: class_name.clone() },
+                Type::Classval {
+                    class_name: class_name.clone(),
+                },
                 constructor,
             )?;
             self.layout_class(index)?;
@@ -3615,8 +3632,12 @@ impl Lowerer<'_> {
         if matches!(obj.ty(), Type::Record { .. }) && self.namespace_capsule(&checker_ty) {
             return Ok(None);
         }
-        if obj.ty() == Type::Dyn && parameter_abi::is_javascript(node)
-            && matches!(node.expression().kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::NewExpression)
+        if obj.ty() == Type::Dyn
+            && parameter_abi::is_javascript(node)
+            && matches!(
+                node.expression().kind(),
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::NewExpression
+            )
             && node.question_dot_token().is_nil()
             && matches!(&checker_ty, Type::Object { .. })
         {
@@ -3832,9 +3853,11 @@ impl Lowerer<'_> {
             // on the base would bypass that getter for every derived object.
             let mut getters = Vec::new();
             for child in 0..self.classes.definitions.len() {
-                if child != index && self.classes.subclass_at(child, &class_name)
+                if child != index
+                    && self.classes.subclass_at(child, &class_name)
                     && let Some((owner, getter, _)) = self.classes.accessor(child, &field)
-                    && owner == child && !getter.is_nil()
+                    && owner == child
+                    && !getter.is_nil()
                 {
                     getters.push((owner, getter));
                 }
@@ -3844,11 +3867,15 @@ impl Lowerer<'_> {
                     self.request_accessor(owner, &field, false, getter)?;
                 }
                 let value = self.coerce(obj, Type::Dyn, node.expression())?;
-                return Ok(Some(self.dynamic_get(node, value, Expr::StrLit {
-                    value: field,
-                    r#type: Type::String,
-                    loc: self.loc(node),
-                })));
+                return Ok(Some(self.dynamic_get(
+                    node,
+                    value,
+                    Expr::StrLit {
+                        value: field,
+                        r#type: Type::String,
+                        loc: self.loc(node),
+                    },
+                )));
             }
         }
         // A JavaScript factory can return a subclass through a base-class
@@ -3860,12 +3887,17 @@ impl Lowerer<'_> {
             && parent.kind() == SyntaxKind::CallExpression
             && parent.expression() == node
             && self.field_type(&class_name, &field).is_none()
-            && self.classes.definitions.iter().enumerate().any(|(child, _)| {
-                child != index && self.classes.subclass_at(child, &class_name)
-                    && self.classes.method(child, &field).is_some()
-            });
-        if derived_method || ((js_class || method_guard) && has_method)
-        {
+            && self
+                .classes
+                .definitions
+                .iter()
+                .enumerate()
+                .any(|(child, _)| {
+                    child != index
+                        && self.classes.subclass_at(child, &class_name)
+                        && self.classes.method(child, &field).is_some()
+                });
+        if derived_method || ((js_class || method_guard) && has_method) {
             self.layout_class(index)?;
             let methods = self.classes.dynamic_method_candidates_for_type(
                 &Type::Object {
@@ -4466,19 +4498,22 @@ impl Lowerer<'_> {
             return Ok(match value.ty() {
                 ty if matches!(&ty, Type::Bytes { elem } if elem == element)
                     || matches!(&ty, Type::Object { class_name } if element == "u8"
-                        && self.classes.subclass(class_name, map_bases::UINT8)) => Expr::Sequence {
-                    stmts: vec![Stmt::Expression {
-                        expr: value,
-                        loc: self.loc(node.left()),
-                    }],
-                    result: Box::new(Expr::BoolLit {
-                        value: true,
+                        && self.classes.subclass(class_name, map_bases::UINT8)) =>
+                {
+                    Expr::Sequence {
+                        stmts: vec![Stmt::Expression {
+                            expr: value,
+                            loc: self.loc(node.left()),
+                        }],
+                        result: Box::new(Expr::BoolLit {
+                            value: true,
+                            r#type: Type::Bool,
+                            loc: self.loc(node),
+                        }),
                         r#type: Type::Bool,
                         loc: self.loc(node),
-                    }),
-                    r#type: Type::Bool,
-                    loc: self.loc(node),
-                },
+                    }
+                }
                 Type::Dyn => Expr::DynTest {
                     value: Box::new(value),
                     test: test.into(),
@@ -4503,13 +4538,10 @@ impl Lowerer<'_> {
         }
         // `self instanceof DataView` (Effect's Hash): DataViews have one
         // reserved record layout; erased values test that brand.
-        if node.right().kind() == SyntaxKind::Identifier
-            && node.right().text() == "DataView"
-            && {
-                let symbol = self.symbol(node.right());
-                self.primitive_symbol(symbol, "DataView", None)
-            }
-        {
+        if node.right().kind() == SyntaxKind::Identifier && node.right().text() == "DataView" && {
+            let symbol = self.symbol(node.right());
+            self.primitive_symbol(symbol, "DataView", None)
+        } {
             let ty = value.ty();
             return Ok(if matches!(ty, Type::Dyn | Type::Caught) {
                 let value = if ty == Type::Caught {

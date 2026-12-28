@@ -42,14 +42,19 @@ impl Drop for Validation<'_> {
 
 impl Lookup {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
 impl Module {
     pub(super) fn begin_validation(&self) -> Validation<'_> {
         let tables = Arc::new(self.build_tables());
-        *self.lookup.state() = State { tables: Some(tables), validating: true };
+        *self.lookup.state() = State {
+            tables: Some(tables),
+            validating: true,
+        };
         Validation(&self.lookup)
     }
 
@@ -63,8 +68,16 @@ impl Module {
         }
         for (index, function) in self.functions.iter().enumerate() {
             for (position, stmt) in function.body.iter().enumerate() {
-                if let Stmt::Assign { local_id, initializes_global: true, .. } = stmt {
-                    tables.initializers.entry(local_id.clone()).or_insert((index, position));
+                if let Stmt::Assign {
+                    local_id,
+                    initializes_global: true,
+                    ..
+                } = stmt
+                {
+                    tables
+                        .initializers
+                        .entry(local_id.clone())
+                        .or_insert((index, position));
                 }
             }
         }
@@ -74,7 +87,9 @@ impl Module {
     fn tables(&self) -> (Arc<Tables>, bool) {
         let mut state = self.lookup.state();
         let validating = state.validating;
-        let tables = state.tables.get_or_insert_with(|| Arc::new(self.build_tables()));
+        let tables = state
+            .tables
+            .get_or_insert_with(|| Arc::new(self.build_tables()));
         (tables.clone(), validating)
     }
 
@@ -105,9 +120,7 @@ impl Module {
     }
 
     pub fn initializer(&self, id: &str) -> Option<&Stmt> {
-        let initializes = |stmt: &&Stmt| {
-            matches!(stmt, Stmt::Assign { local_id, initializes_global: true, .. } if local_id == id)
-        };
+        let initializes = |stmt: &&Stmt| matches!(stmt, Stmt::Assign { local_id, initializes_global: true, .. } if local_id == id);
         let (tables, exact) = self.tables();
         let found = tables
             .initializers
@@ -117,13 +130,21 @@ impl Module {
         if found.is_some() || exact {
             return found;
         }
-        self.functions.iter().flat_map(|function| &function.body).find(initializes)
+        self.functions
+            .iter()
+            .flat_map(|function| &function.body)
+            .find(initializes)
     }
 
     /// Whether erasing the type would lose a symbol method.
     pub(super) fn has_symbol_methods(&self, ty: &Type) -> bool {
         let (tables, exact) = self.tables();
-        let results = || tables.symbol_methods.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let results = || {
+            tables
+                .symbol_methods
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
         if exact && let Some(result) = results().get(ty) {
             return *result;
         }
@@ -137,7 +158,12 @@ impl Module {
     /// `valid_type` for a type that is not part of another one.
     pub(super) fn valid_root_type(&self, ty: &Type) -> bool {
         let (tables, exact) = self.tables();
-        let proven = || tables.valid_types.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let proven = || {
+            tables
+                .valid_types
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
         if exact && proven().contains(ty) {
             return true;
         }

@@ -1259,19 +1259,27 @@ fn lower_internal(
                         && let Some(base) = classes.base_name(&class_name)
                     {
                         if let Expr::StrLit { value: name, .. } = key {
-                            erased_receivers.push((Type::Object { class_name: base }, name.clone()));
+                            erased_receivers
+                                .push((Type::Object { class_name: base }, name.clone()));
                         } else {
                             computed_receivers.insert(base);
                         }
                     }
                     // `erased.get(key)` extracts the method value first.
-                    if let Expr::DynKeyGet { value: receiver, key, .. } = value {
+                    if let Expr::DynKeyGet {
+                        value: receiver,
+                        key,
+                        ..
+                    } = value
+                    {
                         if let Expr::StrLit { value: name, .. } = key.as_ref() {
                             invoked_methods.insert(name.clone());
                         } else if let Expr::DynFrom { value: source, .. } = receiver.as_ref() {
                             // `this[command](...)` can name any member.
                             match source.ty() {
-                                Type::Object { class_name } => computed_receivers.insert(class_name),
+                                Type::Object { class_name } => {
+                                    computed_receivers.insert(class_name)
+                                }
                                 Type::Classval { class_name } => computed_values.insert(class_name),
                                 _ => false,
                             };
@@ -1310,7 +1318,10 @@ fn lower_internal(
                 }
                 // A native stream calls the overridden methods of its object.
                 if lowerer.classes.has_streams() {
-                    for class in [classes::node_streams::READABLE, classes::node_streams::WRITABLE] {
+                    for class in [
+                        classes::node_streams::READABLE,
+                        classes::node_streams::WRITABLE,
+                    ] {
                         boxed_classes.insert(class.to_string());
                     }
                     for name in classes::node_streams::HOOKS {
@@ -1373,7 +1384,9 @@ fn lower_internal(
                     &computed_receivers,
                 ) {
                     if demanded_dynamic_methods.insert((owner, format!("get:{name}")))
-                        && lowerer.request_accessor(owner, &name, false, getter).is_ok()
+                        && lowerer
+                            .request_accessor(owner, &name, false, getter)
+                            .is_ok()
                     {
                         requested = true;
                     }
@@ -1704,7 +1717,10 @@ fn contextually_typed_default(diagnostic: &source_frontend::core::Diagnostic) ->
         };
         let actual = checker.get_type_at_location(binding.name());
         actual.is_some()
-            && !checker.ty(actual).flags.intersects(TypeFlags::ANY | TypeFlags::UNKNOWN)
+            && !checker
+                .ty(actual)
+                .flags
+                .intersects(TypeFlags::ANY | TypeFlags::UNKNOWN)
             && actual == checker.get_type_of_symbol(property)
     })
 }

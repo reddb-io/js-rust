@@ -200,7 +200,9 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String
             return Err("JSRN0001: survey only replaces an existing native-survey report".into());
         }
     }
-    let parent = out.parent().ok_or("JSRN0001: survey output has no parent")?;
+    let parent = out
+        .parent()
+        .ok_or("JSRN0001: survey output has no parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let work = tempfile::Builder::new()

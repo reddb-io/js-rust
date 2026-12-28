@@ -1426,7 +1426,9 @@ impl Lowerer<'_> {
             let size = match node.kind() {
                 SyntaxKind::PropertyAccessExpression => node.name().text() == "size",
                 SyntaxKind::ElementAccessExpression => {
-                    self.literal_property_key(node.argument_expression()).as_deref() == Some("size")
+                    self.literal_property_key(node.argument_expression())
+                        .as_deref()
+                        == Some("size")
                 }
                 _ => false,
             };
@@ -1520,7 +1522,11 @@ impl Lowerer<'_> {
                 && self.field_type(class_name, &field).is_none()
                 && self.classes.getter_candidate(class_name, &field).is_none()
             {
-                return Ok(if field == "destroyed" { Type::Bool } else { Type::Dyn });
+                return Ok(if field == "destroyed" {
+                    Type::Bool
+                } else {
+                    Type::Dyn
+                });
             }
             if let Some(ty) = self.ensure_contract_field(class_name, &field, node)? {
                 return Ok(ty);
@@ -1700,7 +1706,11 @@ impl Lowerer<'_> {
                     return Ok(value);
                 }
                 if self.classes.subclass(&class_name, "%Error") {
-                    return Ok(self.dynamic_get(node, self.coerce(receiver, Type::Dyn, node)?, key));
+                    return Ok(self.dynamic_get(
+                        node,
+                        self.coerce(receiver, Type::Dyn, node)?,
+                        key,
+                    ));
                 }
                 return Err(self.refuse(node, "optional class member has no readable descriptor"));
             }

@@ -160,7 +160,9 @@ fn segment(
             let boxed = values::box_value(&function.return_type, "returned", module);
             output.push_str(&format!("let returned = {result}; let returned = {boxed}; native_promise_settle(&target, returned);"));
         } else {
-            output.push_str("let returned = NativeValue::Undefined; native_promise_settle(&target, returned);");
+            output.push_str(
+                "let returned = NativeValue::Undefined; native_promise_settle(&target, returned);",
+            );
         }
     }
 }

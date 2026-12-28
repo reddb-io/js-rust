@@ -18,7 +18,8 @@ impl ClassGraph {
                 if member.kind() == SyntaxKind::SetAccessor
                     && !member.modifier_flags().intersects(ModifierFlags::STATIC)
                     && member.name().kind() == SyntaxKind::Identifier
-                    && self.accessor(receiver, member.name().text())
+                    && self
+                        .accessor(receiver, member.name().text())
                         .is_some_and(|(_, _, setter)| setter == member)
                 {
                     setters.insert((index, member.name().text().to_string()), member);
@@ -386,23 +387,26 @@ impl Lowerer<'_> {
         let mut signature = signature?;
         // A JS setter can replace an initial instance with a sibling class.
         // Its parameter must not be constrained by the inferred getter type.
-        if write && parameter_abi::is_javascript(node)
+        if write
+            && parameter_abi::is_javascript(node)
             && matches!(signature.params[0].r#type, Type::Object { .. })
         {
             signature.params[0].r#type = Type::Dyn;
         }
-        if !write && parameter_abi::is_javascript(node)
+        if !write
+            && parameter_abi::is_javascript(node)
             && matches!(signature.return_type, Type::Object { .. })
         {
             let mut returns = Vec::new();
             parameter_abi::collect_returns(node.body(), &mut returns);
             // A computed index into a JS array need not have the nominal
             // type inferred from the first item, and can also be absent.
-            if returns.iter().any(|value| !value.is_nil()
-                && value.kind() == SyntaxKind::ElementAccessExpression
-                && value.argument_expression().kind() != SyntaxKind::NumericLiteral
-                && matches!(self.ty(value.expression()), Ok(Type::Array { .. })))
-            {
+            if returns.iter().any(|value| {
+                !value.is_nil()
+                    && value.kind() == SyntaxKind::ElementAccessExpression
+                    && value.argument_expression().kind() != SyntaxKind::NumericLiteral
+                    && matches!(self.ty(value.expression()), Ok(Type::Array { .. }))
+            }) {
                 signature.return_type = Type::Dyn;
             }
         }
@@ -478,11 +482,7 @@ impl Lowerer<'_> {
         if !is_super {
             for child in 0..self.classes.definitions.len() {
                 self.resolve_class(child)?;
-                if child == index
-                    || !self
-                        .classes
-                        .subclass_at(child, &class_name)
-                {
+                if child == index || !self.classes.subclass_at(child, &class_name) {
                     continue;
                 }
                 self.layout_class(child)?;

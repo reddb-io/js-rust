@@ -488,10 +488,7 @@ pub(super) fn snapshot(
                             info.flags.intersects(SymbolFlags::INTERFACE)
                                 && info.flags.intersects(SymbolFlags::VALUE)
                                 && is_declaration(&file.file_name)
-                                && crate::project::standard_lib_name(
-                                    &file.file_name,
-                                )
-                                .is_none()
+                                && crate::project::standard_lib_name(&file.file_name).is_none()
                         }
                     };
                     let properties = lowerer.checker.get_properties_of_type(instance).to_vec();
@@ -893,7 +890,10 @@ pub(super) fn snapshot(
             // lose its imported parameter types in the implementation graph.
             // Keep only a unique, portable signature from the checked graph.
             if lowerer.declaration_abi
-                && matches!(node.kind(), SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression)
+                && matches!(
+                    node.kind(),
+                    SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+                )
                 && node.parent().kind() == SyntaxKind::BinaryExpression
                 && node.parent().operator_token().kind() == SyntaxKind::EqualsToken
                 && node.parent().right() == node
@@ -1163,9 +1163,9 @@ impl Lowerer<'_> {
     pub(super) fn checked_handler_signature(&mut self, node: Node) -> Option<Type> {
         let parameters = node.parameters();
         if parameters.is_empty()
-            || parameters.into_iter().any(|param| {
-                param.type_().is_nil() || !param.dot_dot_dot_token().is_nil()
-            })
+            || parameters
+                .into_iter()
+                .any(|param| param.type_().is_nil() || !param.dot_dot_dot_token().is_nil())
         {
             return None;
         }
@@ -1182,7 +1182,8 @@ impl Lowerer<'_> {
                 continue;
             }
             let ty = self.type_id(arm)?;
-            if !matches!(&ty, Type::Func { params, rest: false, .. } if params.len() == node.parameters().len()) {
+            if !matches!(&ty, Type::Func { params, rest: false, .. } if params.len() == node.parameters().len())
+            {
                 continue;
             }
             if compatible.is_some() {

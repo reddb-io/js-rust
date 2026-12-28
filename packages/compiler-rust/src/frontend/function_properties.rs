@@ -93,7 +93,9 @@ pub(super) fn js_function_name(node: Node) -> Option<String> {
     // variable or class field) and methods named by their key.
     if matches!(
         node.kind(),
-        SyntaxKind::PropertyAssignment | SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration
+        SyntaxKind::PropertyAssignment
+            | SyntaxKind::VariableDeclaration
+            | SyntaxKind::PropertyDeclaration
     ) && !node.initializer().is_nil()
     {
         return js_function_name(primitives::primitive_source(node.initializer()));

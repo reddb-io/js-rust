@@ -720,8 +720,12 @@ impl Lowerer<'_> {
         let arms = &self.unions[union_id].arms;
         (self.namespace_values.non_thenable.contains(&ty)
             && arms.contains(&ty)
-            && arms.iter().all(|arm| arm == &ty || matches!(arm, Type::Null | Type::Undefined)))
-            .then_some(Type::Promise { inner: Box::new(ty) })
+            && arms
+                .iter()
+                .all(|arm| arm == &ty || matches!(arm, Type::Null | Type::Undefined)))
+        .then_some(Type::Promise {
+            inner: Box::new(ty),
+        })
     }
 
     pub(super) fn namespace_reference(&mut self, node: Node) -> Result<Option<Expr>, String> {

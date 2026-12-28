@@ -212,7 +212,12 @@ impl Lowerer<'_> {
     /// The type arguments of an instantiated generic type. Another type has
     /// none, also when it carries the symbol of a generic declaration.
     pub(super) fn generic_arguments(&mut self, id: TypeId) -> Vec<TypeId> {
-        if self.checker.ty(id).object_flags().intersects(ObjectFlags::REFERENCE) {
+        if self
+            .checker
+            .ty(id)
+            .object_flags()
+            .intersects(ObjectFlags::REFERENCE)
+        {
             self.checker.get_type_arguments(id).to_vec()
         } else {
             Vec::new()
@@ -531,12 +536,18 @@ impl Lowerer<'_> {
             // Erase just this parameter union so the surrounding callback
             // tuple retains its distinct getter and setter signatures.
             if let [left, right] = arms.as_slice()
-                && let (map @ Type::Map { .. }, Type::Func { params, ret, rest: false }) =
-                    if matches!(left, Type::Map { .. }) {
-                        (left, right)
-                    } else {
-                        (right, left)
-                    }
+                && let (
+                    map @ Type::Map { .. },
+                    Type::Func {
+                        params,
+                        ret,
+                        rest: false,
+                    },
+                ) = if matches!(left, Type::Map { .. }) {
+                    (left, right)
+                } else {
+                    (right, left)
+                }
                 && params.as_slice() == std::slice::from_ref(map)
                 && ret.as_ref() == map
             {
@@ -546,13 +557,26 @@ impl Lowerer<'_> {
             // callback boundary with different structural tags per item.
             // Keep a single array owner instead of narrowing the entire
             // array to one element-union layout.
-            if [".cjs", ".js", ".mjs"].iter().any(|ext| self.file.ends_with(ext))
-                && arms.len() > 1 && arms.iter().all(|arm| {
-                let Type::Array { elem } = arm else { return false };
-                let Type::Union { union_id } = **elem else { return false };
-                self.unions[union_id].arms.iter().any(|item| matches!(item, Type::Record { .. }))
-            }) {
-                return Some(Type::Array { elem: Box::new(Type::Dyn) });
+            if [".cjs", ".js", ".mjs"]
+                .iter()
+                .any(|ext| self.file.ends_with(ext))
+                && arms.len() > 1
+                && arms.iter().all(|arm| {
+                    let Type::Array { elem } = arm else {
+                        return false;
+                    };
+                    let Type::Union { union_id } = **elem else {
+                        return false;
+                    };
+                    self.unions[union_id]
+                        .arms
+                        .iter()
+                        .any(|item| matches!(item, Type::Record { .. }))
+                })
+            {
+                return Some(Type::Array {
+                    elem: Box::new(Type::Dyn),
+                });
             }
             return self.intern_union(arms);
         }
@@ -1123,10 +1147,16 @@ impl Lowerer<'_> {
         // JS flow inference can widen string[] to any[] after a branch.
         // A narrowing read cannot recover a different array layout by tag.
         // Pick one representation at the join, including for hoisted vars.
-        let javascript = [".cjs", ".js", ".mjs"].iter().any(|ext| self.file.ends_with(ext));
+        let javascript = [".cjs", ".js", ".mjs"]
+            .iter()
+            .any(|ext| self.file.ends_with(ext));
         if javascript
-            && arms.iter().any(|arm| matches!(arm, Type::Array { elem } if **elem == Type::Dyn))
-            && arms.iter().all(|arm| matches!(arm, Type::Array { .. } | Type::Undefined | Type::Null))
+            && arms
+                .iter()
+                .any(|arm| matches!(arm, Type::Array { elem } if **elem == Type::Dyn))
+            && arms
+                .iter()
+                .all(|arm| matches!(arm, Type::Array { .. } | Type::Undefined | Type::Null))
         {
             arms.retain(|arm| !matches!(arm, Type::Array { elem } if **elem != Type::Dyn));
         }
@@ -1138,8 +1168,17 @@ impl Lowerer<'_> {
         // literal of a table (`[3, "ns", ["a", ["b"]], fn]`) would get its own
         // union and its own array type, and a program has thousands of them.
         if javascript
-            && arms.iter().any(|arm| matches!(arm, Type::Array { .. } | Type::Func { .. } | Type::Record { .. }))
-            && arms.iter().filter(|arm| !matches!(arm, Type::Undefined | Type::Null)).count() > 1
+            && arms.iter().any(|arm| {
+                matches!(
+                    arm,
+                    Type::Array { .. } | Type::Func { .. } | Type::Record { .. }
+                )
+            })
+            && arms
+                .iter()
+                .filter(|arm| !matches!(arm, Type::Undefined | Type::Null))
+                .count()
+                > 1
         {
             return Some(Type::Dyn);
         }
@@ -1466,8 +1505,13 @@ impl Lowerer<'_> {
         // When a JS value flows straight back into an erased slot, a
         // transient nominal view must not force a borrowed prototype (or
         // an alias of it) to have instance storage.
-        if target == Type::Dyn && parameter_abi::is_javascript(node)
-            && let Expr::DynCheck { value: inner, r#type: Type::Object { .. } | Type::Set { .. } | Type::Map { .. }, .. } = &value
+        if target == Type::Dyn
+            && parameter_abi::is_javascript(node)
+            && let Expr::DynCheck {
+                value: inner,
+                r#type: Type::Object { .. } | Type::Set { .. } | Type::Map { .. },
+                ..
+            } = &value
             && inner.ty() == Type::Dyn
         {
             return Ok(*inner.clone());
@@ -2527,7 +2571,10 @@ impl Lowerer<'_> {
             // returns a narrower structural view of the populated array.
             // Check the tag first, then reuse array.view so mutations and
             // identity stay observable through the captured owner.
-            let mut present = self.unions[union_id].arms.iter().enumerate()
+            let mut present = self.unions[union_id]
+                .arms
+                .iter()
+                .enumerate()
                 .filter(|(_, arm)| !matches!(arm, Type::Null | Type::Undefined));
             if let Some((tag, arm @ Type::Array { elem: source })) = present.next()
                 && present.next().is_none()
@@ -4877,11 +4924,12 @@ impl Lowerer<'_> {
                     let value = self.dynamic_literal(node)?;
                     return self.coerce(value, target, node);
                 }
-                if node
-                    .elements()
-                    .into_iter()
-                    .any(|element| matches!(element.kind(), SyntaxKind::SpreadElement | SyntaxKind::OmittedExpression))
-                {
+                if node.elements().into_iter().any(|element| {
+                    matches!(
+                        element.kind(),
+                        SyntaxKind::SpreadElement | SyntaxKind::OmittedExpression
+                    )
+                }) {
                     let value = self.array_spread_literal(node, array)?;
                     return self.coerce(value, target, node);
                 }
@@ -5027,10 +5075,20 @@ impl Lowerer<'_> {
                             return None;
                         };
                         let equivalent = |left: &Type, right: &Type| {
-                            ir::record_equivalence::equivalent(left, right, &self.records, &self.unions)
+                            ir::record_equivalence::equivalent(
+                                left,
+                                right,
+                                &self.records,
+                                &self.unions,
+                            )
                         };
                         let mut compatible = arity_matches.iter().filter(|candidate| {
-                            let Type::Func { params: args, ret: result, .. } = candidate else {
+                            let Type::Func {
+                                params: args,
+                                ret: result,
+                                ..
+                            } = candidate
+                            else {
                                 return false;
                             };
                             params.len() == args.len()
@@ -5838,9 +5896,10 @@ impl Lowerer<'_> {
             {
                 return None;
             }
-            if fields.iter().all(|field| {
-                present.contains_key(&field.name) || field.r#type != Type::Dyn
-            }) {
+            if fields
+                .iter()
+                .all(|field| present.contains_key(&field.name) || field.r#type != Type::Dyn)
+            {
                 if explicit.is_some() {
                     return None;
                 }
@@ -6574,7 +6633,11 @@ impl Lowerer<'_> {
         // of the actual builtin is a constructor value with host properties.
         if parameter_abi::is_javascript(node)
             && node.name().text() == "getPrototypeOf"
-            && let Expr::DynCheck { value, r#type: Type::Record { .. }, .. } = &obj
+            && let Expr::DynCheck {
+                value,
+                r#type: Type::Record { .. },
+                ..
+            } = &obj
             && let symbol = self.symbol(node.name())
             && self.primitive_symbol(symbol, "getPrototypeOf", Some("ObjectConstructor"))
         {
@@ -6726,7 +6789,9 @@ impl Lowerer<'_> {
                 // In unchecked JavaScript a mutable static singleton can
                 // start as null and later contain an instance. Read the live
                 // property even when the checker sees only its initializer.
-                if (constructed || node.name().text() == "prototype" || matches!(ty, Type::Null | Type::Undefined))
+                if (constructed
+                    || node.name().text() == "prototype"
+                    || matches!(ty, Type::Null | Type::Undefined))
                     && parameter_abi::is_javascript(node)
                 {
                     return Ok(value);
@@ -6786,7 +6851,9 @@ impl Lowerer<'_> {
         // A property access on null or undefined must throw inside the
         // program's try/catch, even if its result is discarded.
         if (matches!(obj.ty(), Type::Bytes { .. } | Type::Null | Type::Undefined)
-            || (matches!(obj.ty(), Type::Array { .. }) && (matches!(node.name().text(), "join" | "toString" | "splice") || self.symbol(node.name()) == 0)))
+            || (matches!(obj.ty(), Type::Array { .. })
+                && (matches!(node.name().text(), "join" | "toString" | "splice")
+                    || self.symbol(node.name()) == 0)))
             && parameter_abi::is_javascript(node)
         {
             let receiver = self.coerce(obj, Type::Dyn, node.expression())?;
@@ -7073,7 +7140,10 @@ impl Lowerer<'_> {
             return self.nullable_record_set(node, obj);
         }
         if let Type::Union { union_id } = obj.ty()
-            && self.unions[union_id].arms.iter().any(|arm| matches!(arm, Type::Record { .. }))
+            && self.unions[union_id]
+                .arms
+                .iter()
+                .any(|arm| matches!(arm, Type::Record { .. }))
             && self.unions[union_id].arms.iter().all(|arm| {
                 matches!(arm, Type::Record { shape_id }
                     if !self.records[*shape_id].tuple

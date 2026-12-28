@@ -28,8 +28,7 @@ impl Lowerer<'_> {
             .any(|declaration| {
                 let file = source_file_info(get_source_file_of_node(*declaration));
                 is_declaration(&file.file_name)
-                    && crate::project::standard_lib_name(&file.file_name)
-                        .is_none()
+                    && crate::project::standard_lib_name(&file.file_name).is_none()
             })
     }
 
@@ -96,8 +95,7 @@ impl Lowerer<'_> {
                 .is_some_and(|file| is_declaration(&file.file_name));
             let external_declaration = declaration_file.as_ref().is_some_and(|file| {
                 is_declaration(&file.file_name)
-                    && crate::project::standard_lib_name(&file.file_name)
-                        .is_none()
+                    && crate::project::standard_lib_name(&file.file_name).is_none()
             });
             if info.flags.intersects(SymbolFlags::CLASS) && declaration_only {
                 // A nominal reference crosses the checked/execution graph boundary

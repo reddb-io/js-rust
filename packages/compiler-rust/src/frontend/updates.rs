@@ -530,16 +530,17 @@ impl Lowerer<'_> {
                 r#type: Type::Bool,
                 loc: self.loc(node.left()),
             },
-            SyntaxKind::BarBarEqualsToken | SyntaxKind::AmpersandAmpersandEqualsToken =>
-                self.condition(old.clone(), operand)?,
+            SyntaxKind::BarBarEqualsToken | SyntaxKind::AmpersandAmpersandEqualsToken => {
+                self.condition(old.clone(), operand)?
+            }
             _ => unreachable!(),
         };
         let write = Expr::Sequence {
-                stmts: assigned,
-                result: Box::new(right),
-                r#type: Type::Dyn,
-                loc: self.loc(node.right()),
-            };
+            stmts: assigned,
+            result: Box::new(right),
+            r#type: Type::Dyn,
+            loc: self.loc(node.right()),
+        };
         let (then, else_) = if node.operator_token().kind() == SyntaxKind::BarBarEqualsToken {
             (old, write)
         } else {
@@ -1029,16 +1030,15 @@ impl Lowerer<'_> {
         // `(__.prototype = b.prototype, new __())` in TypeScript's ES5
         // `__extends`: a JavaScript function object's own property store,
         // `prototype` included, is written through the function value.
-        let receiver =
-            if parameter_abi::is_javascript(node)
-                && (matches!(receiver.ty(), Type::Func { .. })
-                    || matches!(receiver.ty(), Type::Object { class_name }
+        let receiver = if parameter_abi::is_javascript(node)
+            && (matches!(receiver.ty(), Type::Func { .. })
+                || matches!(receiver.ty(), Type::Object { class_name }
                         if ir::builtin_error_class(&class_name)))
-            {
-                self.coerce(receiver, Type::Dyn, member.expression())?
-            } else {
-                receiver
-            };
+        {
+            self.coerce(receiver, Type::Dyn, member.expression())?
+        } else {
+            receiver
+        };
         let mut stmts = Vec::new();
         // `(_a = result.schema).default ?? (_a.default = ...)` (zod's compiled
         // to-json-schema): a JavaScript receiver held in a union slot is written
@@ -1231,7 +1231,9 @@ impl Lowerer<'_> {
             || matches!(storage, Type::Union { union_id } if self.unions[union_id].arms.contains(&Type::String) && self.unions[union_id].arms.iter().all(|arm| matches!(arm, Type::String | Type::Undefined)));
         // A JS binding can hold both text and a buffer array. Keep the old
         // tag for addition and validate the result against its owning union.
-        let mixed_add = op == "+" && !string && parameter_abi::is_javascript(node)
+        let mixed_add = op == "+"
+            && !string
+            && parameter_abi::is_javascript(node)
             && matches!(storage, Type::Union { union_id }
                 if self.unions[union_id].arms.contains(&Type::String));
         if !local.mutable || !(numeric(&storage) || op == "+" && string || mixed_add) {
@@ -1250,7 +1252,11 @@ impl Lowerer<'_> {
             &mut stmts,
             node,
         );
-        let old = if mixed_add { self.coerce(old, Type::Dyn, operand)? } else { old };
+        let old = if mixed_add {
+            self.coerce(old, Type::Dyn, operand)?
+        } else {
+            old
+        };
         let right = self.primitive_operand(node.right())?;
         let right = self.compound_numeric_operand(right, node.right())?;
         let right = if !string
@@ -1304,9 +1310,7 @@ impl Lowerer<'_> {
             || matches!(storage, Type::Union { union_id }
                 if self.unions[union_id].arms.contains(&Type::F64)
                     && self.unions[union_id].arms.iter().all(|t| matches!(t, Type::F64 | Type::Undefined)));
-        let checked_dynamic_add = op == "+"
-            && number_slot
-            && right.ty() == Type::Dyn;
+        let checked_dynamic_add = op == "+" && number_slot && right.ty() == Type::Dyn;
         if op == "+"
             && storage != Type::Dyn
             && !string
@@ -2079,7 +2083,8 @@ impl Lowerer<'_> {
         let erased = storage == Type::Dyn
             && parameter_abi::is_javascript(node)
             && self.ty(operand).ok() != Some(Type::F64);
-        let mixed = erased || matches!(&storage, Type::Union { union_id }
+        let mixed = erased
+            || matches!(&storage, Type::Union { union_id }
             if self.unions[*union_id].arms.contains(&Type::Bigint)
             && self.unions[*union_id].arms.contains(&Type::F64)
             && self.unions[*union_id].arms.iter().all(|arm| matches!(arm, Type::F64 | Type::Bigint | Type::Undefined)));
@@ -2095,7 +2100,11 @@ impl Lowerer<'_> {
         let (old, new) = if bigint {
             let old = self.update_temp(value, &mut stmts, node);
             let one = self.bigint_unit(node);
-            let op = if node.operator() == SyntaxKind::PlusPlusToken { "+" } else { "-" };
+            let op = if node.operator() == SyntaxKind::PlusPlusToken {
+                "+"
+            } else {
+                "-"
+            };
             let new = self.numeric_binary_at(old.clone(), one, op, node, [operand; 2])?;
             (old, new)
         } else if mixed {
@@ -2256,7 +2265,11 @@ impl Lowerer<'_> {
             let new = self.update_temp(new, &mut stmts, node);
             let stored = self.coerce(new.clone(), Type::Dyn, node)?;
             stmts.push(self.checked_dynamic_property_set(node, obj, key, stored)?);
-            let result = if node.kind() == SyntaxKind::PostfixUnaryExpression { old } else { new };
+            let result = if node.kind() == SyntaxKind::PostfixUnaryExpression {
+                old
+            } else {
+                new
+            };
             return Ok(Expr::Sequence {
                 stmts,
                 result: Box::new(self.coerce(result, Type::Dyn, node)?),

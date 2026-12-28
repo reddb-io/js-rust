@@ -18,7 +18,10 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
                 "cp.execFileNative" | "cp.execFilePromise" | "cp.execNative" | "cp.execPromise"
             );
             spawn_sync |= matches!(r#fn.as_str(), "cp.spawnSyncUtf8" | "bun.spawnSync");
-            exec_file_sync |= matches!(r#fn.as_str(), "cp.execFileSyncUtf8" | "cp.execFileSyncBuffer");
+            exec_file_sync |= matches!(
+                r#fn.as_str(),
+                "cp.execFileSyncUtf8" | "cp.execFileSyncBuffer"
+            );
             bun_stdin_write |= r#fn == "bun.stdinWrite";
             child_spawn |= r#fn == "cp.spawn";
             child_listener |= matches!(r#fn.as_str(), "child.on" | "child.once");

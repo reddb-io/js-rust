@@ -526,7 +526,8 @@ impl Lowerer<'_> {
                             && declaration.type_().is_nil()
                             && parameter_abi::is_javascript(declaration)
                             && !declaration.initializer().is_nil()
-                            && declaration.initializer().kind() == SyntaxKind::ArrayLiteralExpression
+                            && declaration.initializer().kind()
+                                == SyntaxKind::ArrayLiteralExpression
                             && let Ok(Type::Array { elem }) = &storage
                             && let Type::Union { union_id } = elem.as_ref()
                             && self.unions[*union_id].arms.len() > 1
@@ -559,8 +560,11 @@ impl Lowerer<'_> {
                         if name == declaration.name()
                             && !declaration.initializer().is_nil()
                             && (self.javascript_prototype_literal(declaration.initializer())
-                                || (parameter_abi::is_javascript(declaration) && self.standard_object(declaration.initializer()))
-                                || self.javascript_prototype_value_candidate(declaration.initializer())
+                                || (parameter_abi::is_javascript(declaration)
+                                    && self.standard_object(declaration.initializer()))
+                                || self.javascript_prototype_value_candidate(
+                                    declaration.initializer(),
+                                )
                                 || self.dynamic_callable_initializer(declaration.initializer()))
                         {
                             storage = Ok(Type::Dyn);

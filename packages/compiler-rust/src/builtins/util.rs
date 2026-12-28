@@ -79,7 +79,12 @@ pub(super) fn apis() -> Vec<Api> {
     const INSPECT: &[&str] = &["tests/corpus/rust-native-inspect/main.cjs"];
     const FORMAT: &[&str] = &["tests/corpus/rust-native-inspect/format.cjs"];
     for (member, ir, helper, fixtures) in [
-        ("inspect", "util.inspect", "native_util_inspect_call", INSPECT),
+        (
+            "inspect",
+            "util.inspect",
+            "native_util_inspect_call",
+            INSPECT,
+        ),
         ("format", "util.format", "native_util_format_call", FORMAT),
         (
             "formatWithOptions",

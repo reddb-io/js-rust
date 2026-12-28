@@ -17,11 +17,22 @@ impl Lowerer<'_> {
         }
         // Only the operand itself undergoes ToPrimitive. A record can
         // have callable fields, including its own valueOf and toString.
-        let represented = |ty: &Type| matches!(ty,
-            Type::Bigint | Type::Record { .. } | Type::Object { .. }
-            | Type::F64 | Type::String | Type::Bool | Type::Null
-            | Type::Undefined | Type::Symbol | Type::Dyn | Type::Caught
-        );
+        let represented = |ty: &Type| {
+            matches!(
+                ty,
+                Type::Bigint
+                    | Type::Record { .. }
+                    | Type::Object { .. }
+                    | Type::F64
+                    | Type::String
+                    | Type::Bool
+                    | Type::Null
+                    | Type::Undefined
+                    | Type::Symbol
+                    | Type::Dyn
+                    | Type::Caught
+            )
+        };
         for ty in [left.ty(), right.ty()] {
             let supported = match &ty {
                 Type::Union { union_id } => self.unions[*union_id].arms.iter().all(represented),

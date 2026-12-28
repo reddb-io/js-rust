@@ -1331,40 +1331,40 @@ impl Lowerer<'_> {
             source
         };
         body.extend([
-                Stmt::VarDecl {
-                    local_id: iterator.id,
-                    init: if process_stdin {
-                        source
-                    } else if web_stream {
-                        Expr::DynInvoke {
-                            recv: Box::new(source),
-                            method: "getReader".into(),
-                            callee_name: "ReadableStream.getReader".into(),
-                            optional: false,
-                            args: vec![],
-                            r#type: Type::Dyn,
-                            loc: loc.clone(),
-                        }
-                    } else {
-                        Expr::LibCall {
-                            r#fn: "dyn.forAwaitIterator".into(),
-                            args: vec![source],
-                            r#type: Type::Dyn,
-                            loc: loc.clone(),
-                        }
-                    },
-                    loc: loc.clone(),
-                },
-                Stmt::VarDecl {
-                    local_id: active.id.clone(),
-                    init: Expr::BoolLit {
-                        value: true,
-                        r#type: Type::Bool,
+            Stmt::VarDecl {
+                local_id: iterator.id,
+                init: if process_stdin {
+                    source
+                } else if web_stream {
+                    Expr::DynInvoke {
+                        recv: Box::new(source),
+                        method: "getReader".into(),
+                        callee_name: "ReadableStream.getReader".into(),
+                        optional: false,
+                        args: vec![],
+                        r#type: Type::Dyn,
                         loc: loc.clone(),
-                    },
+                    }
+                } else {
+                    Expr::LibCall {
+                        r#fn: "dyn.forAwaitIterator".into(),
+                        args: vec![source],
+                        r#type: Type::Dyn,
+                        loc: loc.clone(),
+                    }
+                },
+                loc: loc.clone(),
+            },
+            Stmt::VarDecl {
+                local_id: active.id.clone(),
+                init: Expr::BoolLit {
+                    value: true,
+                    r#type: Type::Bool,
                     loc: loc.clone(),
                 },
-                iteration,
+                loc: loc.clone(),
+            },
+            iteration,
         ]);
         Ok(vec![Stmt::Block { body, loc }])
     }

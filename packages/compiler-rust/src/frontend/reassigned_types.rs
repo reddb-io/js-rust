@@ -34,8 +34,8 @@ use source_frontend::{
 };
 
 use super::{
-    Lowerer, hoisted_reads, local_storage::local_assignment_operator, missing_reads,
-    parameter_abi, parameter_defaults, primitives, receivers, replaced_members, updates,
+    Lowerer, hoisted_reads, local_storage::local_assignment_operator, missing_reads, parameter_abi,
+    parameter_defaults, primitives, receivers, replaced_members, updates,
 };
 
 /// A variable or property and the assignment that stores into it. Patterns and
@@ -141,8 +141,7 @@ fn overridden(checker: &mut Checker, class: Node, found: &mut Vec<Node>) {
                 continue;
             }
             let own = result(checker, member);
-            if checker.ty(own).flags.intersects(TypeFlags::ANY)
-                || contradicts(checker, own, shared)
+            if checker.ty(own).flags.intersects(TypeFlags::ANY) || contradicts(checker, own, shared)
             {
                 found.push(original);
             }
@@ -541,11 +540,9 @@ fn cleared(checker: &mut Checker, write: &Write, symbol: SymbolId) -> TypeFlags 
     let present = |checker: &Checker, ty: TypeId| {
         let ty = checker.ty(ty);
         if ty.flags.intersects(TypeFlags::UNION) {
-            ty.types()
-                .iter()
-                .fold(TypeFlags::NONE, |flags, arm| {
-                    flags | (checker.ty(*arm).flags & nullish)
-                })
+            ty.types().iter().fold(TypeFlags::NONE, |flags, arm| {
+                flags | (checker.ty(*arm).flags & nullish)
+            })
         } else {
             ty.flags & nullish
         }
@@ -969,9 +966,9 @@ impl Lowerer<'_> {
     pub(super) fn reassigned_reference(&mut self, node: Node) -> bool {
         self.reassigned.missing.contains(&node)
             || !self.reassigned.opened.is_empty()
-            && self
-                .referenced_declaration(node)
-                .is_some_and(|declaration| self.reassigned.opened.contains(&declaration))
+                && self
+                    .referenced_declaration(node)
+                    .is_some_and(|declaration| self.reassigned.opened.contains(&declaration))
     }
 
     /// What the variable or property that `node` reads may hold besides values

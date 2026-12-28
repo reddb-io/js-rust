@@ -37,8 +37,7 @@ impl Lowerer<'_> {
                     return false;
                 }
                 let path = &source_file_info(get_source_file_of_node(*declaration)).file_name;
-                crate::project::standard_lib_name(path).is_some()
-                    || path.contains("@types/node")
+                crate::project::standard_lib_name(path).is_some() || path.contains("@types/node")
             })
     }
 
@@ -584,7 +583,8 @@ impl Lowerer<'_> {
         if parameter_abi::is_javascript(node)
             && node.expression().kind() == SyntaxKind::CallExpression
             && self.ty(node.expression()).ok() == Some(Type::String)
-            && (receiver.ty() == Type::Dyn || matches!(&receiver, Expr::DynCheck { value, .. } if value.ty() == Type::Dyn))
+            && (receiver.ty() == Type::Dyn
+                || matches!(&receiver, Expr::DynCheck { value, .. } if value.ty() == Type::Dyn))
         {
             // A JS function with a documented string result can also return
             // an array. Read length on its owning value without a string cast.
@@ -592,7 +592,11 @@ impl Lowerer<'_> {
                 Expr::DynCheck { value, .. } => *value,
                 value => value,
             };
-            let key = Expr::StrLit { value: "length".into(), r#type: Type::String, loc: self.loc(node) };
+            let key = Expr::StrLit {
+                value: "length".into(),
+                r#type: Type::String,
+                loc: self.loc(node),
+            };
             let length = self.dynamic_get(node, owner, key);
             return self.coerce(length, Type::F64, node).map(Some);
         }

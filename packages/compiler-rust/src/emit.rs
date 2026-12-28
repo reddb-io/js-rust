@@ -516,8 +516,9 @@ pub(crate) fn rust_with_env_defaults(
             .as_deref_mut()
             .is_some_and(|cache| cache.append(function, &mut output, module.capture_errors))
         {
-            *function_body_bytes.entry(function.loc.file.clone()).or_default() +=
-                output.len() - function_start;
+            *function_body_bytes
+                .entry(function.loc.file.clone())
+                .or_default() += output.len() - function_start;
             function_ranges.push(RustFunctionRange {
                 source_file: function.loc.file.clone(),
                 start: function_start,
@@ -691,10 +692,20 @@ pub(crate) fn rust_with_env_defaults(
                 protected_linear::start(function_index, &plan, function, module, &mut output);
             } else if let Some(mut plan) = structured_async {
                 let outlined = if function.name == module.entry
-                    && entry_initializer_count >= ENTRY_INITIALIZER_CHUNK * 2 {
+                    && entry_initializer_count >= ENTRY_INITIALIZER_CHUNK * 2
+                {
                     entry_initializer_count
-                } else { 0 };
-                async_cfg::start(function_index, &mut plan, function, module, &mut output, outlined);
+                } else {
+                    0
+                };
+                async_cfg::start(
+                    function_index,
+                    &mut plan,
+                    function,
+                    module,
+                    &mut output,
+                    outlined,
+                );
             } else if let Some(plan) = protected_two {
                 let first = expr(plan.first, function, module);
                 let fallback = expr(plan.fallback, function, module);
@@ -738,7 +749,9 @@ pub(crate) fn rust_with_env_defaults(
                 } else {
                     values::box_value(&function.return_type, "value", module)
                 };
-                output.push_str(&format!("let value = {boxed}; native_promise_settle(&result, value); }}); result\n"));
+                output.push_str(&format!(
+                    "let value = {boxed}; native_promise_settle(&result, value); }}); result\n"
+                ));
             }
         }
         output.push_str("}\n");
@@ -748,7 +761,9 @@ pub(crate) fn rust_with_env_defaults(
                     output.truncate(function_start);
                     output.push_str(&parts);
                 }
-                Err(reason) if tracing => eprintln!("js-rust: {} stays whole: {reason}", function.name),
+                Err(reason) if tracing => {
+                    eprintln!("js-rust: {} stays whole: {reason}", function.name)
+                }
                 Err(_) => {}
             }
         }
@@ -1850,9 +1865,7 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
         | Expr::ArrayIntrinsic { .. } => unreachable!("collection expression"),
         Expr::SetNew { .. } | Expr::SetIntrinsic { .. } => unreachable!("Set expression"),
         Expr::Closure {
-            fn_name,
-            captures,
-            ..
+            fn_name, captures, ..
         } => functions::closure(fn_name, captures, module),
         Expr::CallValue { callee, args, .. } => {
             receivers::call(callee, args, None, function, module)
@@ -2400,7 +2413,10 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
             expr(&args[0], function, module),
         ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "querystring.parse" => {
-            format!("native_querystring_parse({})", expr(&args[0], function, module))
+            format!(
+                "native_querystring_parse({})",
+                expr(&args[0], function, module)
+            )
         }
         Expr::LibCall { r#fn, args, .. } if r#fn == "querystring.stringify" => format!(
             "runtime::querystring_stringify(&({}), &runtime::string(\"&\"), &runtime::string(\"=\"))",
@@ -2681,7 +2697,10 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
             }
         }
         Expr::Unary { op, operand, .. } if op == "~" => {
-            format!("runtime::bit_not({})", number_operand(operand, function, module))
+            format!(
+                "runtime::bit_not({})",
+                number_operand(operand, function, module)
+            )
         }
         Expr::Unary { op, operand, .. } => {
             format!("({op}({}))", number_operand(operand, function, module))
@@ -2896,7 +2915,8 @@ fn statement_with_flow(
             } else {
                 output.push_str("return value; },\n");
             }
-            for (target_id, target, jumps) in exceptions::taken_jumps(output, start, &inner.targets) {
+            for (target_id, target, jumps) in exceptions::taken_jumps(output, start, &inner.targets)
+            {
                 if jumps.0 {
                     writeln!(output, "runtime::Completion::Break({target_id}) => {{").unwrap();
                     iterator_closes(output, &inner.targets, flow.region, target_id);

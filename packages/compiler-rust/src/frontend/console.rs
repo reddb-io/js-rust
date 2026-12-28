@@ -407,7 +407,10 @@ impl Lowerer<'_> {
                 .strip_suffix("Iterator")
                 .is_some_and(|kind| !kind.is_empty())
         {
-            return Err(self.refuse(node, "inspecting an iterator of a typed collection is not ported"));
+            return Err(self.refuse(
+                node,
+                "inspecting an iterator of a typed collection is not ported",
+            ));
         }
         if !matches!(ty, Type::Void | Type::Caught | Type::Dyn)
             && !classes::weak_sets::instance(&ty)
@@ -451,7 +454,10 @@ impl Lowerer<'_> {
             };
             return self.console_argument(*value, node);
         }
-        if matches!(value.ty(), Type::F64 | Type::String | Type::Bool | Type::Dyn) {
+        if matches!(
+            value.ty(),
+            Type::F64 | Type::String | Type::Bool | Type::Dyn
+        ) {
             return Ok(value);
         }
         if value.ty() == Type::Bigint {
@@ -462,7 +468,11 @@ impl Lowerer<'_> {
                 (union_id, self.unions[union_id].arms.clone())
             }
             Type::Null | Type::Undefined => {
-                let text = if value.ty() == Type::Null { "null" } else { "undefined" };
+                let text = if value.ty() == Type::Null {
+                    "null"
+                } else {
+                    "undefined"
+                };
                 return Ok(Expr::StrLit {
                     value: text.into(),
                     r#type: Type::String,

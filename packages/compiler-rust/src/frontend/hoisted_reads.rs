@@ -137,7 +137,12 @@ fn contains(scope: Node, node: Node) -> bool {
     scope.pos() <= node.pos() && node.end() <= scope.end()
 }
 
-fn reads(node: Node, nested: bool, declared: &mut HashMap<String, Vec<Declared>>, found: &mut Vec<Node>) {
+fn reads(
+    node: Node,
+    nested: bool,
+    declared: &mut HashMap<String, Vec<Declared>>,
+    found: &mut Vec<Node>,
+) {
     if declared.is_empty() {
         return;
     }

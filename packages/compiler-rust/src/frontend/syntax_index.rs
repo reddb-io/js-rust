@@ -68,13 +68,15 @@ impl SyntaxIndex {
                 return;
             }
             match node.kind() {
-                SyntaxKind::Identifier => found
-                    .entry(node.text().to_string())
-                    .or_default()
-                    .push(Write {
-                        node: write,
-                        target: node,
-                    }),
+                SyntaxKind::Identifier => {
+                    found
+                        .entry(node.text().to_string())
+                        .or_default()
+                        .push(Write {
+                            node: write,
+                            target: node,
+                        })
+                }
                 SyntaxKind::ArrayLiteralExpression
                 | SyntaxKind::ObjectLiteralExpression
                 | SyntaxKind::ArrayBindingPattern
@@ -162,31 +164,25 @@ impl SyntaxIndex {
 
     /// The first `let` or `const` of `block` itself that declares `name`.
     pub(super) fn lexical_declaration(&self, block: Node, name: &str) -> Option<Node> {
-        let names = Rc::clone(
-            self.0
-                .borrow_mut()
-                .lexical
-                .entry(block)
-                .or_insert_with(|| {
-                    let mut found = HashMap::<String, Vec<Node>>::new();
-                    for statement in block.statements() {
-                        if statement.kind() != SyntaxKind::VariableStatement {
-                            continue;
-                        }
-                        let list = statement.declaration_list();
-                        if !list.flags().intersects(NodeFlags::LET | NodeFlags::CONST) {
-                            continue;
-                        }
-                        for declaration in list.declarations().nodes() {
-                            let name = declaration.name();
-                            if name.kind() == SyntaxKind::Identifier {
-                                found.entry(name.text().to_string()).or_default().push(name);
-                            }
-                        }
+        let names = Rc::clone(self.0.borrow_mut().lexical.entry(block).or_insert_with(|| {
+            let mut found = HashMap::<String, Vec<Node>>::new();
+            for statement in block.statements() {
+                if statement.kind() != SyntaxKind::VariableStatement {
+                    continue;
+                }
+                let list = statement.declaration_list();
+                if !list.flags().intersects(NodeFlags::LET | NodeFlags::CONST) {
+                    continue;
+                }
+                for declaration in list.declarations().nodes() {
+                    let name = declaration.name();
+                    if name.kind() == SyntaxKind::Identifier {
+                        found.entry(name.text().to_string()).or_default().push(name);
                     }
-                    Rc::new(found)
-                }),
-        );
+                }
+            }
+            Rc::new(found)
+        }));
         names.get(name)?.first().copied()
     }
 

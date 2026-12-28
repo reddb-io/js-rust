@@ -165,7 +165,9 @@ impl Lowerer<'_> {
         let groups = match node.kind() {
             SyntaxKind::PropertyAccessExpression => node.name().text() == "groups",
             SyntaxKind::ElementAccessExpression => {
-                self.literal_property_key(node.argument_expression()).as_deref() == Some("groups")
+                self.literal_property_key(node.argument_expression())
+                    .as_deref()
+                    == Some("groups")
             }
             _ => false,
         };
@@ -176,7 +178,12 @@ impl Lowerer<'_> {
         let source = self.checker.get_type_at_location(node.expression());
         self.is_regex_capture_type(source)
             || (self.checker.ty(source).flags.intersects(TypeFlags::UNION)
-                && self.checker.ty(source).types().iter().any(|arm| self.is_regex_capture_type(*arm)))
+                && self
+                    .checker
+                    .ty(source)
+                    .types()
+                    .iter()
+                    .any(|arm| self.is_regex_capture_type(*arm)))
     }
 
     pub(super) fn regex_capture_get(&mut self, node: Node) -> Result<Option<Expr>, String> {
@@ -241,10 +248,7 @@ impl Lowerer<'_> {
             "input" => Type::String,
             "groups" => Type::Dyn,
             "indices" => {
-                return Err(self.refuse(
-                    node,
-                    "RegExp result indices are not ported",
-                ));
+                return Err(self.refuse(node, "RegExp result indices are not ported"));
             }
             _ => return Ok(None),
         };

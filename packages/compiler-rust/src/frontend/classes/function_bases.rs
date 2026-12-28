@@ -133,11 +133,7 @@ impl Lowerer<'_> {
         let receiver = self.coerce(object, Type::Dyn, site)?;
         Ok(Expr::LibCall {
             r#fn: "class.superMember".into(),
-            args: vec![
-                home,
-                key,
-                receiver,
-            ],
+            args: vec![home, key, receiver],
             r#type: Type::Dyn,
             loc,
         })

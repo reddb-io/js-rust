@@ -483,7 +483,9 @@ pub(super) fn partition(
     Ok(Plan {
         libs,
         support_units,
-        dense_units: units.iter().enumerate()
+        dense_units: units
+            .iter()
+            .enumerate()
             .filter_map(|(index, unit)| unit.dense.then_some(index))
             .collect(),
         bridges,

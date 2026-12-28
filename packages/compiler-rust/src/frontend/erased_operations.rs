@@ -22,7 +22,10 @@ fn refused_span(error: &str) -> Option<(i32, i32)> {
         if !after[end..].starts_with(": ") {
             return None;
         }
-        Some((before[at - digits..].parse().ok()?, after[..end].parse().ok()?))
+        Some((
+            before[at - digits..].parse().ok()?,
+            after[..end].parse().ok()?,
+        ))
     })
 }
 
@@ -149,7 +152,8 @@ impl Lowerer<'_> {
     fn erased_operand(&mut self, node: Node) -> Result<Expr, String> {
         let value = self.expression(node)?;
         let value = if self.namespace_capsule(&value.ty()) {
-            self.namespace_erased_value(value.ty(), node)?.unwrap_or(value)
+            self.namespace_erased_value(value.ty(), node)?
+                .unwrap_or(value)
         } else {
             self.live_member_receiver(node, value)
         };
@@ -190,8 +194,10 @@ impl Lowerer<'_> {
         {
             return Ok(None);
         }
-        let Some(Type::Object { class_name }) =
-            self.instance_this.as_ref().map(|local| local.r#type.clone())
+        let Some(Type::Object { class_name }) = self
+            .instance_this
+            .as_ref()
+            .map(|local| local.r#type.clone())
         else {
             return Ok(None);
         };

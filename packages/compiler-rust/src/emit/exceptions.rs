@@ -59,12 +59,20 @@ pub(super) fn taken_jumps<'a>(
     targets: &'a [JumpTarget],
 ) -> Vec<(usize, &'a JumpTarget, (bool, bool))> {
     let code = &output[start..];
-    let taken = |kind: &str, id: usize| code.contains(&format!("return runtime::Completion::{kind}({id})"));
+    let taken =
+        |kind: &str, id: usize| code.contains(&format!("return runtime::Completion::{kind}({id})"));
     targets
         .iter()
         .enumerate()
         .map(|(id, target)| {
-            (id, target, (taken("Break", id), target.allows_continue && taken("Continue", id)))
+            (
+                id,
+                target,
+                (
+                    taken("Break", id),
+                    target.allows_continue && taken("Continue", id),
+                ),
+            )
         })
         .collect()
 }

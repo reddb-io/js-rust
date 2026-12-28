@@ -689,7 +689,8 @@ impl Lowerer<'_> {
                     let id = lowerer.checker.get_symbol_at_location(owner, false);
                     if id.0 != 0 {
                         let decl = lowerer.checker.sym(id).value_declaration;
-                        if !decl.is_nil() && decl.kind() == SyntaxKind::VariableDeclaration
+                        if !decl.is_nil()
+                            && decl.kind() == SyntaxKind::VariableDeclaration
                             && !decl.initializer().is_nil()
                             && decl.initializer().kind() == SyntaxKind::ArrayLiteralExpression
                         {
@@ -706,10 +707,18 @@ impl Lowerer<'_> {
                 } else {
                     (Node::NIL, Node::NIL)
                 };
-                if !name.is_nil() && name.kind() == SyntaxKind::ObjectBindingPattern
-                    && !value.is_nil() && value.kind() == SyntaxKind::CallExpression
-                    && (lowerer.commonjs.requires.contains_key(&declarations::Key::of(value))
-                        || lowerer.commonjs.esm_requires.contains_key(&declarations::Key::of(value)))
+                if !name.is_nil()
+                    && name.kind() == SyntaxKind::ObjectBindingPattern
+                    && !value.is_nil()
+                    && value.kind() == SyntaxKind::CallExpression
+                    && (lowerer
+                        .commonjs
+                        .requires
+                        .contains_key(&declarations::Key::of(value))
+                        || lowerer
+                            .commonjs
+                            .esm_requires
+                            .contains_key(&declarations::Key::of(value)))
                 {
                     // Destructured require() creates local snapshots. Resolving
                     // checker aliases here can initialize the exported cell
@@ -738,8 +747,11 @@ impl Lowerer<'_> {
                         .requires
                         .contains_key(&declarations::Key::of(value))
                         || lowerer.commonjs_binding(value).is_some()
-                        || (matches!(value.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression)
-                            && value.expression().kind() == SyntaxKind::Identifier
+                        || (matches!(
+                            value.kind(),
+                            SyntaxKind::PropertyAccessExpression
+                                | SyntaxKind::ElementAccessExpression
+                        ) && value.expression().kind() == SyntaxKind::Identifier
                             && {
                                 let owner = lowerer.symbol(value.expression());
                                 lowerer.data_bindings.contains(&owner)
@@ -2126,8 +2138,8 @@ impl Lowerer<'_> {
     /// next `require` runs it again.
     fn commonjs_attempt(&mut self, index: usize, node: Node) -> Stmt {
         let loc = self.loc(node);
-        let [caught, thrown] = [("caught", Type::Caught), ("thrown", Type::Dyn)].map(
-            |(name, r#type)| {
+        let [caught, thrown] =
+            [("caught", Type::Caught), ("thrown", Type::Dyn)].map(|(name, r#type)| {
                 let local = Local {
                     id: format!("v{}", self.locals.len()),
                     name: name.into(),
@@ -2137,8 +2149,7 @@ impl Lowerer<'_> {
                 };
                 self.locals.push(local.clone());
                 local
-            },
-        );
+            });
         let mut catch_body = vec![Stmt::VarDecl {
             local_id: thrown.id.clone(),
             init: Expr::CaughtToDyn {

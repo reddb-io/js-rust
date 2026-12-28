@@ -287,7 +287,9 @@ impl Lowerer<'_> {
         // padding): allocate, then Buffer.prototype.fill with the same values.
         if matches!(method, "alloc")
             && (2..=3).contains(&args.len())
-            && args.iter().all(|arg| arg.kind() != SyntaxKind::SpreadElement)
+            && args
+                .iter()
+                .all(|arg| arg.kind() != SyntaxKind::SpreadElement)
         {
             self.ensure_exception_classes(node)?;
             let loc = self.loc(node);
@@ -481,7 +483,9 @@ impl Lowerer<'_> {
         self.ensure_exception_classes(node)?;
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
         if (2..=3).contains(&arguments.len())
-            && arguments.iter().all(|arg| arg.kind() != SyntaxKind::SpreadElement)
+            && arguments
+                .iter()
+                .all(|arg| arg.kind() != SyntaxKind::SpreadElement)
         {
             // `buf.toString(encoding, start[, end])`: the encoding-checked
             // range decoder (end defaults to the buffer's end).

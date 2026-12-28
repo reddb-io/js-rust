@@ -298,7 +298,9 @@ impl Lowerer<'_> {
         let target_arms = &self.unions[*target].arms;
         if self.unions[*source].arms.iter().all(|arm| {
             target_arms.contains(arm) || matches!(arm, Type::Undefined | Type::Null | Type::Void)
-        }) && target_arms.iter().all(|arm| self.unions[*source].arms.contains(arm))
+        }) && target_arms
+            .iter()
+            .all(|arm| self.unions[*source].arms.contains(arm))
         {
             return true;
         }
@@ -404,7 +406,8 @@ impl Lowerer<'_> {
             (_, [implementation])
                 if definition.nodes.iter().all(|node| {
                     node.kind() == SyntaxKind::FunctionDeclaration
-                        && get_source_file_of_node(*node) == get_source_file_of_node(*implementation)
+                        && get_source_file_of_node(*node)
+                            == get_source_file_of_node(*implementation)
                 }) =>
             {
                 *implementation
@@ -526,9 +529,9 @@ impl Lowerer<'_> {
                 } else if ret != Type::Dyn
                     && parameter_abi::is_javascript(definition.nodes[0])
                     && matches!(&signature.return_type, Type::Union { union_id } if
-                        self.unions[*union_id].arms.iter().any(|arm| {
-                            arm == &ret || self.contextual_result_compatible(arm, &ret)
-                        }))
+                    self.unions[*union_id].arms.iter().any(|arm| {
+                        arm == &ret || self.contextual_result_compatible(arm, &ret)
+                    }))
                 {
                     // `key = _toPropertyKey(key)` (Babel): a JavaScript
                     // function returning `string | symbol` consumed by a

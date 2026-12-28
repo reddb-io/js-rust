@@ -645,7 +645,12 @@ impl<'a> Builder<'a> {
                         // the unit-valued resume closure instead of settling
                         // its promise. A trailing local break stays inline.
                         let body = match case.body.split_last() {
-                            Some((Stmt::Break { target_depth: 0, .. }, rest)) => rest,
+                            Some((
+                                Stmt::Break {
+                                    target_depth: 0, ..
+                                },
+                                rest,
+                            )) => rest,
                             _ => case.body.as_slice(),
                         };
                         !falls_through(body) || body.iter().any(Stmt::contains_await)
@@ -1013,7 +1018,9 @@ fn complete(value: Option<&Expr>, function: &Function, module: &Emission<'_>, ou
         let boxed = values::box_value(&function.return_type, "returned", module);
         output.push_str(&format!("let returned = {value}; let returned = {boxed}; native_promise_settle(&target, returned);"));
     } else {
-        output.push_str("let returned = NativeValue::Undefined; native_promise_settle(&target, returned);");
+        output.push_str(
+            "let returned = NativeValue::Undefined; native_promise_settle(&target, returned);",
+        );
     }
 }
 
@@ -1255,7 +1262,9 @@ fn segment(
             statement(stmt, function, module, output);
         }
         let region = ((function_index as u64) << 16) | handler_index as u64;
-        output.push_str(&format!("}})); match native_async_run {{ Ok(()) => {{ native_async_bypass({region}, || {{"));
+        output.push_str(&format!(
+            "}})); match native_async_run {{ Ok(()) => {{ native_async_bypass({region}, || {{"
+        ));
         segment(function_index, next, plan, function, module, output);
         output.push_str(&format!("}}); }}, Err(payload) => {{ let payload = native_async_bypass_check(payload, {region}); let reason = runtime::caught_from_panic(payload);"));
         handler(function_index, handler_index, "reason", plan, output);
@@ -1289,9 +1298,10 @@ pub(super) fn start(
     if initializer_count > 0
         && plan.entry.handler.is_none()
         && plan.entry.prefix.len() >= initializer_count
-        && plan.entry.prefix[..initializer_count].iter()
+        && plan.entry.prefix[..initializer_count]
+            .iter()
             .zip(&function.body)
-            .all(|(a,b)|std::ptr::eq(*a,b))
+            .all(|(a, b)| std::ptr::eq(*a, b))
     {
         for chunk in 0..initializer_count.div_ceil(ENTRY_INITIALIZER_CHUNK) {
             output.push_str(&format!("native_entry_initializers_{chunk}();\n"));

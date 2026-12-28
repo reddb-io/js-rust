@@ -168,14 +168,9 @@ pub(super) fn open(checker: &mut Checker, candidates: Vec<Node>, files: &[Node])
                 .into_iter()
                 .position(|parameter| parameter == *node)
                 .unwrap_or_default();
-            found
-                .get(name.text())
-                .into_iter()
-                .flatten()
-                .any(|mention| {
-                    mentioned(checker, *mention) == symbol
-                        && !agrees(checker, *mention, index, *node)
-                })
+            found.get(name.text()).into_iter().flatten().any(|mention| {
+                mentioned(checker, *mention) == symbol && !agrees(checker, *mention, index, *node)
+            })
         })
         .collect()
 }

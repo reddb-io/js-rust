@@ -1149,8 +1149,10 @@ impl Lowerer<'_> {
         while receiver.kind() == SyntaxKind::ParenthesizedExpression {
             receiver = receiver.expression();
         }
-        if matches!(receiver.kind(), SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression)
-            && let Ok(Type::Record { shape_id }) = self.ty(receiver)
+        if matches!(
+            receiver.kind(),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+        ) && let Ok(Type::Record { shape_id }) = self.ty(receiver)
             && self.records[shape_id].index_value.is_some()
             && self.records[shape_id].fields.is_empty()
             && let Ok(Type::Record { shape_id: source }) = self.ty(receiver.expression())
@@ -1256,7 +1258,9 @@ impl Lowerer<'_> {
                 // A typed object key may run user code during ToPropertyKey.
                 // Reject it before a cast can erase its conversion hooks.
                 let argument = member.argument_expression();
-                let source = self.checker.get_type_at_location(primitives::primitive_source(argument));
+                let source = self
+                    .checker
+                    .get_type_at_location(primitives::primitive_source(argument));
                 if self.checker.ty(source).flags.intersects(TypeFlags::OBJECT) {
                     return Err(self.refuse(
                         argument,
@@ -1288,13 +1292,21 @@ impl Lowerer<'_> {
         {
             let owner = self.expression(prototype.expression())?;
             let owner = self.coerce(owner, Type::Dyn, prototype.expression())?;
-            let prototype = self.dynamic_get(prototype, owner, Expr::StrLit {
-                value: "prototype".into(), r#type: Type::String, loc: self.loc(prototype),
-            });
+            let prototype = self.dynamic_get(
+                prototype,
+                owner,
+                Expr::StrLit {
+                    value: "prototype".into(),
+                    r#type: Type::String,
+                    loc: self.loc(prototype),
+                },
+            );
             let key = self.dynamic_read_key_expression(member.argument_expression())?;
             return self.dynamic_property_set(node, prototype, key);
         }
-        if matches!(obj.ty(), Type::Object { .. } | Type::Classval { .. }) && parameter_abi::is_javascript(node) {
+        if matches!(obj.ty(), Type::Object { .. } | Type::Classval { .. })
+            && parameter_abi::is_javascript(node)
+        {
             // `this[consoleMap[i].n] = _consoleFunc(...)` (OpenTelemetry's
             // DiagConsoleLogger constructor): a JavaScript instance gains own
             // properties under computed names. An untyped key may turn out to

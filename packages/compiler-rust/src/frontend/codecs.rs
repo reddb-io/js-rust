@@ -599,8 +599,7 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
-        let array_like = args.len() == 1
-            && matches!(self.ty(args[0]), Ok(Type::Record { .. }));
+        let array_like = args.len() == 1 && matches!(self.ty(args[0]), Ok(Type::Record { .. }));
         if array_like
             || (name != "Uint8Array"
                 && !args.is_empty()
@@ -1046,7 +1045,9 @@ impl Lowerer<'_> {
         }
         if node.kind() == SyntaxKind::Identifier {
             let symbol = self.symbol(node);
-            let binding = self.bindings.get(&symbol)
+            let binding = self
+                .bindings
+                .get(&symbol)
                 .or_else(|| self.module_bindings.get(&symbol))?;
             if let Type::Object { class_name } = &binding.r#type
                 && class_name.starts_with("native_builtin_Text")
@@ -1058,13 +1059,7 @@ impl Lowerer<'_> {
     }
     /// `bytes.set(source, offset)` for an array whose elements are erased.
     /// The elements convert after the offset has been evaluated.
-    fn erased_array_set(
-        &mut self,
-        node: Node,
-        receiver: Expr,
-        source: Expr,
-        offset: Expr,
-    ) -> Expr {
+    fn erased_array_set(&mut self, node: Node, receiver: Expr, source: Expr, offset: Expr) -> Expr {
         let ty = receiver.ty();
         self.codec_helper(
             node,
@@ -1560,7 +1555,9 @@ impl Lowerer<'_> {
                     .any(|arg| arg.kind() == SyntaxKind::SpreadElement)
                 && (args.len() > 2
                     || !matches!(self.ty(args[0]), Ok(Type::F64 | Type::Bytes { .. }))
-                    || args.get(1).is_some_and(|offset| !matches!(self.ty(*offset), Ok(Type::F64))))
+                    || args
+                        .get(1)
+                        .is_some_and(|offset| !matches!(self.ty(*offset), Ok(Type::F64))))
             {
                 // Text, an encoding or a value known only at run time.
                 let call = Expr::DynInvoke {
@@ -1819,11 +1816,10 @@ impl Lowerer<'_> {
                 // Signed and floating-point accessors keep their Node names;
                 // an omitted offset is 0.
                 name if ty == Type::bytes()
-                    && crate::ir::buffer_numeric_access(name)
-                        .is_some_and(|(write, _)| {
-                            let required = usize::from(write);
-                            (required..=required + 1).contains(&args.len())
-                        }) =>
+                    && crate::ir::buffer_numeric_access(name).is_some_and(|(write, _)| {
+                        let required = usize::from(write);
+                        (required..=required + 1).contains(&args.len())
+                    }) =>
                 {
                     let mut values = args
                         .iter()
@@ -2225,7 +2221,11 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             };
             return self
-                .coerce(value, if encoder { Type::bytes() } else { Type::String }, node)
+                .coerce(
+                    value,
+                    if encoder { Type::bytes() } else { Type::String },
+                    node,
+                )
                 .map(Some);
         }
         let receiver = self.expected_expression(

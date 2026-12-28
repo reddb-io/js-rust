@@ -310,12 +310,7 @@ impl Lowerer<'_> {
     }
 
     /// The class, function or object literal that produces a value.
-    fn origin(
-        &mut self,
-        node: Node,
-        scope: Option<&Scope<'_>>,
-        depth: usize,
-    ) -> Option<Origin> {
+    fn origin(&mut self, node: Node, scope: Option<&Scope<'_>>, depth: usize) -> Option<Origin> {
         let node = primitives::primitive_source(node);
         let depth = depth.checked_sub(1)?;
         if node.is_nil() {

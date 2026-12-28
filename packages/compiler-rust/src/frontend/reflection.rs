@@ -538,7 +538,11 @@ impl Lowerer<'_> {
         // query needs the actual prototype, which lacks collection slots.
         if node.kind() == SyntaxKind::PropertyAccessExpression
             && node.name().text() == "prototype"
-            && let Expr::DynCheck { value, r#type: Type::Set { .. } | Type::Map { .. }, .. } = &target
+            && let Expr::DynCheck {
+                value,
+                r#type: Type::Set { .. } | Type::Map { .. },
+                ..
+            } = &target
             && matches!(value.as_ref(), Expr::DynKeyGet { .. })
         {
             return Ok(*value.clone());

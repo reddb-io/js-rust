@@ -310,7 +310,9 @@ impl Lowerer<'_> {
         if args
             .iter()
             .any(|arg| matches!(self.ty(*arg), Ok(Type::Dyn | Type::Union { .. })))
-            && !args.iter().any(|arg| arg.kind() == SyntaxKind::SpreadElement)
+            && !args
+                .iter()
+                .any(|arg| arg.kind() == SyntaxKind::SpreadElement)
         {
             let values = args
                 .iter()
@@ -331,7 +333,12 @@ impl Lowerer<'_> {
                     loc: self.loc(node),
                 }],
                 result: Box::new(Expr::LibCall {
-                    r#fn: if construct { "regex.constructValues" } else { "regex.callValues" }.into(),
+                    r#fn: if construct {
+                        "regex.constructValues"
+                    } else {
+                        "regex.callValues"
+                    }
+                    .into(),
                     args: values,
                     r#type: Type::Regex,
                     loc: self.loc(node),
@@ -394,16 +401,18 @@ impl Lowerer<'_> {
                 },
                 loc: self.loc(node),
             }],
-            result: Box::new(if copy && values.len() == 1 && node.kind() == SyntaxKind::CallExpression {
-                values.remove(0)
-            } else {
-                Expr::LibCall {
-                    r#fn: "regex.new".into(),
-                    args: values,
-                    r#type: Type::Regex,
-                    loc: self.loc(node),
-                }
-            }),
+            result: Box::new(
+                if copy && values.len() == 1 && node.kind() == SyntaxKind::CallExpression {
+                    values.remove(0)
+                } else {
+                    Expr::LibCall {
+                        r#fn: "regex.new".into(),
+                        args: values,
+                        r#type: Type::Regex,
+                        loc: self.loc(node),
+                    }
+                },
+            ),
             r#type: Type::Regex,
             loc: self.loc(node),
         }))
@@ -509,7 +518,8 @@ impl Lowerer<'_> {
         }))
     }
     pub(super) fn erased_regex_exec(&mut self, node: Node) -> bool {
-        if node.is_nil() || !parameter_abi::is_javascript(node)
+        if node.is_nil()
+            || !parameter_abi::is_javascript(node)
             || node.kind() != SyntaxKind::PropertyAccessExpression
             || node.name().text() != "exec"
         {

@@ -267,13 +267,22 @@ pub fn node_exports(module: &str) -> Option<&'static str> {
 /// The recorded constant objects of a module, in the generated text form.
 pub fn node_values(module: &str) -> std::string::String {
     // Both file system modules export one constants object.
-    let module = if module == "fs/promises" { "fs" } else { module };
+    let module = if module == "fs/promises" {
+        "fs"
+    } else {
+        module
+    };
     let mut selected = false;
     let mut values = std::string::String::new();
     for line in NODE_VALUES.lines() {
-        if let Some(path) = line.strip_prefix('[').and_then(|line| line.split(']').next()) {
+        if let Some(path) = line
+            .strip_prefix('[')
+            .and_then(|line| line.split(']').next())
+        {
             selected = path == module
-                || path.strip_prefix(module).is_some_and(|rest| rest.starts_with('.'));
+                || path
+                    .strip_prefix(module)
+                    .is_some_and(|rest| rest.starts_with('.'));
         }
         if selected && !line.is_empty() {
             values.push_str(line);
@@ -290,7 +299,9 @@ pub fn node_constant(module: &str, member: &str) -> bool {
         | ("zlib" | "fs/promises", "constants") => true,
         ("fs/promises", _) => false,
         ("zlib", _) if member.starts_with("Z_") => node_exports(module).is_some_and(|members| {
-            members.split(' ').any(|name| name.trim_matches(['-', '=']) == member)
+            members
+                .split(' ')
+                .any(|name| name.trim_matches(['-', '=']) == member)
         }),
         _ => node_values(module)
             .lines()
@@ -307,7 +318,10 @@ pub fn property_members(module: &str) -> Vec<&'static str> {
             api.module == module
                 && api.stage == Stage::NativePartial
                 && api.access == Access::Property
-                && api.operations.first().is_some_and(|operation| operation.args.is_empty())
+                && api
+                    .operations
+                    .first()
+                    .is_some_and(|operation| operation.args.is_empty())
         })
         .map(|api| api.member)
         .collect()

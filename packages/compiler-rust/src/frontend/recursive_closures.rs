@@ -212,9 +212,16 @@ impl Lowerer<'_> {
                     // `const cleanup = () => socket.destroy()` can come first.
                     let mut captured_earlier = false;
                     for earlier in &statements[..index] {
-                        self.delayed_mentions(*earlier, symbol, false, &mut captured_earlier, &mut false);
+                        self.delayed_mentions(
+                            *earlier,
+                            symbol,
+                            false,
+                            &mut captured_earlier,
+                            &mut false,
+                        );
                     }
-                    let needs_cell = captured_by_hoisted || captured_earlier || (captured && !eager);
+                    let needs_cell =
+                        captured_by_hoisted || captured_earlier || (captured && !eager);
                     if std::env::var_os("JS_RUST_TRACE_BINDINGS").is_some() {
                         eprintln!(
                             "js-rust: forward destructured candidate name={} symbol={} captured={}",
@@ -323,13 +330,18 @@ impl Lowerer<'_> {
                 }
                 // A callback in a let initializer can write the binding later.
                 // Create its lexical cell before lowering the initializer.
-                if !captured && !eager
+                if !captured
+                    && !eager
                     && list.flags().intersects(NodeFlags::LET)
                     && parameter_abi::is_javascript(declaration)
                     && !declaration.initializer().is_nil()
                 {
                     self.delayed_mentions(
-                        declaration.initializer(), symbol, false, &mut captured, &mut eager,
+                        declaration.initializer(),
+                        symbol,
+                        false,
+                        &mut captured,
+                        &mut eager,
                     );
                 }
                 let forward_reference = captured;

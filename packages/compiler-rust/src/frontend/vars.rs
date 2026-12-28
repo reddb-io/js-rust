@@ -252,8 +252,11 @@ impl Lowerer<'_> {
         }
         if parameter_abi::is_javascript(declaration) && self.data_bindings.contains(&symbol) {
             if !declaration.initializer().is_nil()
-                && declaration.initializer().kind() == SyntaxKind::ArrayLiteralExpression {
-                return Ok(Type::Array { elem: Box::new(Type::Dyn) });
+                && declaration.initializer().kind() == SyntaxKind::ArrayLiteralExpression
+            {
+                return Ok(Type::Array {
+                    elem: Box::new(Type::Dyn),
+                });
             }
             return Ok(Type::Dyn);
         }
@@ -399,7 +402,9 @@ impl Lowerer<'_> {
             writes(*file, &mut targets);
             for target in targets {
                 let symbol = self.symbol(target);
-                let Some(decl) = self.functions.source_node(symbol) else { continue };
+                let Some(decl) = self.functions.source_node(symbol) else {
+                    continue;
+                };
                 if decl.kind() != SyntaxKind::FunctionDeclaration
                     || decl.parent() != *file
                     || self.module_bindings.contains_key(&symbol)
@@ -654,8 +659,7 @@ impl Lowerer<'_> {
     /// proves nothing; the call is otherwise an ordinary expression.
     fn guarded_every_literal(&mut self, node: Node, truth: bool) -> Option<HashSet<u32>> {
         let member = node.expression();
-        if member.kind() != SyntaxKind::PropertyAccessExpression
-            || member.name().text() != "every"
+        if member.kind() != SyntaxKind::PropertyAccessExpression || member.name().text() != "every"
         {
             return None;
         }
@@ -714,8 +718,7 @@ impl Lowerer<'_> {
                         && value.text() == name
                         && (unit.kind() == SyntaxKind::NullKeyword
                             && op == SyntaxKind::ExclamationEqualsToken
-                            || unit.kind() == SyntaxKind::Identifier
-                                && unit.text() == "undefined")
+                            || unit.kind() == SyntaxKind::Identifier && unit.text() == "undefined")
                 })
         }
         if !tests_presence(body, &parameter_name) {
@@ -853,13 +856,16 @@ impl Lowerer<'_> {
                 && let Ok(local) = self.binding(owner.expression())
                 && (local.r#type == Type::Dyn
                     || matches!(local.r#type, Type::Union { union_id }
-                        if self.unions[union_id].arms.iter().all(|arm| matches!(
-                            arm, Type::Record { .. } | Type::Null | Type::Undefined
-                        ))))
+                    if self.unions[union_id].arms.iter().all(|arm| matches!(
+                        arm, Type::Record { .. } | Type::Null | Type::Undefined
+                    ))))
                 && let Ok(Type::Record { .. }) = self.ty(owner)
             {
                 let value = self.condition_value(owner.expression())?;
-                if matches!(value.ty(), Type::Dyn | Type::Union { .. } | Type::Record { .. }) {
+                if matches!(
+                    value.ty(),
+                    Type::Dyn | Type::Union { .. } | Type::Record { .. }
+                ) {
                     let value = self.coerce(value, Type::Dyn, owner.expression())?;
                     return Ok(self.dynamic_get(
                         node,

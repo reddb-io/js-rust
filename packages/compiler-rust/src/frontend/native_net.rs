@@ -502,7 +502,13 @@ impl Lowerer<'_> {
             _ => return Ok(None),
         };
         if !node.arguments().is_empty() {
-            return Err(self.refuse(node, &format!("native net.{} constructor options are not ported", member.unwrap())));
+            return Err(self.refuse(
+                node,
+                &format!(
+                    "native net.{} constructor options are not ported",
+                    member.unwrap()
+                ),
+            ));
         }
         self.ensure_exception_classes(node)?;
         Ok(Some(Expr::LibCall {

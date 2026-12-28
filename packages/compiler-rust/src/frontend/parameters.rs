@@ -341,7 +341,8 @@ impl Lowerer<'_> {
             && parameter_abi::is_javascript(node)
             && node.initializer().is_nil()
             && node.dot_dot_dot_token().is_nil()
-            && receivers::parameters(node.parent()).into_iter()
+            && receivers::parameters(node.parent())
+                .into_iter()
                 .take_while(|earlier| *earlier != node)
                 .any(|earlier| !earlier.initializer().is_nil())
         {
@@ -353,10 +354,12 @@ impl Lowerer<'_> {
         // JSDoc can describe a string where the implementation calls RegExp
         // methods. Keep the live argument in both the signature and its
         // callable view so method dispatch observes the actual object.
-        if ty == Type::String && parameter_abi::is_javascript(node)
+        if ty == Type::String
+            && parameter_abi::is_javascript(node)
             && node.name().kind() == SyntaxKind::Identifier
             && symbol != 0
-            && ((node.type_().is_nil() && self.parameter_calls_regex_method(node.parent().body(), symbol))
+            && ((node.type_().is_nil()
+                && self.parameter_calls_regex_method(node.parent().body(), symbol))
                 || self.parameter_needs_js_coercion(node.parent().body(), symbol)
                 || self.parameter_forwarded_to_predicate(node.parent().body(), symbol))
         {
@@ -469,7 +472,10 @@ impl Lowerer<'_> {
         }
         if node.kind() == SyntaxKind::CallExpression
             && node.expression().kind() == SyntaxKind::PropertyAccessExpression
-            && matches!(node.expression().name().text().as_ref(), "keys" | "entries" | "values")
+            && matches!(
+                node.expression().name().text().as_ref(),
+                "keys" | "entries" | "values"
+            )
             && let Some(arg) = node.arguments().into_iter().next()
             && arg.kind() == SyntaxKind::Identifier
             && self.symbol(arg) == symbol
@@ -490,20 +496,32 @@ impl Lowerer<'_> {
     // before the predicates could classify them.
     fn parameter_forwarded_to_predicate(&mut self, body: Node, symbol: u32) -> bool {
         fn forwarded(lowerer: &mut Lowerer<'_>, expr: Node, symbol: u32) -> bool {
-            if expr.is_nil() { return false; }
+            if expr.is_nil() {
+                return false;
+            }
             let expr = receivers::reference_node(expr);
             match expr.kind() {
-                SyntaxKind::BinaryExpression if matches!(expr.operator_token().kind(),
-                    SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken) =>
-                    forwarded(lowerer, expr.left(), symbol) || forwarded(lowerer, expr.right(), symbol),
-                SyntaxKind::CallExpression => expr.arguments().into_iter().any(|arg|
-                    arg.kind() == SyntaxKind::Identifier && lowerer.symbol(arg) == symbol),
+                SyntaxKind::BinaryExpression
+                    if matches!(
+                        expr.operator_token().kind(),
+                        SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken
+                    ) =>
+                {
+                    forwarded(lowerer, expr.left(), symbol)
+                        || forwarded(lowerer, expr.right(), symbol)
+                }
+                SyntaxKind::CallExpression => expr.arguments().into_iter().any(|arg| {
+                    arg.kind() == SyntaxKind::Identifier && lowerer.symbol(arg) == symbol
+                }),
                 _ => false,
             }
         }
-        if body.is_nil() || body.kind() != SyntaxKind::Block { return false; }
+        if body.is_nil() || body.kind() != SyntaxKind::Block {
+            return false;
+        }
         body.statements().into_iter().any(|stmt| {
-            stmt.kind() == SyntaxKind::ReturnStatement && !stmt.expression().is_nil()
+            stmt.kind() == SyntaxKind::ReturnStatement
+                && !stmt.expression().is_nil()
                 && stmt.expression().kind() == SyntaxKind::BinaryExpression
                 && forwarded(self, stmt.expression(), symbol)
         })
@@ -513,13 +531,18 @@ impl Lowerer<'_> {
     // Preserve it until the operator applies ToBoolean or the URI builtin
     // applies ToString. Entry checks would reject it before coercion.
     pub(super) fn parameter_needs_js_coercion(&mut self, node: Node, symbol: u32) -> bool {
-        if node.is_nil() { return false; }
+        if node.is_nil() {
+            return false;
+        }
         if node.kind() == SyntaxKind::CallExpression
             && node.expression().kind() == SyntaxKind::Identifier
-            && matches!(node.expression().text().as_ref(),
-                "encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent")
+            && matches!(
+                node.expression().text().as_ref(),
+                "encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent"
+            )
             && let Some(arg) = node.arguments().into_iter().next()
-            && arg.kind() == SyntaxKind::Identifier && self.symbol(arg) == symbol
+            && arg.kind() == SyntaxKind::Identifier
+            && self.symbol(arg) == symbol
         {
             let callee = self.symbol(node.expression());
             if self.primitive_symbol(callee, node.expression().text().as_ref(), None) {
@@ -528,10 +551,15 @@ impl Lowerer<'_> {
         }
         let condition = match node.kind() {
             SyntaxKind::ConditionalExpression => node.condition(),
-            SyntaxKind::PrefixUnaryExpression if node.operator() == SyntaxKind::ExclamationToken => node.operand(),
+            SyntaxKind::PrefixUnaryExpression
+                if node.operator() == SyntaxKind::ExclamationToken =>
+            {
+                node.operand()
+            }
             _ => Node::NIL,
         };
-        if !condition.is_nil() && condition.kind() == SyntaxKind::Identifier
+        if !condition.is_nil()
+            && condition.kind() == SyntaxKind::Identifier
             && self.checker.get_symbol_at_location(condition, false).0 == symbol
         {
             return true;
@@ -549,18 +577,29 @@ impl Lowerer<'_> {
             let node = receivers::reference_node(node);
             match node.kind() {
                 SyntaxKind::Identifier => lowerer.symbol(node) == symbol,
-                SyntaxKind::PrefixUnaryExpression if node.operator() == SyntaxKind::ExclamationToken =>
-                    condition(lowerer, node.operand(), symbol),
-                SyntaxKind::BinaryExpression if matches!(node.operator_token().kind(),
-                    SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken) =>
-                    condition(lowerer, node.left(), symbol) || condition(lowerer, node.right(), symbol),
+                SyntaxKind::PrefixUnaryExpression
+                    if node.operator() == SyntaxKind::ExclamationToken =>
+                {
+                    condition(lowerer, node.operand(), symbol)
+                }
+                SyntaxKind::BinaryExpression
+                    if matches!(
+                        node.operator_token().kind(),
+                        SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken
+                    ) =>
+                {
+                    condition(lowerer, node.left(), symbol)
+                        || condition(lowerer, node.right(), symbol)
+                }
                 _ => false,
             }
         }
         let body = parameter.parent().body();
-        !body.is_nil() && body.kind() == SyntaxKind::Block
-            && body.statements().into_iter().any(|stmt| stmt.kind() == SyntaxKind::IfStatement
-                && condition(self, stmt.expression(), symbol))
+        !body.is_nil()
+            && body.kind() == SyntaxKind::Block
+            && body.statements().into_iter().any(|stmt| {
+                stmt.kind() == SyntaxKind::IfStatement && condition(self, stmt.expression(), symbol)
+            })
     }
 
     fn has_record_presence_guard(&mut self, parameter: Node, symbol: u32) -> bool {

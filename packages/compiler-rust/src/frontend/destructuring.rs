@@ -233,7 +233,9 @@ pub(super) fn spread_message(source: Node) -> Option<String> {
     match source.kind() {
         SyntaxKind::Identifier
         | SyntaxKind::PropertyAccessExpression
-        | SyntaxKind::ElementAccessExpression => Some(format!("{} is not iterable", spelled(source))),
+        | SyntaxKind::ElementAccessExpression => {
+            Some(format!("{} is not iterable", spelled(source)))
+        }
         SyntaxKind::CallExpression => Some(format!(
             "{} is not a function or its return value is not iterable",
             spelled(source.expression())

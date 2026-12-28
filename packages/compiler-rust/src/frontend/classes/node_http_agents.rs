@@ -424,7 +424,8 @@ impl Lowerer<'_> {
             candidates.push(self.heritage_candidate(*value)?);
         }
         let files = program::source_files().into_iter().collect::<Vec<_>>();
-        let calls = super::super::parameter_imports::call_sites(self.checker, &files, function).ok()?;
+        let calls =
+            super::super::parameter_imports::call_sites(self.checker, &files, function).ok()?;
         for call in calls {
             match call.arguments().into_iter().nth(index) {
                 None if !assigned.is_empty() => {}
@@ -472,7 +473,9 @@ impl Lowerer<'_> {
             ("https", "Agent") => self.node_http_agent_class(node, true),
             ("console", "Console") => self.node_console_class(node),
             ("events", "EventEmitter") => self.event_emitter_class(node),
-            (module, member) => self.node_stream_class(node, node_streams::exported(module, member)?),
+            (module, member) => {
+                self.node_stream_class(node, node_streams::exported(module, member)?)
+            }
         })
     }
 

@@ -85,7 +85,11 @@ pub(super) fn expression(
         "dyn.forAwaitSync" => format!("native_value_for_await_sync(&({}))", arg()),
         "dyn.forAwaitNext" | "dyn.forAwaitClose" => format!(
             "native_async_iterator_{}(&({}), {})",
-            if r#fn == "dyn.forAwaitNext" { "next" } else { "close" },
+            if r#fn == "dyn.forAwaitNext" {
+                "next"
+            } else {
+                "close"
+            },
             arg(),
             expr(&args[1], function, module)
         ),

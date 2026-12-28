@@ -50,7 +50,10 @@ impl Lowerer<'_> {
         // cache base64 encoder): the spread list is the numeric code array the
         // library operation already accepts.
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
-        if arguments.iter().any(|argument| argument.kind() == SyntaxKind::SpreadElement) {
+        if arguments
+            .iter()
+            .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
+        {
             self.ensure_exception_classes(node)?;
             let codes = self.array_spread_elements(
                 node,

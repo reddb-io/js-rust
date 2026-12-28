@@ -4,12 +4,12 @@ pub(crate) mod bigint;
 mod child_process;
 mod control_flow;
 mod filesystem_values;
+mod lookup;
 pub(crate) mod normalize;
 pub(crate) mod optimize;
 pub mod record_equivalence;
 pub mod record_views;
 pub(crate) mod regex_captures;
-mod lookup;
 mod symbol_methods;
 mod symbols;
 mod walk;
@@ -1273,12 +1273,17 @@ pub fn validate(module: &Module) -> Result<(), String> {
         }
     }
     module.visit_expressions(&mut |value| {
-        if let Expr::VirtualCall { class_name, method, .. } = value
+        if let Expr::VirtualCall {
+            class_name, method, ..
+        } = value
             && let Some((name, _)) = virtual_calls.get_key_value(method.as_str())
             && let Some(class) = module.class(class_name)
         {
             let name = *name;
-            virtual_calls.entry(name).or_default().insert(class.name.as_str());
+            virtual_calls
+                .entry(name)
+                .or_default()
+                .insert(class.name.as_str());
         }
     });
     for class in &module.classes {
@@ -1417,7 +1422,12 @@ pub fn validate(module: &Module) -> Result<(), String> {
 
 impl Module {
     pub fn method(&self, class: &str, name: &str) -> Option<&Function> {
-        self.resolve_method(class, name, |key| self.class(key), |key| self.functions.iter().find(|f| f.name == key))
+        self.resolve_method(
+            class,
+            name,
+            |key| self.class(key),
+            |key| self.functions.iter().find(|f| f.name == key),
+        )
     }
 
     pub(crate) fn resolve_method<'a>(
@@ -1812,8 +1822,7 @@ fn validate_function(
     }
     let mut locals = HashMap::new();
     for local in &f.locals {
-        let supported =
-            local.r#type == Type::Caught || module.valid_root_type(&local.r#type);
+        let supported = local.r#type == Type::Caught || module.valid_root_type(&local.r#type);
         if !supported {
             return Err(format!(
                 "invalid local layout in function {:?} at {}:{}..{}: {:?} ({}) has type {:?}",
@@ -2574,11 +2583,16 @@ fn validate_function(
                     | "dyn.forInKeys"
                     | "dyn.arrayApply" => arg_types == [Type::Dyn] && *r#type == Type::Dyn,
                     "dyn.expectUndefined" => arg_types == [Type::Dyn] && *r#type == Type::Undefined,
-                    "dyn.numberPrototype" | "dyn.stringPrototype" | "dyn.arrayPrototype"
-                    | "dyn.objectPrototype" | "dyn.errorPrototype" | "http2.constants" | "stream.legacyPrototype" => {
-                        arg_types.is_empty() && *r#type == Type::Dyn
+                    "dyn.numberPrototype"
+                    | "dyn.stringPrototype"
+                    | "dyn.arrayPrototype"
+                    | "dyn.objectPrototype"
+                    | "dyn.errorPrototype"
+                    | "http2.constants"
+                    | "stream.legacyPrototype" => arg_types.is_empty() && *r#type == Type::Dyn,
+                    "dyn.structuredClone" | "dyn.getPrototypeOf" => {
+                        arg_types == [Type::Dyn] && *r#type == Type::Dyn
                     }
-                    "dyn.structuredClone" | "dyn.getPrototypeOf" => arg_types == [Type::Dyn] && *r#type == Type::Dyn,
                     "dyn.asyncIterator" | "dyn.forAwaitIterator" => {
                         arg_types == [Type::Dyn] && *r#type == Type::Dyn
                     }
@@ -2634,12 +2648,13 @@ fn validate_function(
                 }
                 let valid = match args.as_slice() {
                     [pattern] => pattern.ty() == Type::Regex,
-                    [pattern, flags] => matches!(pattern.ty(), Type::String | Type::Regex)
-                        && flags.ty() == Type::String,
+                    [pattern, flags] => {
+                        matches!(pattern.ty(), Type::String | Type::Regex)
+                            && flags.ty() == Type::String
+                    }
                     _ => false,
                 };
-                if valid && *r#type == Type::Regex
-                {
+                if valid && *r#type == Type::Regex {
                     Ok(())
                 } else {
                     Err("invalid native regex constructor".into())
@@ -2661,9 +2676,7 @@ fn validate_function(
                 }
             }
             Expr::BytesNew { source, r#type, .. } => {
-                if !matches!(r#type, Type::Bytes { .. })
-                    || !module.valid_root_type(&r#type)
-                {
+                if !matches!(r#type, Type::Bytes { .. }) || !module.valid_root_type(&r#type) {
                     return Err("invalid native bytes type".into());
                 }
                 if let Some(source) = source {
@@ -2902,7 +2915,8 @@ fn validate_function(
                         && (*r#type
                             == (Type::Array {
                                 elem: Box::new(Type::String),
-                            }) || regex_captures::capture_array_layout(module, r#type).is_some())
+                            })
+                            || regex_captures::capture_array_layout(module, r#type).is_some())
                 } else if matches!(method.as_str(), "replace" | "replaceAll") {
                     receiver.ty() == Type::String
                         && args.len() == 2
@@ -4550,7 +4564,9 @@ fn validate_function(
                     }
                     let owner = matches!(args.first().map(Expr::ty), Some(Type::Object { class_name })
                         if module.subclass(&class_name, "native_builtin_EventEmitter"));
-                    let event = args.get(1).is_some_and(|arg| matches!(arg.ty(), Type::String | Type::Dyn));
+                    let event = args
+                        .get(1)
+                        .is_some_and(|arg| matches!(arg.ty(), Type::String | Type::Dyn));
                     let valid = match operation {
                         "On" | "Prepend" | "Once" | "PrependOnce" | "Off" => {
                             args.len() == 3 && args[2].ty() == Type::Dyn && *r#type == args[0].ty()
@@ -4581,7 +4597,10 @@ fn validate_function(
                         ))
                     };
                 }
-                if matches!(r#fn.as_str(), "als.new" | "als.get" | "als.run" | "als.enterWith") {
+                if matches!(
+                    r#fn.as_str(),
+                    "als.new" | "als.get" | "als.run" | "als.enterWith"
+                ) {
                     for arg in args {
                         expr(arg, locals, initialized, functions, module)?;
                     }
@@ -5883,7 +5902,6 @@ fn validate_function(
                     | "global.bufferConstructor"
                     | "global.bufferModule"
                     | "global.webAssembly"
-
                     | "global.intl"
                     | "inspector.session.new"
                     | "function.call.value"
@@ -6052,9 +6070,7 @@ fn validate_function(
                     "module.reset" => {
                         matches!(args.as_slice(), [Expr::NumLit { .. }]) && *r#type == Type::Void
                     }
-                    "module.require" => {
-                        types == [Type::String] && file(0) && *r#type == Type::Dyn
-                    }
+                    "module.require" => types == [Type::String] && file(0) && *r#type == Type::Dyn,
                     _ => types.is_empty() && *r#type == Type::Dyn,
                 } {
                     Ok(())
@@ -6117,7 +6133,8 @@ fn validate_function(
                 for arg in args {
                     expr(arg, locals, initialized, functions, module)?;
                 }
-                if matches!(args.as_slice(), [value] if matches!(value.ty(), Type::Dyn | Type::Promise { .. })) {
+                if matches!(args.as_slice(), [value] if matches!(value.ty(), Type::Dyn | Type::Promise { .. }))
+                {
                     Ok(())
                 } else {
                     Err("invalid adopted async result".into())
@@ -6141,8 +6158,15 @@ fn validate_function(
                 }
             }
             Expr::Intrinsic {
-                name, args, r#type: Type::Promise { inner }, ..
-            } if matches!(name.as_str(), "crypto.subtle.importKey" | "crypto.subtle.sign" | "crypto.subtle.verify") => {
+                name,
+                args,
+                r#type: Type::Promise { inner },
+                ..
+            } if matches!(
+                name.as_str(),
+                "crypto.subtle.importKey" | "crypto.subtle.sign" | "crypto.subtle.verify"
+            ) =>
+            {
                 let arity = match name.as_str() {
                     "crypto.subtle.importKey" => 5,
                     "crypto.subtle.sign" => 3,
@@ -6151,7 +6175,10 @@ fn validate_function(
                 for arg in args.iter() {
                     expr(arg, locals, initialized, functions, module)?;
                 }
-                if args.len() == arity && args.iter().all(|a| a.ty() == Type::Dyn) && **inner == Type::Dyn {
+                if args.len() == arity
+                    && args.iter().all(|a| a.ty() == Type::Dyn)
+                    && **inner == Type::Dyn
+                {
                     Ok(())
                 } else {
                     Err("invalid native Web Crypto operation".into())

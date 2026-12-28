@@ -50,7 +50,11 @@ impl Lowerer<'_> {
             return Err(self.refuse(node, "typed array writes require a represented numeric key"));
         };
         let arms = self.unions[union_id].arms.clone();
-        if arms.contains(&Type::F64) && arms.iter().all(|arm| matches!(arm, Type::F64 | Type::Undefined)) {
+        if arms.contains(&Type::F64)
+            && arms
+                .iter()
+                .all(|arm| matches!(arm, Type::F64 | Type::Undefined))
+        {
             // `var i;` later used as a loop index: the uninitialized slot
             // owns an undefined arm. A number key converts as usual; an
             // undefined key fails the numeric-index invariant explicitly.

@@ -134,7 +134,8 @@ fn execute() -> Result<(), String> {
                 return Err("JSRN0001: duplicate --function-profile".into());
             }
             function_profile = Some(PathBuf::from(
-                args.next().ok_or("JSRN0001: missing --function-profile file")?,
+                args.next()
+                    .ok_or("JSRN0001: missing --function-profile file")?,
             ));
         } else if arg == "--env-default" && command == "build" {
             let spec = args
@@ -435,26 +436,25 @@ fn execute() -> Result<(), String> {
         !producer && std::env::var("JS_RUST_NATIVE_RUST_MODULES").is_ok_and(|v| v == "1");
     // A permissive build must report its semantic diagnostics on every run.
     // A profile is a separate source input outside the ordinary cache key.
-    let mut cache =
-        if function_profile.is_none()
-            && !physical
-            && !allow_semantic_errors
-            && matches!(kind.as_str(), "bin" | "rust")
-        {
-            incremental::Cache::open(
-                incremental::Settings {
-                    entry: &input,
-                    rust_only: kind == "rust",
-                    project: project.as_deref(),
-                    chunks: producer.then_some(chunk_bytes),
-                    defaults: &env_defaults,
-                },
-                work.path(),
-                producer.then_some(parent),
-            )
-        } else {
-            None
-        };
+    let mut cache = if function_profile.is_none()
+        && !physical
+        && !allow_semantic_errors
+        && matches!(kind.as_str(), "bin" | "rust")
+    {
+        incremental::Cache::open(
+            incremental::Settings {
+                entry: &input,
+                rust_only: kind == "rust",
+                project: project.as_deref(),
+                chunks: producer.then_some(chunk_bytes),
+                defaults: &env_defaults,
+            },
+            work.path(),
+            producer.then_some(parent),
+        )
+    } else {
+        None
+    };
     let publish = |translation: incremental::Translation| -> Result<(), String> {
         let incremental::Translation { ir, rust, stage } = translation;
         if producer {
@@ -807,8 +807,12 @@ fn application_cargo() -> Command {
             || name.starts_with("CARGO_CFG_")
             || matches!(
                 name.as_str(),
-                "CARGO_MANIFEST_DIR" | "CARGO_MANIFEST_PATH" | "CARGO_MANIFEST_LINKS"
-                    | "CARGO_CRATE_NAME" | "CARGO_BIN_NAME" | "OUT_DIR"
+                "CARGO_MANIFEST_DIR"
+                    | "CARGO_MANIFEST_PATH"
+                    | "CARGO_MANIFEST_LINKS"
+                    | "CARGO_CRATE_NAME"
+                    | "CARGO_BIN_NAME"
+                    | "OUT_DIR"
             )
         {
             command.env_remove(key);

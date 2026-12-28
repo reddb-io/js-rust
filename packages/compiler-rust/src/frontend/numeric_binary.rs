@@ -59,7 +59,8 @@ impl Lowerer<'_> {
         // A JS text accumulator can also hold an array in a separate
         // control-flow branch. Keep the live tag across dynamic addition.
         let operand = |value: Expr, site: Node| {
-            if op == "+" && parameter_abi::is_javascript(node)
+            if op == "+"
+                && parameter_abi::is_javascript(node)
                 && matches!(value.ty(), Type::Union { union_id }
                     if self.unions[union_id].arms.contains(&Type::String)
                         && self.unions[union_id].arms.iter().any(|arm| matches!(arm, Type::Array { .. })))

@@ -166,7 +166,12 @@ pub(super) fn expression(
             emit(&args[0]),
             emit(&args[1])
         ),
-        Expr::LibCall { r#fn, args, r#type: Type::Bytes { elem }, .. } if r#fn == "bytes.typedFromDyn" => format!(
+        Expr::LibCall {
+            r#fn,
+            args,
+            r#type: Type::Bytes { elem },
+            ..
+        } if r#fn == "bytes.typedFromDyn" => format!(
             "native_typed_from_dynamic::<{elem}>({}, {}, {}, {}, {})",
             emit(&args[0]),
             emit(&args[1]),

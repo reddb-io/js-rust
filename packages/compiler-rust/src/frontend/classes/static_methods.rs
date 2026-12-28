@@ -56,9 +56,7 @@ pub(super) fn declares_hoisted_names(node: Node) -> bool {
         | SyntaxKind::GetAccessor
         | SyntaxKind::SetAccessor => return false,
         SyntaxKind::VariableDeclarationList
-            if !node
-                .flags()
-                .intersects(NodeFlags::CONST | NodeFlags::LET) =>
+            if !node.flags().intersects(NodeFlags::CONST | NodeFlags::LET) =>
         {
             return true;
         }
@@ -346,8 +344,8 @@ impl Lowerer<'_> {
         // hidden class receiver. An extracted method has no such argument.
         // Keep their signatures separate so whichever form is lowered first
         // cannot change the other's argument count.
-        let separate_extracted = owner == index
-            && self.static_method_reads_own_class(method, owner);
+        let separate_extracted =
+            owner == index && self.static_method_reads_own_class(method, owner);
         let key = (owner, index, name.clone());
         let cached = if separate_extracted {
             self.classes.static_extracted_methods.get(&key)
@@ -716,7 +714,10 @@ impl Lowerer<'_> {
         let Some((_, captures)) = self.classes.lexical_method_captures(method) else {
             return false;
         };
-        let captures = captures.into_iter().map(|(symbol, ..)| symbol).collect::<HashSet<_>>();
+        let captures = captures
+            .into_iter()
+            .map(|(symbol, ..)| symbol)
+            .collect::<HashSet<_>>();
         !captures.is_empty() && !method.body().is_nil() && visit(self, method.body(), &captures)
     }
 
@@ -806,8 +807,7 @@ impl Lowerer<'_> {
         }
         let has_receiver = receivers::reads_this(node)
             || self.reads_class_capture(node)
-            || (owner == index
-                && self.static_method_reads_own_class(node, owner));
+            || (owner == index && self.static_method_reads_own_class(node, owner));
         let statements = if node.body().is_nil() {
             Vec::new()
         } else {

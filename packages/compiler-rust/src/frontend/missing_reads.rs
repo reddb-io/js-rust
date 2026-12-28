@@ -167,9 +167,7 @@ fn looks_at(value: Node) -> bool {
         SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
             parent.expression() != value || !parent.question_dot_token().is_nil()
         }
-        SyntaxKind::ConditionalExpression => {
-            parent.condition() == value || looks_at(parent)
-        }
+        SyntaxKind::ConditionalExpression => parent.condition() == value || looks_at(parent),
         SyntaxKind::BinaryExpression => {
             let operator = parent.operator_token().kind();
             match operator {
@@ -206,9 +204,7 @@ fn looks_at(value: Node) -> bool {
 fn looked_at(declaration: Node, name: Node) -> bool {
     fn walk(node: Node, name: &str) -> bool {
         if node.kind() == SyntaxKind::Identifier {
-            return node.text() == name
-                && !hoisted_reads::names_only(node)
-                && looks_at(node);
+            return node.text() == name && !hoisted_reads::names_only(node) && looks_at(node);
         }
         node.for_each_child(&mut |child| walk(child, name))
     }

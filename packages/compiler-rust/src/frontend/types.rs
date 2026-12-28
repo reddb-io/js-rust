@@ -355,22 +355,27 @@ impl Lowerer<'_> {
             // Error & { attempts?: number } adds properties to the same
             // throwable instance. A structural record projection would lose
             // its brand and reject fields that have not been assigned yet.
-            if parts.iter().any(|part| {
-                self.primitive_symbol(self.checker.ty(*part).symbol().0, "Error", None)
-            }) && parts.iter().all(|part| {
-                self.checker.ty(*part).flags.intersects(TypeFlags::OBJECT)
-                    && self
-                        .checker
-                        .get_signatures_of_type(*part, source_frontend::prelude::SignatureKind::CALL)
-                        .is_empty()
-                    && self
-                        .checker
-                        .get_signatures_of_type(
-                            *part,
-                            source_frontend::prelude::SignatureKind::CONSTRUCT,
-                        )
-                        .is_empty()
-            }) {
+            if parts
+                .iter()
+                .any(|part| self.primitive_symbol(self.checker.ty(*part).symbol().0, "Error", None))
+                && parts.iter().all(|part| {
+                    self.checker.ty(*part).flags.intersects(TypeFlags::OBJECT)
+                        && self
+                            .checker
+                            .get_signatures_of_type(
+                                *part,
+                                source_frontend::prelude::SignatureKind::CALL,
+                            )
+                            .is_empty()
+                        && self
+                            .checker
+                            .get_signatures_of_type(
+                                *part,
+                                source_frontend::prelude::SignatureKind::CONSTRUCT,
+                            )
+                            .is_empty()
+                })
+            {
                 return Some(Type::Dyn);
             }
             if parts.iter().any(|part| {
@@ -670,8 +675,10 @@ impl Lowerer<'_> {
         if let Some(ty) = self.inferred_map_new_type(node) {
             return Ok(ty);
         }
-        if matches!(node.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression)
-            && self.regex_groups_source(node.expression())
+        if matches!(
+            node.kind(),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) && self.regex_groups_source(node.expression())
         {
             return Ok(Type::Dyn);
         }
@@ -717,7 +724,11 @@ impl Lowerer<'_> {
             && {
                 let ctor = self.checker.get_type_at_location(node.expression());
                 (self.standard_constructor_value_type(ctor)
-                    && self.checker.sym(self.checker.ty(ctor).symbol()).name.as_ref()
+                    && self
+                        .checker
+                        .sym(self.checker.ty(ctor).symbol())
+                        .name
+                        .as_ref()
                         == "Uint8ArrayConstructor")
                     || (node.expression().kind() == SyntaxKind::Identifier
                         && node.expression().text() == "Uint8Array"
@@ -800,7 +811,10 @@ impl Lowerer<'_> {
             if node.kind() == SyntaxKind::Identifier
                 && node.parent().kind() == SyntaxKind::VariableDeclaration
                 && node.parent().name() == node
-                && matches!(&ty, Type::Record { .. } | Type::Map { .. } | Type::Array { .. })
+                && matches!(
+                    &ty,
+                    Type::Record { .. } | Type::Map { .. } | Type::Array { .. }
+                )
             {
                 let id = self.checker.get_type_at_location(node);
                 if !self.declaration_projection(id)
@@ -1555,9 +1569,13 @@ impl Lowerer<'_> {
         }
         if node.parent().kind() == SyntaxKind::VariableDeclaration {
             let initializer = receivers::reference_node(node.parent().initializer());
-            if !initializer.is_nil() && initializer.kind() == SyntaxKind::ThisKeyword
+            if !initializer.is_nil()
+                && initializer.kind() == SyntaxKind::ThisKeyword
                 && parameter_abi::is_javascript(node)
-                && self.instance_this.as_ref().is_none_or(|local| local.r#type == Type::Dyn)
+                && self
+                    .instance_this
+                    .as_ref()
+                    .is_none_or(|local| local.r#type == Type::Dyn)
                 && matches!(self.ty(initializer), Ok(Type::Record { .. }))
             {
                 // A prototype method may receive a callable as this. A
@@ -1590,8 +1608,15 @@ impl Lowerer<'_> {
                 && parameter_abi::is_javascript(node)
                 && matches!(self.ty(initializer), Ok(Type::Object { .. }))
                 && {
-                    let property = self.checker.get_symbol_at_location(initializer.name(), false);
-                    property.0 != 0 && self.checker.sym(property).flags.intersects(SymbolFlags::ACCESSOR)
+                    let property = self
+                        .checker
+                        .get_symbol_at_location(initializer.name(), false);
+                    property.0 != 0
+                        && self
+                            .checker
+                            .sym(property)
+                            .flags
+                            .intersects(SymbolFlags::ACCESSOR)
                 }
             {
                 // A getter reads live state. A local used for an instanceof
@@ -1604,14 +1629,17 @@ impl Lowerer<'_> {
                 && initializer.kind() == SyntaxKind::PropertyAccessExpression
                 && initializer.expression().kind() == SyntaxKind::ThisKeyword
                 && parameter_abi::is_javascript(node)
-                && let Some(Type::Object { class_name }) = self.instance_this.as_ref().map(|local| &local.r#type)
+                && let Some(Type::Object { class_name }) =
+                    self.instance_this.as_ref().map(|local| &local.r#type)
                 && self.field_type(class_name, initializer.name().text()) == Some(Type::Dyn)
                 && matches!(self.ty(initializer), Ok(Type::Array { elem }) if matches!(*elem, Type::Object { .. }))
             {
                 // A mutable JS stack may be initialized with one subclass
                 // and later contain siblings. Preserve the field's actual
                 // array instead of creating a view restricted to the seed.
-                let ty = Type::Array { elem: Box::new(Type::Dyn) };
+                let ty = Type::Array {
+                    elem: Box::new(Type::Dyn),
+                };
                 self.var_types.insert(symbol, ty.clone());
                 return Ok(ty);
             }

@@ -135,7 +135,9 @@ fn own_key(name: &str) -> String {
     if name.starts_with("[[") {
         return String::new();
     }
-    format!("let key = runtime::JsString::from({name:?}); if !object.own_keys.contains(&key) {{ object.own_keys.push(key); }}")
+    format!(
+        "let key = runtime::JsString::from({name:?}); if !object.own_keys.contains(&key) {{ object.own_keys.push(key); }}"
+    )
 }
 
 fn global_class_definitions(module: &Emission<'_>, output: &mut String) {
@@ -187,14 +189,30 @@ fn class_statics(module: &Emission<'_>, output: &mut String) {
             let setter = format!("%{}.static.{name}$setter", class.name);
             if functions.contains(setter.as_str()) {
                 let value = function_name(&setter);
-                writeln!(writes, "({index}, {name:?}) => NativeClassStaticWrite::Setter({value}(class)),").unwrap();
+                writeln!(
+                    writes,
+                    "({index}, {name:?}) => NativeClassStaticWrite::Setter({value}(class)),"
+                )
+                .unwrap();
             } else if member.getter && !member.setter {
-                writeln!(writes, "({index}, {name:?}) => NativeClassStaticWrite::ReadOnly,").unwrap();
+                writeln!(
+                    writes,
+                    "({index}, {name:?}) => NativeClassStaticWrite::ReadOnly,"
+                )
+                .unwrap();
             } else if !member.setter {
-                writeln!(writes, "({index}, {name:?}) => NativeClassStaticWrite::Data,").unwrap();
+                writeln!(
+                    writes,
+                    "({index}, {name:?}) => NativeClassStaticWrite::Data,"
+                )
+                .unwrap();
             }
             if member.setter && !member.getter {
-                writeln!(values, "({index}, {name:?}) => NativeClassStatic::WriteOnly,").unwrap();
+                writeln!(
+                    values,
+                    "({index}, {name:?}) => NativeClassStatic::WriteOnly,"
+                )
+                .unwrap();
             }
             for (suffix, kind) in [("value", "Method"), ("getter", "Getter")] {
                 let function = format!("%{}.static.{name}${suffix}", class.name);
@@ -218,10 +236,15 @@ fn class_statics(module: &Emission<'_>, output: &mut String) {
 /// The stream class that a layout of the program is.
 pub(super) fn stream_class(class: &str) -> Option<&'static str> {
     let name = class.strip_prefix("native_builtin_")?;
-    crate::builtins::STREAM_CLASSES.into_iter().find(|own| *own == name)
+    crate::builtins::STREAM_CLASSES
+        .into_iter()
+        .find(|own| *own == name)
 }
 pub(super) fn has_streams(module: &Emission<'_>) -> bool {
-    module.classes.iter().any(|class| class.name == "native_builtin_Readable")
+    module
+        .classes
+        .iter()
+        .any(|class| class.name == "native_builtin_Readable")
 }
 /// What the stream support needs to know about the class layouts.
 fn stream_classes(module: &Emission<'_>, output: &mut String) {
@@ -243,7 +266,11 @@ fn stream_classes(module: &Emission<'_>, output: &mut String) {
     }
     output.push_str("fn node_stream_new(kind: &'static str, args: Vec<NativeValue>) -> NativeValue { let stream = NativeValue::Instance(match kind {\n");
     for (index, name) in &layouts {
-        writeln!(output, "{name:?} => instance_allocate_{index}(NativeClass({index})),").unwrap();
+        writeln!(
+            output,
+            "{name:?} => instance_allocate_{index}(NativeClass({index})),"
+        )
+        .unwrap();
     }
     output.push_str("_ => unreachable!(\"a stream class\") }); native_node_stream_construct(&stream, kind, args); stream }\n");
     output.push_str(include_str!("node_stream_support.rs"));
@@ -256,12 +283,20 @@ fn stream_classes(module: &Emission<'_>, output: &mut String) {
 
 pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
     global_class_definitions(module, output);
-    if let Some(index) = module.classes.iter().position(|class| class.name == "native_builtin_TextEncoder") {
+    if let Some(index) = module
+        .classes
+        .iter()
+        .position(|class| class.name == "native_builtin_TextEncoder")
+    {
         writeln!(output, "fn native_is_text_encoder(value: &NativeValue) -> bool {{ matches!(value, NativeValue::Instance(object) if instance_is_{index}(object.clone())) }}").unwrap();
     } else {
         output.push_str("fn native_is_text_encoder(_: &NativeValue) -> bool { false }\n");
     }
-    if let Some(index) = module.classes.iter().position(|class| class.name == "native_builtin_TextDecoder") {
+    if let Some(index) = module
+        .classes
+        .iter()
+        .position(|class| class.name == "native_builtin_TextDecoder")
+    {
         writeln!(output, "fn native_is_text_decoder(value: &NativeValue) -> bool {{ matches!(value, NativeValue::Instance(object) if instance_is_{index}(object.clone())) }}").unwrap();
     } else {
         output.push_str("fn native_is_text_decoder(_: &NativeValue) -> bool { false }\n");
@@ -292,12 +327,18 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
         }
         output.push_str("let _ = class; None }\n");
     }
-    if let Some(index) = module.classes.iter().position(|class| class.name == "%Error") {
+    if let Some(index) = module
+        .classes
+        .iter()
+        .position(|class| class.name == "%Error")
+    {
         writeln!(output, "fn native_stack_option(name: &str) -> Option<NativeValue> {{ native_class_get(NativeClass({index}), &runtime::string(name)) }}").unwrap();
     } else {
         output.push_str("fn native_stack_option(_: &str) -> Option<NativeValue> { None }\n");
     }
-    output.push_str("fn native_stack_exclusion(index: usize) -> Option<&'static str> { match index {\n");
+    output.push_str(
+        "fn native_stack_exclusion(index: usize) -> Option<&'static str> { match index {\n",
+    );
     if module.capture_frames {
         for (index, function) in module.functions.iter().enumerate() {
             if !function.name.starts_with("native_") {
@@ -324,7 +365,12 @@ fn native_suppressed_error_init(object: &runtime::Gc<NativeInstance>, args: &[Na
     output.push_str("fn native_builtin_error_call(callee: &NativeValue, args: &[NativeValue]) -> Option<NativeValue> {\n");
     if module.classes.iter().any(|class| class.name == "%Error") {
         output.push_str("let class = native_value_class(callee)?; let object = match class.0 {\n");
-        for (index, _) in module.classes.iter().enumerate().filter(|(_, class)| class.runtime) {
+        for (index, _) in module
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(_, class)| class.runtime)
+        {
             writeln!(output, "{index} => instance_allocate_{index}(class),").unwrap();
         }
         output.push_str(r#"_ => return None,
@@ -361,7 +407,11 @@ fn native_suppressed_error_init(object: &runtime::Gc<NativeInstance>, args: &[Na
         }
     }
     output.push_str("_ => None } }\n");
-    if let Some(index) = module.classes.iter().position(|class| class.name == "native_builtin_WeakMap") {
+    if let Some(index) = module
+        .classes
+        .iter()
+        .position(|class| class.name == "native_builtin_WeakMap")
+    {
         writeln!(output, "fn native_new_weak_map() -> NativeValue {{ NativeValue::Instance(instance_allocate_{index}(NativeClass({index}))) }}").unwrap();
     } else {
         output.push_str("fn native_new_weak_map() -> NativeValue { runtime::throw_type_error(\"WeakMap storage not available\".into()) }\n");
@@ -389,7 +439,9 @@ fn native_suppressed_error_init(object: &runtime::Gc<NativeInstance>, args: &[Na
         // A program without class layouts cannot contain a native WeakMap instance.
         output.push_str("fn native_weak_map_owner(_: &NativeValue) -> Option<()> { None }\nfn native_weak_map_invoke(_: &NativeValue, _: &str, _: &[NativeValue]) -> Option<NativeValue> { None }\n");
         output.push_str("fn native_emitter_method(_: &NativeValue, _: &str) -> bool { false }\nfn native_emitter_invoke(_: &NativeValue, _: &str, _: &[NativeValue]) -> Option<NativeValue> { None }\nfn native_emitter_property(_: &NativeValue, _: &runtime::JsString) -> Option<NativeValue> { None }\nfn native_emitter_method_name(_: u8) -> &'static str { \"emit\" }\n");
-        output.push_str("fn native_instance_error_names(_: &NativeValue, _: &mut Vec<runtime::JsString>) {}\n");
+        output.push_str(
+            "fn native_instance_error_names(_: &NativeValue, _: &mut Vec<runtime::JsString>) {}\n",
+        );
         output.push_str("fn native_set_instance_class_prototype(value: NativeValue, _: &NativeValue) -> NativeValue { value }\n");
         output.push_str("fn native_emitter_invoke_impl(_: &NativeValue, _: &str, _: &[NativeValue], _: bool) -> Option<NativeValue> { None }\n");
         output.push_str("fn native_is_event_emitter_prototype_value(_: &runtime::Gc<NativeRecordData>) -> bool { false }\n");
@@ -594,7 +646,12 @@ fn native_value_instanceof_ordinary(value: NativeValue, constructor: NativeValue
             .fields
             .iter()
             .skip(module.class_header_len(class))
-            .map(|field| (field_name(&field.name), rust_type(field.r#type.clone(), module)))
+            .map(|field| {
+                (
+                    field_name(&field.name),
+                    rust_type(field.r#type.clone(), module),
+                )
+            })
             .collect::<Vec<_>>();
         let next = shapes.len();
         let shape = *shapes.entry(fields).or_insert_with_key(|fields| {
@@ -610,15 +667,25 @@ fn native_value_instanceof_ordinary(value: NativeValue, constructor: NativeValue
     }
     output.push_str("if let Some(properties) = &self.symbol_properties { properties.trace_values(|value| value.trace_native(tracer)); } match &self.fields {\n");
     for index in 0..module.classes.len() {
-        writeln!(output, "NativeInstanceFields::C{index}(fields) => fields.trace(tracer),").unwrap();
+        writeln!(
+            output,
+            "NativeInstanceFields::C{index}(fields) => fields.trace(tracer),"
+        )
+        .unwrap();
     }
     output.push_str("} } }\nimpl runtime::ClearEdges for NativeInstance { fn clear_edges(&mut self) { if let Some(error) = &mut self.error { error.own.clear(); } self.emitter = None; self.dom_target = None; self.dom_event = None; ");
     if streams {
         output.push_str("self.stream = None; ");
     }
-    output.push_str("self.symbol_properties = None; self.own_keys.clear(); match &mut self.fields {\n");
+    output.push_str(
+        "self.symbol_properties = None; self.own_keys.clear(); match &mut self.fields {\n",
+    );
     for index in 0..module.classes.len() {
-        writeln!(output, "NativeInstanceFields::C{index}(fields) => fields.clear(),").unwrap();
+        writeln!(
+            output,
+            "NativeInstanceFields::C{index}(fields) => fields.clear(),"
+        )
+        .unwrap();
     }
     output.push_str("} } }\n");
     output.push_str("fn native_instance_error_names(value: &NativeValue, keys: &mut Vec<runtime::JsString>) { if let NativeValue::Instance(object) = value && let Some(has_message) = object.with(|obj| obj.error.as_ref().map(|error| !matches!(error.message, NativeValue::Undefined))) { keys.retain(|k| k != \"stack\" && k != \"message\"); keys.insert(0, runtime::string(\"stack\")); if has_message { keys.insert(1, runtime::string(\"message\")); } } }\n");
@@ -736,14 +803,23 @@ fn native_value_instanceof_ordinary(value: NativeValue, constructor: NativeValue
             writeln!(output, "fn instance_get_{index}_{name}(object: runtime::Gc<NativeInstance>) -> {ty} {{ {start}object.with(|object| match &object.fields {{").unwrap();
             for descendant in &descendants {
                 if inherited {
-                    writeln!(output, "NativeInstanceFields::C{descendant}(fields) => fields.{name}.clone(),").unwrap();
+                    writeln!(
+                        output,
+                        "NativeInstanceFields::C{descendant}(fields) => fields.{name}.clone(),"
+                    )
+                    .unwrap();
                 } else {
                     writeln!(output, "NativeInstanceFields::C{descendant}(fields) => fields.{name}.clone().unwrap_or_else(|| {}),", undefined(module, &field.r#type)).unwrap();
                 }
             }
             output.push_str("_ => unreachable!(\"js-rust: invalid class receiver\"), })");
             if inherited {
-                write!(output, "; own.unwrap_or_else(|| native_instance_inherited(object, {:?}))", field.name).unwrap();
+                write!(
+                    output,
+                    "; own.unwrap_or_else(|| native_instance_inherited(object, {:?}))",
+                    field.name
+                )
+                .unwrap();
             }
             output.push_str(" }\n");
             writeln!(output, "fn instance_set_{index}_{name}(object: runtime::Gc<NativeInstance>, value: {ty}) {{ object.with_mut(|object| {{ {} match &mut object.fields {{", own_key(&field.name)).unwrap();
@@ -761,13 +837,19 @@ fn native_value_instanceof_ordinary(value: NativeValue, constructor: NativeValue
 
 /// The struct that holds the fields of every class with one list of fields.
 fn instance_fields(shape: usize, fields: &[(String, String)], output: &mut String) {
-    writeln!(output, "#[derive(Default)]\nstruct NativeInstanceFields{shape} {{").unwrap();
+    writeln!(
+        output,
+        "#[derive(Default)]\nstruct NativeInstanceFields{shape} {{"
+    )
+    .unwrap();
     for (name, ty) in fields {
         writeln!(output, "{name}: Option<{ty}>,").unwrap();
     }
     let trace = fields
         .iter()
-        .map(|(name, _)| format!("if let Some(value) = &self.{name} {{ value.trace_native(tracer); }}\n"))
+        .map(|(name, _)| {
+            format!("if let Some(value) = &self.{name} {{ value.trace_native(tracer); }}\n")
+        })
         .collect::<String>();
     let tracer = if fields.is_empty() { "_" } else { "tracer" };
     writeln!(output, "}}\nimpl NativeInstanceFields{shape} {{\nfn trace(&self, {tracer}: &mut runtime::Tracer<'_>) {{\n{trace}}}\nfn clear(&mut self) {{ *self = Self::default(); }}\n}}").unwrap();
@@ -777,13 +859,17 @@ fn instance_fields(shape: usize, fields: &[(String, String)], output: &mut Strin
 /// in the source IR are byte offsets. JS columns count UTF-16 code units.
 fn capture_site(loc: &crate::ir::Loc, function: &Function, module: &Emission<'_>) -> String {
     let frame = source_frame(loc, function, module);
-    if frame.is_empty() { return frame; }
+    if frame.is_empty() {
+        return frame;
+    }
     format!("{{ let _site = {frame}; runtime::error_capture_stack_gc(&object, None); }}")
 }
 
 pub(super) fn frame_guard(function: &Function, module: &Emission<'_>) -> String {
     let frame = source_frame(&function.loc, function, module);
-    if frame.is_empty() { return frame; }
+    if frame.is_empty() {
+        return frame;
+    }
     format!("let _source_frame = {frame};\n")
 }
 
@@ -791,19 +877,40 @@ fn source_frame(loc: &crate::ir::Loc, function: &Function, module: &Emission<'_>
     if !module.capture_errors {
         return String::new();
     }
-    let Some(source) = module.source_text(&loc.file) else { return String::new() };
-    let Ok(start) = usize::try_from(loc.start) else { return String::new() };
-    let Some(rest) = source.text.get(start..) else { return String::new() };
+    let Some(source) = module.source_text(&loc.file) else {
+        return String::new();
+    };
+    let Ok(start) = usize::try_from(loc.start) else {
+        return String::new();
+    };
+    let Some(rest) = source.text.get(start..) else {
+        return String::new();
+    };
     let offset = source.text.len() - rest.trim_start().len();
     let (line, column) = source.position(offset);
-    let name = source.text.get(function.loc.start.max(0) as usize..)
+    let name = source
+        .text
+        .get(function.loc.start.max(0) as usize..)
         .and_then(|text| text.trim_start().split_once("function "))
         .filter(|(prefix, _)| prefix.len() < 24 && !prefix.contains(['{', ';']))
         .and_then(|(_, rest)| rest.split(['(', '<', ' ']).next())
-        .filter(|name| !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$')))
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+        })
         .unwrap_or("");
-    let name = module.function_names.get(&function.name).map(|item| item.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(name);
-    format!("runtime::source_stack_push({:?}, {name:?}, {:?}, {line}, {column})", function.name, loc.file)
+    let name = module
+        .function_names
+        .get(&function.name)
+        .map(|item| item.name.as_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(name);
+    format!(
+        "runtime::source_stack_push({:?}, {name:?}, {:?}, {line}, {column})",
+        function.name, loc.file
+    )
 }
 
 pub(super) fn expression(
@@ -1037,7 +1144,11 @@ pub(super) fn expression(
         Expr::LibCall { r#fn, args, .. } if r#fn == "nodeStream.construct" => {
             let object = expr(&args[0], function, module);
             let kind = expr(&args[1], function, module);
-            let options = args[2..].iter().map(|value| expr(value, function, module)).collect::<Vec<_>>().join(", ");
+            let options = args[2..]
+                .iter()
+                .map(|value| expr(value, function, module))
+                .collect::<Vec<_>>()
+                .join(", ");
             format!(
                 "native_node_stream_construct(&NativeValue::Instance({object}), {kind}.to_utf8_lossy().as_ref(), vec![{options}])"
             )
@@ -1256,7 +1367,10 @@ pub(super) fn expression(
             )
         }
         Expr::LibCall {
-            r#fn, args, r#type, loc
+            r#fn,
+            args,
+            r#type,
+            loc,
         } if r#fn == "error.new" => {
             let capture = capture_site(loc, function, module);
             let Type::Object { class_name } = r#type else {
@@ -1332,7 +1446,9 @@ pub(super) fn expression(
                 expr(&args[1], function, module),
             )
         }
-        Expr::LibCall { r#fn, args, loc, .. } if r#fn == "error.ctor" => {
+        Expr::LibCall {
+            r#fn, args, loc, ..
+        } if r#fn == "error.ctor" => {
             let capture = capture_site(loc, function, module);
             let options = args.get(2).map(|options| {
                 format!("let options = {}; if native_value_test(&options, \"object\") && native_value_has_own(options.clone(), runtime::string(\"cause\")) {{ let cause = native_value_get(options, runtime::string(\"cause\")); object.with_mut(|object| native_error_define(object.error.as_mut().expect(\"validated Error receiver\"), \"cause\", cause)); }}", expr(options, function, module))
@@ -1344,8 +1460,12 @@ pub(super) fn expression(
             )
         }
         Expr::LibCall { r#fn, args, .. } if r#fn == "error.captureStackTrace" => {
-            let boxed = |value: &Expr| values::boxed(&value.ty(), &expr(value, function, module), module);
-            let constructor = args.get(1).map(boxed).unwrap_or_else(|| "NativeValue::Undefined".into());
+            let boxed =
+                |value: &Expr| values::boxed(&value.ty(), &expr(value, function, module), module);
+            let constructor = args
+                .get(1)
+                .map(boxed)
+                .unwrap_or_else(|| "NativeValue::Undefined".into());
             format!("native_capture_stack({}, {constructor})", boxed(&args[0]))
         }
         Expr::LibCall { r#fn, args, .. } if r#fn == "error.stack" => {

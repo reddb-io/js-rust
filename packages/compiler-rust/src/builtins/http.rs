@@ -88,7 +88,11 @@ pub(super) fn apis() -> Vec<Api> {
             "request",
             Lowering::Direct,
             vec![Builtin {
-                ir: if module == "https" { "https.request" } else { "http.request" },
+                ir: if module == "https" {
+                    "https.request"
+                } else {
+                    "http.request"
+                },
                 args: vec![Type::Dyn, Type::Dyn],
                 result: Type::Dyn,
                 implementation: Implementation::Emitter("network"),
@@ -97,5 +101,12 @@ pub(super) fn apis() -> Vec<Api> {
             &["tests/corpus/rust-native-http-client/main.mjs"],
         )
     };
-    vec![incoming, response, server, secure_server, request("http"), request("https")]
+    vec![
+        incoming,
+        response,
+        server,
+        secure_server,
+        request("http"),
+        request("https"),
+    ]
 }

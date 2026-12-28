@@ -29,12 +29,15 @@ fn class_start(file: &str, declaration: &str) -> Option<usize> {
             rest = &comment[comment.find('\n')?..];
         } else if let Some(comment) = rest.strip_prefix("/*") {
             rest = &comment[comment.find("*/")? + 2..];
-        } else if let Some(modified) =
-            rest.strip_prefix("export").or_else(|| rest.strip_prefix("default"))
+        } else if let Some(modified) = rest
+            .strip_prefix("export")
+            .or_else(|| rest.strip_prefix("default"))
         {
             rest = modified;
         } else {
-            return rest.starts_with("class").then_some(declaration.len() - rest.len());
+            return rest
+                .starts_with("class")
+                .then_some(declaration.len() - rest.len());
         }
     }
 }
@@ -53,7 +56,9 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
             write!(names, "({index}, \"String\", 1, true), ").unwrap();
             continue;
         }
-        let Some(metadata) = module.function_names.get(&function.name) else { continue };
+        let Some(metadata) = module.function_names.get(&function.name) else {
+            continue;
+        };
         write!(
             names,
             "({index}, {:?}, {}, {}), ",
@@ -65,7 +70,11 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
             continue;
         }
         if let Some(start) = locate(module, &function.loc, source) {
-            placed.entry(&function.loc.file).or_default().push((start, start + source.len(), index));
+            placed.entry(&function.loc.file).or_default().push((
+                start,
+                start + source.len(),
+                index,
+            ));
         } else {
             let range = *loose.entry(source).or_insert_with(|| {
                 let start = text.len();
@@ -77,7 +86,10 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
     }
     // Classes follow the functions.
     for (index, class) in module.classes.iter().enumerate() {
-        let (Ok(start), Ok(end)) = (usize::try_from(class.loc.start), usize::try_from(class.loc.end)) else {
+        let (Ok(start), Ok(end)) = (
+            usize::try_from(class.loc.start),
+            usize::try_from(class.loc.end),
+        ) else {
             continue;
         };
         let begin = (!class.runtime && start < end)
@@ -107,7 +119,10 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
                 text.push_str(&source.text[copied.end..end]);
                 copied.end = end;
             }
-            ranges.insert(index, (offset + start - copied.start, offset + end - copied.start));
+            ranges.insert(
+                index,
+                (offset + start - copied.start, offset + end - copied.start),
+            );
         }
     }
     let ranges = ranges
@@ -119,15 +134,26 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
     let class = if module.classes.is_empty() {
         "None".into()
     } else {
-        format!("native_function_source({} + native_class_layout(native_value_class(value)?))", module.functions.len())
+        format!(
+            "native_function_source({} + native_class_layout(native_value_class(value)?))",
+            module.functions.len()
+        )
     };
     let is_class = if module.classes.is_empty() {
         "{ let _ = value; false }"
     } else {
         "native_value_class(value).is_some()"
     };
-    writeln!(output, "fn native_value_is_class(value: &NativeValue) -> bool {{ {is_class} }}").unwrap();
-    writeln!(output, "fn native_class_source(value: &NativeValue) -> Option<&'static str> {{ {class} }}").unwrap();
+    writeln!(
+        output,
+        "fn native_value_is_class(value: &NativeValue) -> bool {{ {is_class} }}"
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "fn native_class_source(value: &NativeValue) -> Option<&'static str> {{ {class} }}"
+    )
+    .unwrap();
     writeln!(output, "fn native_standard_string_function(index: usize) -> bool {{ matches!(index, usize::MAX{strings}) }}").unwrap();
     writeln!(output, "fn native_function_metadata(index: usize) -> Option<(&'static str, usize, bool)> {{ static NAMES: &[(u32, &str, u32, bool)] = &[{names}]; let at = NAMES.binary_search_by_key(&index, |entry| entry.0 as usize).ok()?; let (_, name, length, ordinary) = NAMES[at]; Some((name, length as usize, ordinary)) }}").unwrap();
 }

@@ -907,7 +907,8 @@ impl ModulePlan {
                 && !simple_lazy_module(target, false)
             {
                 // Defer the refusal until all static imports are known.
-                self.deferred_imports.push((declarations::Key::of(call), target));
+                self.deferred_imports
+                    .push((declarations::Key::of(call), target));
                 continue;
             }
             self.visit(checker, target, active, visited, allow_unsupported_lazy)?;

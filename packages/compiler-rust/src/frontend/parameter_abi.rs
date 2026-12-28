@@ -398,11 +398,9 @@ impl Lowerer<'_> {
                 if !declaration_name && !direct_call && !direct_member_call && !static_module_alias
                 {
                     escaping.insert(symbol);
-                    if callback_argument(node, &mut |callee| {
-                        match self.symbol(callee) {
-                            0 => Node::NIL,
-                            symbol => self.checker.sym(SymbolId(symbol)).value_declaration,
-                        }
+                    if callback_argument(node, &mut |callee| match self.symbol(callee) {
+                        0 => Node::NIL,
+                        symbol => self.checker.sym(SymbolId(symbol)).value_declaration,
                     }) {
                         self.js_callbacks.insert(symbol);
                     }
@@ -436,7 +434,8 @@ impl Lowerer<'_> {
         // one or more unannotated parameters without erasing its methods (and,
         // in particular, generator channels).
         if node.kind() == SyntaxKind::PropertyAccessExpression
-            && node.name().text() == "prototype" && is_javascript(node)
+            && node.name().text() == "prototype"
+            && is_javascript(node)
         {
             return Some(Type::Dyn);
         }
@@ -444,11 +443,15 @@ impl Lowerer<'_> {
             let symbol = self.symbol(node);
             if symbol != 0 {
                 let declaration = self.checker.sym(SymbolId(symbol)).value_declaration;
-                if !declaration.is_nil() && declaration.kind() == SyntaxKind::VariableDeclaration
-                    && is_javascript(declaration) && !declaration.initializer().is_nil()
+                if !declaration.is_nil()
+                    && declaration.kind() == SyntaxKind::VariableDeclaration
+                    && is_javascript(declaration)
+                    && !declaration.initializer().is_nil()
                 {
                     let initial = receivers::reference_node(declaration.initializer());
-                    if initial.kind() == SyntaxKind::PropertyAccessExpression && initial.name().text() == "prototype" {
+                    if initial.kind() == SyntaxKind::PropertyAccessExpression
+                        && initial.name().text() == "prototype"
+                    {
                         return Some(Type::Dyn);
                     }
                 }
@@ -932,14 +935,20 @@ impl Lowerer<'_> {
     // predicate. Check the symbol and its flow type, not the predicate name.
     pub(super) fn parameter_has_array_view(&mut self, parameter: Node) -> bool {
         let symbol = self.parameter_symbol(parameter);
-        if symbol == 0 { return false; }
+        if symbol == 0 {
+            return false;
+        }
         fn visit(lowerer: &mut Lowerer<'_>, node: Node, symbol: u32) -> bool {
-            if node.is_nil() { return false; }
+            if node.is_nil() {
+                return false;
+            }
             if node.kind() == SyntaxKind::PropertyAccessExpression {
                 let receiver = receivers::reference_node(node.expression());
                 if receiver.kind() == SyntaxKind::Identifier && lowerer.symbol(receiver) == symbol {
                     let ty = lowerer.checker.get_type_at_location(receiver);
-                    if lowerer.checker.is_array_type(ty) { return true; }
+                    if lowerer.checker.is_array_type(ty) {
+                        return true;
+                    }
                 }
             }
             let mut found = false;
@@ -1699,7 +1708,8 @@ impl Lowerer<'_> {
                                     matches!(arm, Type::Record { shape_id }
                                         if self.records[*shape_id].index_value.is_some())));
                         let js_coercion = matches!(actual, Type::Dyn | Type::Bool)
-                            && expected == Type::String && parameter.initializer().is_nil()
+                            && expected == Type::String
+                            && parameter.initializer().is_nil()
                             && {
                                 let id = self.parameter_symbol(parameter);
                                 id != 0 && self.parameter_needs_js_coercion(function.body(), id)
@@ -1972,7 +1982,9 @@ impl Lowerer<'_> {
                 // value across the return and direct forwarding edges.
                 if value.kind() == SyntaxKind::ElementAccessExpression
                     && is_javascript(function)
-                    && self.literal_property_key(value.argument_expression()).is_none()
+                    && self
+                        .literal_property_key(value.argument_expression())
+                        .is_none()
                 {
                     let table = primitives::primitive_source(value.expression());
                     if table.kind() == SyntaxKind::PropertyAccessExpression
@@ -2772,7 +2784,10 @@ impl Lowerer<'_> {
             }
         }
         if is_javascript(node)
-            && matches!(node.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression)
+            && matches!(
+                node.kind(),
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+            )
             && self.process_member(node.expression(), "env")
         {
             // Environment reads are optional even with a JSDoc string result.
@@ -2800,7 +2815,8 @@ impl Lowerer<'_> {
                     return false;
                 }
                 let declaration = self.checker.sym(SymbolId(symbol)).value_declaration;
-                if declaration.is_nil() || declaration.kind() != SyntaxKind::VariableDeclaration
+                if declaration.is_nil()
+                    || declaration.kind() != SyntaxKind::VariableDeclaration
                     || declaration.initializer().is_nil()
                 {
                     return false;

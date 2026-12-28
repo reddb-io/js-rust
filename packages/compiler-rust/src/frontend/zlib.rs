@@ -74,7 +74,12 @@ impl Lowerer<'_> {
             && level.operator() == SyntaxKind::MinusToken
             && level.operand().kind() == SyntaxKind::NumericLiteral
         {
-            level.operand().text().parse::<f64>().ok().map(|value| -value)
+            level
+                .operand()
+                .text()
+                .parse::<f64>()
+                .ok()
+                .map(|value| -value)
         } else {
             None
         };

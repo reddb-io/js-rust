@@ -152,16 +152,20 @@ impl Lowerer<'_> {
         {
             return false;
         }
-        self.checker.sym(symbol).declarations.iter().any(|declaration| {
-            if declaration.is_nil() {
-                return false;
-            }
-            let path = source_file_info(get_source_file_of_node(*declaration))
-                .file_name
-                .replace('\\', "/");
-            crate::project::standard_lib_name(&path).is_some()
-                || path.contains("/undici-types/")
-        })
+        self.checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .any(|declaration| {
+                if declaration.is_nil() {
+                    return false;
+                }
+                let path = source_file_info(get_source_file_of_node(*declaration))
+                    .file_name
+                    .replace('\\', "/");
+                crate::project::standard_lib_name(&path).is_some()
+                    || path.contains("/undici-types/")
+            })
     }
 
     /// The lib constructor interfaces (`ArrayConstructor`, ...) as values
@@ -181,15 +185,19 @@ impl Lowerer<'_> {
         {
             return false;
         }
-        self.checker.sym(symbol).declarations.iter().any(|declaration| {
-            !declaration.is_nil()
-                && crate::project::standard_lib_name(
-                    &source_file_info(get_source_file_of_node(*declaration))
-                        .file_name
-                        .replace('\\', "/"),
-                )
-                .is_some()
-        })
+        self.checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .any(|declaration| {
+                !declaration.is_nil()
+                    && crate::project::standard_lib_name(
+                        &source_file_info(get_source_file_of_node(*declaration))
+                            .file_name
+                            .replace('\\', "/"),
+                    )
+                    .is_some()
+            })
     }
 
     pub(super) fn standard_url_type(&self, id: TypeId) -> bool {

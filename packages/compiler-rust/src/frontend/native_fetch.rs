@@ -16,7 +16,9 @@ impl Lowerer<'_> {
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
         if arguments.len() > 2
-            || arguments.iter().any(|argument| argument.kind() == SyntaxKind::SpreadElement)
+            || arguments
+                .iter()
+                .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
         {
             return Err(self.refuse(node, "ReadableStream needs a source and optional strategy"));
         }
@@ -32,13 +34,20 @@ impl Lowerer<'_> {
                     && property.name().kind() == SyntaxKind::Identifier
                     && property.name().text() == "highWaterMark"
                     && property.initializer().kind() == SyntaxKind::NumericLiteral
-                    && property.initializer().text().parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0)
+                    && property
+                        .initializer()
+                        .text()
+                        .parse::<f64>()
+                        .is_ok_and(|n| n.is_finite() && n >= 0.0)
                 {
                     limit = Some(property.initializer());
                 }
             }
             if limit.is_none() {
-                return Err(self.refuse(*strategy, "ReadableStream strategy requires a literal nonnegative highWaterMark"));
+                return Err(self.refuse(
+                    *strategy,
+                    "ReadableStream strategy requires a literal nonnegative highWaterMark",
+                ));
             }
         }
         if let Some(source) = arguments.first()
@@ -50,7 +59,10 @@ impl Lowerer<'_> {
                     && property.name().text() == "type"
                 {
                     if limit.is_some() {
-                        return Err(self.refuse(property, "byte stream strategies require byte-length accounting"));
+                        return Err(self.refuse(
+                            property,
+                            "byte stream strategies require byte-length accounting",
+                        ));
                     }
                     let value = primitives::primitive_source(property.initializer());
                     if value.kind() != SyntaxKind::StringLiteral || value.text() != "bytes" {
@@ -83,8 +95,8 @@ impl Lowerer<'_> {
                     SyntaxKind::ShorthandPropertyAssignment => {
                         // `{ pull }`: the callback is the named function.
                         let symbol = self.checker.get_shorthand_assignment_value_symbol(property);
-                        let declaration = (symbol.0 != 0)
-                            .then(|| self.checker.sym(symbol).value_declaration);
+                        let declaration =
+                            (symbol.0 != 0).then(|| self.checker.sym(symbol).value_declaration);
                         match declaration {
                             Some(declaration) if declaration.is_nil() => continue,
                             Some(declaration)
@@ -319,7 +331,8 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
-        if (request && arguments.is_empty()) || arguments.len() > 2
+        if (request && arguments.is_empty())
+            || arguments.len() > 2
             || arguments
                 .iter()
                 .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
@@ -360,7 +373,12 @@ impl Lowerer<'_> {
             )?
         };
         Ok(Some(Expr::LibCall {
-            r#fn: if request { "fetch.requestNew" } else { "fetch.responseNew" }.into(),
+            r#fn: if request {
+                "fetch.requestNew"
+            } else {
+                "fetch.responseNew"
+            }
+            .into(),
             args: vec![body, init],
             r#type: Type::Dyn,
             loc: self.loc(node),
@@ -392,7 +410,12 @@ impl Lowerer<'_> {
         if symbol.0 == 0
             || !matches!(
                 self.checker.sym(symbol).name.as_ref(),
-                "Request" | "Response" | "Headers" | "RequestInit" | "AbortController" | "AbortSignal"
+                "Request"
+                    | "Response"
+                    | "Headers"
+                    | "RequestInit"
+                    | "AbortController"
+                    | "AbortSignal"
             )
         {
             return false;
@@ -433,7 +456,10 @@ impl Lowerer<'_> {
         let id = self.checker.get_type_at_location(owner);
         let symbol = self.checker.ty(id).symbol();
         if self.standard_fetch_value_type(id)
-            && matches!(self.checker.sym(symbol).name.as_ref(), "Request" | "Response")
+            && matches!(
+                self.checker.sym(symbol).name.as_ref(),
+                "Request" | "Response"
+            )
         {
             return true;
         }
