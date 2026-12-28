@@ -87,6 +87,7 @@ fn native_host_property(owner: &'static str, name: &'static str, key: &runtime::
             "formatWithOptions" => 1.0,
             _ => 0.0,
         })),
+        ("DataView.prototype", _, "length") => Some(NativeValue::Number(if name.starts_with("set") { 2.0 } else { 1.0 })),
         ("Array.prototype", "copyWithin" | "toSpliced" | "with", "length") => Some(NativeValue::Number(2.0)),
         ("Array.prototype", "fill" | "reduceRight" | "toSorted", "length") => Some(NativeValue::Number(1.0)),
         ("String.prototype", "toLocaleLowerCase" | "toLocaleUpperCase", "length") => Some(NativeValue::Number(0.0)),
@@ -161,6 +162,7 @@ fn native_host_call(
             | "Zlib.prototype" | "get Zlib.prototype" | "set Zlib.prototype",
             _,
         ) => native_stream_host_call(owner, name, receiver, args),
+        ("DataView.prototype", _) => native_data_view_call(name, &receiver, &args),
         ("AbortSignal", _) => {
             let NativeValue::AbortSignal(signal) = &receiver else {
                 runtime::throw_type_error("Illegal invocation".into());

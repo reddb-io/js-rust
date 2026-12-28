@@ -532,6 +532,29 @@ pub fn bytes_u8_window_view(bytes: &JsBytes<u8>) -> JsBytes<u8> {
     })
 }
 
+/// ArrayBuffer wrappers can be materialized separately for each view.
+/// Only the backing allocation determines their JavaScript identity.
+pub fn array_buffer_same(left: &JsBytes<u8>, right: &JsBytes<u8>) -> bool {
+    let backing = |bytes: &JsBytes<u8>| {
+        bytes.with(|data| {
+            data.backing
+                .clone()
+                .unwrap_or_else(|| ByteBacking::U8(data.storage.clone()))
+        })
+    };
+    match (backing(left), backing(right)) {
+        (ByteBacking::U8(a), ByteBacking::U8(b)) => Rc::ptr_eq(&a, &b),
+        (ByteBacking::I8(a), ByteBacking::I8(b)) => Rc::ptr_eq(&a, &b),
+        (ByteBacking::U16(a), ByteBacking::U16(b)) => Rc::ptr_eq(&a, &b),
+        (ByteBacking::I16(a), ByteBacking::I16(b)) => Rc::ptr_eq(&a, &b),
+        (ByteBacking::U32(a), ByteBacking::U32(b)) => Rc::ptr_eq(&a, &b),
+        (ByteBacking::I32(a), ByteBacking::I32(b)) => Rc::ptr_eq(&a, &b),
+        (ByteBacking::F32(a), ByteBacking::F32(b)) => Rc::ptr_eq(&a, &b),
+        (ByteBacking::F64(a), ByteBacking::F64(b)) => Rc::ptr_eq(&a, &b),
+        _ => false,
+    }
+}
+
 /// Materialize the ArrayBuffer observed through a represented typed array's
 /// `.buffer` property. The returned byte view covers the complete backing
 /// store (not merely the typed array window) and shares mutations with it.
