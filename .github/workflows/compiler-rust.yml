@@ -41,14 +41,14 @@ jobs:
       - name: Fetch pinned runtime dependencies
         working-directory: packages/compiler-rust
         run: cargo fetch --locked --manifest-path ../runtime-rust/Cargo.toml
+      - name: Install fixture types and IR oracle dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Native and differential tests
         working-directory: packages/compiler-rust
         run: cargo test --locked -- --test-threads=1
       - name: Clippy
         working-directory: packages/compiler-rust
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Install test-only IR oracle dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Explicit Rust driver entry point
         run: pnpm js-rust:native --version
       - name: Existing IR validator and backend accept native compiler output
