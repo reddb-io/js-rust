@@ -480,6 +480,24 @@ impl Lowerer<'_> {
         )
     }
 
+    // The CommonJS loader is a host function with live properties. A
+    // structural record would reject the function at a parameter boundary.
+    pub(super) fn standard_require_type(&self, id: TypeId) -> bool {
+        let symbol = self.checker.ty(id).symbol();
+        if symbol.0 == 0 {
+            return false;
+        }
+        let symbol = self.checker.sym(symbol);
+        symbol.name.as_ref() == "Require"
+            && symbol.declarations.iter().any(|declaration| {
+                !declaration.is_nil()
+                    && source_file_info(get_source_file_of_node(*declaration))
+                        .file_name
+                        .replace('\\', "/")
+                        .ends_with("/@types/node/module.d.ts")
+            })
+    }
+
     pub(super) fn commonjs_require_file(&self, call: Node) -> Option<Node> {
         let index = *self.commonjs.requires.get(&declarations::Key::of(call))?;
         self.commonjs

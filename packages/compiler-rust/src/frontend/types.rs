@@ -556,7 +556,10 @@ impl Lowerer<'_> {
         if self.standard_date_type(id) {
             return Some(Type::Dyn);
         }
-        if self.standard_form_data_type(id) || self.standard_constructor_value_type(id) {
+        if self.standard_form_data_type(id)
+            || self.standard_constructor_value_type(id)
+            || self.standard_require_type(id)
+        {
             return Some(Type::Dyn);
         }
         if let Some(ty) = self.namespace_value_type(id) {
