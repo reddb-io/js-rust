@@ -3722,10 +3722,9 @@ function localArtifactIdentity(
   );
   const executableSectionFlags = executableSectionEliminationFlags(targetPlatform(driver));
   const hash = createHash("sha256")
-    // v2 adds the executable section-GC recipe. A v1 output-local stamp can
-    // name a same-source binary from before unused runtime sections were
-    // eliminated, so it must never short-circuit the new linker invocation.
-    .update("local-artifact-v2\0")
+    // Older stamps can describe a binary linked without its requested
+    // optimization, stripping or Windows subsystem flags.
+    .update("local-artifact-v3\0")
     .update(cacheTargetIdentity(driver)).update("\0")
     .update(environmentFingerprint).update("\0")
     .update(compilerIdentity).update("\0")
@@ -4611,7 +4610,7 @@ async function compileCInternal(
     // program and every native FFI input because GNU ld resolves archives
     // from left to right.
     ...driver.linkArgs,
-    ...executableSectionFlags.link,
+    ...executableLinkFlags,
     "-o", build.outPath ?? opts.outPath,
   ];
   // Compile-only flags shared by runtime-object population and the caller-TU
@@ -4809,7 +4808,7 @@ async function compileCInternal(
     ...(dynamic && !driver.linkArgs.includes("-lm") ? ["-lm"] : []),
     ...(((opts.zlib ?? false) || nativeFetch) && !isZigDriver(driver) ? ["-lz"] : []),
     ...driver.linkArgs,
-    ...executableSectionFlags.link,
+    ...executableLinkFlags,
   ];
   // Both the wrapper dry run and dependency trace need the real build's
   // compile/link flag shape: wrappers commonly inject flags or native inputs
@@ -4829,7 +4828,7 @@ async function compileCInternal(
       : []),
     ...(((opts.zlib ?? false) || nativeFetch) && !isZigDriver(driver) ? ["-lz"] : []),
     ...driver.linkArgs,
-    ...executableSectionFlags.link,
+    ...executableLinkFlags,
   ];
   // A complete hit is checked before cross-target curl's generated import stub
   // is materialized. Its -L spelling still joins the dry-run identity, while

@@ -273,9 +273,8 @@ async function prepareRustBuild(
     "building the Rust runtime",
     sanitizer,
     {
-      // rustcBaseArgs links the generated program against targetDir/.../deps.
-      // An ambient build.build-dir can otherwise separate those dependencies
-      // from the public rlib even when Cargo receives --target-dir.
+      // Keep Cargo intermediates in this worktree's runtime cache even
+      // when a global build.build-dir is configured.
       CARGO_BUILD_BUILD_DIR: targetDir,
       ...(preserveLibraryObjects ? { CARGO_PROFILE_RELEASE_LTO: "false", CARGO_PROFILE_RELEASE_STRIP: "none" } : {}),
       ...(sanitizer === undefined ? {} : {
@@ -334,26 +333,35 @@ function rustcBaseArgs(
   context: RustBuildContext,
   optimization: "release" | "dev" | undefined,
 ): string[] {
+  const searchPaths = new Set(context.nativeSearchPaths);
+  const target = context.sanitizer === undefined ? [] : [context.sanitizer.target];
+  searchPaths.add(`dependency=${join(context.targetDir, ...target, context.profile, "deps")}`);
   return [
     sourcePath,
     "--crate-name", "js_rust_program",
     "--edition", "2024",
     "--extern", `js_rust_runtime=${context.runtimeRlib}`,
-    ...context.nativeSearchPaths.flatMap((searchPath) => ["-L", searchPath]),
-    "-L", `dependency=${join(context.targetDir, ...(context.sanitizer === undefined ? [] : [context.sanitizer.target]), context.profile, "deps")}`,
+    ...Array.from(searchPaths).flatMap((searchPath) => ["-L", searchPath]),
     "-C", optimization === "dev" ? "opt-level=0" : "opt-level=2",
     ...(context.sanitizer === undefined ? ["-C", "debuginfo=0"] : ["--target", context.sanitizer.target, ...context.sanitizer.flags]),
   ];
 }
 
-/** Cargo build scripts also report native libraries owned by dependencies.
- * Propagate these paths when linking outside Cargo, including fresh builds. */
+/** Cargo may put each dependency in a separate artifact directory.
+ * Use its reported rlib paths and native build-script paths for direct rustc links. */
 export function rustNativeSearchPaths(output: string): string[] {
   const paths = new Set<string>();
   for (const line of output.split("\n")) {
-    let message: { reason?: unknown; linked_paths?: unknown };
+    let message: { reason?: unknown; linked_paths?: unknown; target?: { name?: unknown }; filenames?: unknown };
     try { message = JSON.parse(line) as typeof message; }
     catch { continue; }
+    if (message?.reason === "compiler-artifact" && message.target?.name !== "js_rust_runtime" && Array.isArray(message.filenames)) {
+      for (const file of message.filenames) {
+        if (typeof file === "string" && isAbsolute(file) && file.endsWith(".rlib")) {
+          paths.add(`dependency=${dirname(file)}`);
+        }
+      }
+    }
     if (message?.reason !== "build-script-executed" || !Array.isArray(message.linked_paths)) continue;
     for (const searchPath of message.linked_paths) {
       if (typeof searchPath === "string" && searchPath !== "") paths.add(searchPath);

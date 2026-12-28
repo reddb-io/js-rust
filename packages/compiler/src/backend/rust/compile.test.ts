@@ -28,6 +28,20 @@ describe("Rust runtime cache identity", () => {
     ].join("\n");
     expect(rustNativeSearchPaths(output)).toEqual(["native=C:\\SDK with spaces\\lib", "native=/ring/out", "dependency=/other"]);
   });
+  test("keeps distinct Cargo dependency directories on fresh and cached builds", () => {
+    const first = join(tmpdir(), "cache with spaces", "deps", "alpha", "abc");
+    const second = join(tmpdir(), "cache with spaces", "deps", "beta", "def");
+    const artifact = (name: string, directory: string, fresh: boolean) => JSON.stringify({
+      reason: "compiler-artifact", target: { name }, fresh,
+      filenames: [join(directory, "lib" + name + ".rlib"), join(directory, "lib" + name + ".rmeta")],
+    });
+    const output = [
+      artifact("alpha", first, false), artifact("beta", second, true), artifact("gamma", first, true),
+      artifact("js_rust_runtime", tmpdir(), false),
+    ].join("\n");
+    expect(rustNativeSearchPaths(output)).toEqual(["dependency=" + first, "dependency=" + second]);
+  });
+
   test("isolates worktrees and runtime feature sets", () => {
     const plain = rustRuntimeTargetDir("/cache", "/worktree/a/runtime", [], false);
     const island = rustRuntimeTargetDir(

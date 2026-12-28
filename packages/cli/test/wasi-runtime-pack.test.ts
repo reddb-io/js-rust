@@ -60,7 +60,7 @@ test.runIf(supported)("switching WASI LLVM and native C builds preserves both tr
   ], { env, maxBuffer: 4 * 1024 * 1024 });
   await writeFile(entry, 'console.log("hello");\n');
 
-  await build([], wasiEnv);
+  await build(["--backend=llvm"], wasiEnv);
   const llvm = await readFile(join(outDir, "hello.ll"));
   const wasm = await readFile(join(outDir, "hello.wasm"));
   await build(["--backend=c", "--keep-c"], nativeEnv);
@@ -68,6 +68,6 @@ test.runIf(supported)("switching WASI LLVM and native C builds preserves both tr
   expect(await readFile(join(outDir, "hello.ll"))).toEqual(llvm);
   expect(await readFile(join(outDir, "hello.wasm"))).toEqual(wasm);
 
-  await build([], wasiEnv);
+  await build(["--backend=llvm"], wasiEnv);
   expect(await readFile(join(outDir, "hello.c"))).toEqual(c);
 });
