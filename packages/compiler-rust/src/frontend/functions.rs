@@ -645,7 +645,6 @@ mod tests {
         Signature {
             is_async: false,
             generator: None,
-            adopts: None,
             rest: false,
             node: Node::NIL,
             file: "functions.ts".into(),
