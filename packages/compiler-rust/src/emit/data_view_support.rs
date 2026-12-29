@@ -13,11 +13,13 @@ const NATIVE_DATA_VIEW_METHODS: [(&str, &str, &str); 10] = [
     ("getBigUint64", "setBigUint64", "u64"),
 ];
 
+const NATIVE_DATA_VIEW_STORAGE: &str = "\0js-rust.dataview.storage";
+
 fn native_data_view_storage(receiver: &NativeValue) -> NativeValue {
     if let NativeValue::Record(_, object) = receiver
         && native_value_is_data_view(receiver)
     {
-        return native_record_property(object, "\0js-rust.dataview.storage");
+        return native_record_property(object, NATIVE_DATA_VIEW_STORAGE);
     }
     runtime::throw_type_error("Method DataView.prototype called on incompatible receiver".into())
 }
@@ -25,6 +27,7 @@ fn native_data_view_storage(receiver: &NativeValue) -> NativeValue {
 fn native_data_view_property(receiver: &NativeValue, key: &runtime::JsString) -> Option<NativeValue> {
     let key = key.well_formed_utf8()?;
     match key {
+        NATIVE_DATA_VIEW_STORAGE => Some(NativeValue::Undefined),
         "buffer" | "byteLength" | "byteOffset" => {
             let storage = native_data_view_storage(receiver);
             let property = match key {

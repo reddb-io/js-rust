@@ -7081,7 +7081,7 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn record_set(&mut self, node: Node) -> Result<Stmt, String> {
-        self.guard_raw_json_write(node)?;
+        self.guard_property_write(node)?;
         let member = node.left();
         if member.name().text() == "__proto__" {
             if parameter_abi::is_javascript(node) {

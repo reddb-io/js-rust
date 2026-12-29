@@ -714,9 +714,7 @@ fn native_inspect_object(
         object.items.push(NativeItem::Property(native_inspect_extra("byteLength"), NativeValue::Number(length as f64)));
     } else if native_value_is_data_view(value) {
         object.prefix = prefix("DataView", None);
-        let storage = "\0js-rust.dataview.storage";
-        keys.retain(|key| !matches!(key, NativeValue::String(key) if key == storage));
-        let storage = native_value_get_static(value.clone(), storage);
+        let storage = native_data_view_storage(value);
         for (name, source) in [("byteLength", "length"), ("byteOffset", "byteOffset"), ("buffer", "buffer")] {
             object.items.push(NativeItem::Property(native_inspect_extra(name), native_value_get_static(storage.clone(), source)));
         }

@@ -19,6 +19,8 @@ fn clear_native_host_values() {
     NATIVE_PROCESS_STREAMS.with(|slots| *slots.borrow_mut() = [None, None]);
     NATIVE_PROCESS_STDIN.with(|slot| *slot.borrow_mut() = None);
     NATIVE_STDIN_DATA_LISTENERS.with(|slots| slots.borrow_mut().clear());
+    // EOF can leave keypress listeners registered without a final key event.
+    NATIVE_KEYPRESS.with(|state| *state.borrow_mut() = NativeKeypress::default());
 }
 
 fn native_host_unported(owner: &str, name: &str) -> ! {

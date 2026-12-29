@@ -406,6 +406,9 @@ fn native_promise_own(promise: &runtime::JsPromise<NativeValue>, key: &runtime::
     runtime::promise_own_get(promise, &native_promise_data_key(key))
 }
 fn native_value_has_own(value: NativeValue, key: runtime::JsString) -> bool {
+    if native_value_is_data_view(&value) && key == NATIVE_DATA_VIEW_STORAGE {
+        return false;
+    }
     if let NativeValue::Regex(regex) = &value {
         return key == "lastIndex" || native_value_has_own(native_regex_properties(regex).clone(), key);
     }

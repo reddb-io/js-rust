@@ -5636,7 +5636,9 @@ fn clear_native_instance_method_properties() { INSTANCE_METHOD_PROPERTIES.with(|
         "NativeValue::Proxy(proxy) => native_proxy_own_keys(proxy),
 ",
     );
-    out.push_str("_ => runtime::throw_type_error(\"js-rust: own-key reflection requires a native data record\".into()) }; for key in native_getter_own_keys(value) { if !keys.contains(&key) { keys.push(key); } } keys }\n");
+    out.push_str("_ => runtime::throw_type_error(\"js-rust: own-key reflection requires a native data record\".into()) }; for key in native_getter_own_keys(value) { if !keys.contains(&key) { keys.push(key); } }\n");
+    // The backing bytes are an internal slot, even when the view is erased.
+    out.push_str("if native_value_is_data_view(value) { keys.retain(|key| key != NATIVE_DATA_VIEW_STORAGE); } keys }\n");
     out.push_str("fn native_data_symbol_keys(table: &Option<runtime::DataPropertyTable<NativeValue>>) -> Vec<runtime::JsSymbol> { table.as_ref().map(|table| table.own_keys(false).into_iter().filter_map(|key| match key { runtime::PropertyKey::Symbol(symbol) => Some(symbol), runtime::PropertyKey::String(_) => None }).collect()).unwrap_or_default() }\n");
     out.push_str("fn native_value_own_symbols(value: &NativeValue) -> Vec<runtime::JsSymbol> { if let Some(properties) = native_function_properties(value) { return properties.with(|data| native_data_symbol_keys(&data.symbol_properties)); } match value { NativeValue::Record(_, object) | NativeValue::Object(object) => object.with(|data| native_data_symbol_keys(&data.symbol_properties)),\n");
     if !module.classes.is_empty() {

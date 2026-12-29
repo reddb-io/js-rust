@@ -41,6 +41,24 @@ pub(super) fn compound_operator(kind: SyntaxKind) -> Option<&'static str> {
 }
 
 impl Lowerer<'_> {
+    pub(super) fn guard_property_write(&mut self, node: Node) -> Result<(), String> {
+        let member = primitives::primitive_source(node.left());
+        // Direct calls to these globals bypass the ordinary property store.
+        // A write there would leave later calls using the original function.
+        if member.kind() == SyntaxKind::PropertyAccessExpression
+            && (self.ambient_console_member(member).is_some()
+                || self
+                    .json_function_origin(member, &mut HashSet::new())
+                    .is_some())
+        {
+            return Err(self.refuse(
+                member,
+                "replacing a standard console or JSON method is not ported",
+            ));
+        }
+        self.guard_raw_json_write(node)
+    }
+
     /// Lower an array destructuring assignment while preserving the RHS and
     /// writing the already-declared bindings in source order. Assignment
     /// patterns use ArrayLiteralExpression/SpreadElement nodes rather than
@@ -1011,7 +1029,7 @@ impl Lowerer<'_> {
     /// Property assignment used as a value preserves JavaScript evaluation
     /// order and returns the assigned RHS without reading the property back.
     pub(super) fn property_assignment_expression(&mut self, node: Node) -> Result<Expr, String> {
-        self.guard_raw_json_write(node)?;
+        self.guard_property_write(node)?;
         let member = primitives::primitive_source(node.left());
         if member.kind() != SyntaxKind::PropertyAccessExpression
             || !member.question_dot_token().is_nil()

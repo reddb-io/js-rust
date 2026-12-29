@@ -500,6 +500,10 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let definition = self.classes.definitions[index].node;
+        // Built-in classes have no source members to inspect or replace.
+        if definition.is_nil() {
+            return Err(self.refuse(left, "built-in prototype writes are not ported"));
+        }
         if definition.members().into_iter().any(|member| {
             member.modifier_flags().intersects(ModifierFlags::STATIC)
                 && !member.name().is_nil()
@@ -1952,8 +1956,44 @@ impl Lowerer<'_> {
             && self.class_symbol(callee).is_some()
     }
 
+    // A wrapper's callable adapter converts primitives but has no [[Construct]].
+    // Only follow immutable bindings back to the standard library declaration.
+    fn boxed_constructor_alias(&mut self, callee: Node) -> Option<&'static str> {
+        let mut value = primitives::primitive_source(callee);
+        let mut seen = HashSet::new();
+        while value.kind() == SyntaxKind::Identifier {
+            let symbol = self.symbol(value);
+            if !seen.insert(symbol) {
+                break;
+            }
+            if let Some(name) = ["Number", "String", "Boolean"]
+                .into_iter()
+                .find(|name| self.primitive_symbol(symbol, name, None))
+            {
+                return Some(name);
+            }
+            value = self.const_initializer(symbol)?;
+        }
+        None
+    }
+
     pub(in crate::frontend) fn class_new(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let Some(index) = self.class_symbol(node.expression()) else {
+            if let Some(name) = self.boxed_constructor_alias(node.expression()) {
+                // Read the lexical cell before any argument, including its TDZ check.
+                let callee = self.expression(node.expression())?;
+                let index = self.boxed_class(name);
+                let result = self.boxed_new(node, index, name)?;
+                return Ok(Some(Expr::Sequence {
+                    stmts: vec![Stmt::Expression {
+                        expr: callee,
+                        loc: self.loc(node.expression()),
+                    }],
+                    r#type: result.ty(),
+                    result: Box::new(result),
+                    loc: self.loc(node),
+                }));
+            }
             return self.union_class_new(node);
         };
         if self.live_class_receiver(node.expression()) {
