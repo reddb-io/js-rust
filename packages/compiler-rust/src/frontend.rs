@@ -6288,11 +6288,11 @@ impl<'a> Lowerer<'a> {
                 && node.expression().kind() == SyntaxKind::PropertyAccessExpression
                 && matches!(node.expression().name().text(), "push" | "unshift");
             // With unchecked indexed access, TypeScript can report a
-            // primitive for items[i]?.field even when the element is absent.
-            // Preserve the undefined branch of the lowered optional read.
-            let optional_index_read = (node.kind() == SyntaxKind::PropertyAccessExpression
-                && node.flags().intersects(NodeFlags::OPTIONAL_CHAIN)
-                && node.expression().kind() == SyntaxKind::ElementAccessExpression)
+            // primitive for items[i]?.field or items?.[i] even when the slot
+            // or receiver is absent. Preserve undefined for the consumer.
+            let optional_index_read = (optional_access::is_access(node)
+                && (node.kind() == SyntaxKind::ElementAccessExpression
+                    || node.expression().kind() == SyntaxKind::ElementAccessExpression))
                 || (node.kind() == SyntaxKind::ElementAccessExpression
                     && parameter_abi::is_javascript(node)
                     && matches!(&value, Expr::DynKeyGet { .. })

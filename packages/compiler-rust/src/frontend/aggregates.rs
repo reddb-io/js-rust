@@ -4635,6 +4635,13 @@ impl Lowerer<'_> {
                 .or_else(|| self.outer.iter().rev().find_map(|scope| scope.get(&symbol)))
                 .map(|local| local.r#type.clone());
             if let Some(array_target) = array_target {
+                if source == Some(Type::Dyn) && self.nullable_array_element(&target).is_some() {
+                    // Check the live slot against the whole union. Projecting
+                    // an array first would throw on an admitted nullish value
+                    // before the caller can evaluate its property key.
+                    let value = self.condition_value(node)?;
+                    return self.coerce(value, target, node);
+                }
                 let erased = matches!(&source, Some(Type::Array { elem }) if **elem == Type::Dyn)
                     || source == Some(Type::Dyn);
                 if erased {
@@ -6743,6 +6750,11 @@ impl Lowerer<'_> {
             && self.nullable_record(&obj.ty()).is_some()
         {
             return self.nullable_record_get(node, obj);
+        }
+        // An alias can clear an array field after a null check. Read length
+        // from the live tag before flow narrowing can discard it again.
+        if node.name().text() == "length" && self.nullable_array_element(&obj.ty()).is_some() {
+            return self.array_length(node, obj);
         }
         let obj = if matches!(obj.ty(), Type::Union { .. }) {
             // Property access is a flow-sensitive boundary. In particular,
