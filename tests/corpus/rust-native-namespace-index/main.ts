@@ -1,4 +1,4 @@
-import * as exports from "./exports.js";
+import * as exports from "./exports.ts";
 
 type Factory = (value: string) => string;
 const factories = exports as unknown as Record<string, Factory | undefined>;

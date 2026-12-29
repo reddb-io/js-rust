@@ -4837,7 +4837,12 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
             .current_dir(if isolated { &oracle_cwd } else { &normal_cwd })
             .output()
             .unwrap();
-        success(&expected);
+        if name == "rust-native-replaced-members/reads.cjs" {
+            // This fixture explicitly sets process.exitCode after exercising the replacements.
+            assert_eq!(expected.status.code(), Some(3), "{name}: {expected:?}");
+        } else {
+            success(&expected);
+        }
         let build = Command::new(compiler())
             .env("JS_RUST_EXEC_FILE_HELPER", &helper)
             .args(["build"])
