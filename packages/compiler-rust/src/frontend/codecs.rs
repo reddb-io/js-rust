@@ -1232,54 +1232,7 @@ impl Lowerer<'_> {
             result.clone(),
             self.loc(node),
         );
-        let value = if encoder {
-            let encoded = Expr::LibCall {
-                r#fn: "buffer.fromStr".into(),
-                args: vec![
-                    helper.read(&helper.param(1)),
-                    Expr::StrLit {
-                        value: "utf8".into(),
-                        r#type: Type::String,
-                        loc: helper.loc(),
-                    },
-                ],
-                r#type: Type::bytes(),
-                loc: helper.loc(),
-            };
-            Expr::BytesNew {
-                source: Some(Box::new(encoded)),
-                r#type: Type::bytes(),
-                loc: helper.loc(),
-            }
-        } else {
-            let field = |name: &str, ty: Type| Expr::DynCheck {
-                value: Box::new(Expr::FieldGet {
-                    obj: Box::new(helper.read(&helper.param(0))),
-                    class_name: class_name.clone(),
-                    field: name.into(),
-                    r#type: Type::Dyn,
-                    loc: helper.loc(),
-                }),
-                r#type: ty,
-                loc: helper.loc(),
-            };
-            Expr::LibCall {
-                r#fn: "text.decodeSelected".into(),
-                args: vec![
-                    field(TEXT_DECODER_HANDLE, Type::F64),
-                    helper.read(&helper.param(1)),
-                    Expr::BoolLit {
-                        value: false,
-                        r#type: Type::Bool,
-                        loc: helper.loc(),
-                    },
-                    field(TEXT_DECODER_FATAL, Type::Bool),
-                    field(TEXT_DECODER_ENCODING, Type::F64),
-                ],
-                r#type: Type::String,
-                loc: helper.loc(),
-            }
-        };
+        let value = Self::codec_method_body(&helper, &class_name, None);
         helper.function.body.push(Stmt::Return {
             value: Some(value),
             loc: helper.loc(),
@@ -1300,6 +1253,61 @@ impl Lowerer<'_> {
             r#type,
             loc: self.loc(node),
         }))
+    }
+
+    // Both direct and extracted calls evaluate the receiver once, before
+    // the input. Read all decoder state from that saved receiver.
+    fn codec_method_body(helper: &helpers::Helper, class_name: &str, stream: Option<Expr>) -> Expr {
+        if class_name.ends_with("TextEncoder") {
+            let encoded = Expr::LibCall {
+                r#fn: "buffer.fromStr".into(),
+                args: vec![
+                    helper.read(&helper.param(1)),
+                    Expr::StrLit {
+                        value: "utf8".into(),
+                        r#type: Type::String,
+                        loc: helper.loc(),
+                    },
+                ],
+                r#type: Type::bytes(),
+                loc: helper.loc(),
+            };
+            // The shared IR factory produces a Buffer. TextEncoder returns
+            // an independent, unbranded Uint8Array instead.
+            Expr::BytesNew {
+                source: Some(Box::new(encoded)),
+                r#type: Type::bytes(),
+                loc: helper.loc(),
+            }
+        } else {
+            let field = |name: &str, ty: Type| Expr::DynCheck {
+                value: Box::new(Expr::FieldGet {
+                    obj: Box::new(helper.read(&helper.param(0))),
+                    class_name: class_name.into(),
+                    field: name.into(),
+                    r#type: Type::Dyn,
+                    loc: helper.loc(),
+                }),
+                r#type: ty,
+                loc: helper.loc(),
+            };
+            Expr::LibCall {
+                r#fn: "text.decodeSelected".into(),
+                args: vec![
+                    field(TEXT_DECODER_HANDLE, Type::F64),
+                    helper.read(&helper.param(1)),
+                    stream.unwrap_or_else(|| Expr::BoolLit {
+                        value: false,
+                        r#type: Type::Bool,
+                        loc: helper.loc(),
+                    }),
+                    field(TEXT_DECODER_FATAL, Type::Bool),
+                    field(TEXT_DECODER_ENCODING, Type::F64),
+                ],
+                r#type: Type::String,
+                loc: helper.loc(),
+            }
+        }
     }
     /// Whether `receiver.name` is a member the Buffer/TypedArray declarations
     /// define (a prototype method or accessor), as opposed to an ordinary
@@ -2291,18 +2299,6 @@ impl Lowerer<'_> {
                 class_name: class_name.clone(),
             },
         )?;
-        let fatal = if encoder {
-            None
-        } else {
-            let value = Expr::FieldGet {
-                obj: Box::new(receiver.clone()),
-                class_name: class_name.clone(),
-                field: TEXT_DECODER_FATAL.into(),
-                r#type: Type::Dyn,
-                loc: self.loc(node),
-            };
-            Some(self.coerce(value, Type::Bool, node)?)
-        };
         let input = if let Some(arg) = args.first() {
             // Preserve evaluation even for an explicit undefined argument.
             let value = self.expression(*arg)?;
@@ -2332,7 +2328,6 @@ impl Lowerer<'_> {
         };
         let result = if encoder { Type::bytes() } else { Type::String };
         let mut helper_args = vec![receiver, input];
-        helper_args.extend(fatal);
         if !encoder {
             let stream = if let Some(options) = args.get(1) {
                 let options = receivers::reference_node(*options);
@@ -2376,69 +2371,8 @@ impl Lowerer<'_> {
                 "text_decode"
             },
             helper_args,
-            result.clone(),
-            |h| {
-                let mut args = vec![h.read(&h.param(1))];
-                if encoder {
-                    args.push(Expr::StrLit {
-                        value: "utf8".into(),
-                        r#type: Type::String,
-                        loc: h.loc(),
-                    });
-                }
-                let value = Expr::LibCall {
-                    r#fn: if encoder {
-                        "buffer.fromStr"
-                    } else {
-                        "text.decodeSelected"
-                    }
-                    .into(),
-                    args: if encoder {
-                        args
-                    } else {
-                        vec![
-                            Expr::DynCheck {
-                                value: Box::new(Expr::FieldGet {
-                                    obj: Box::new(h.read(&h.param(0))),
-                                    class_name: class_name.clone(),
-                                    field: TEXT_DECODER_HANDLE.into(),
-                                    r#type: Type::Dyn,
-                                    loc: h.loc(),
-                                }),
-                                r#type: Type::F64,
-                                loc: h.loc(),
-                            },
-                            h.read(&h.param(1)),
-                            h.read(&h.param(3)),
-                            h.read(&h.param(2)),
-                            Expr::DynCheck {
-                                value: Box::new(Expr::FieldGet {
-                                    obj: Box::new(h.read(&h.param(0))),
-                                    class_name: class_name.clone(),
-                                    field: TEXT_DECODER_ENCODING.into(),
-                                    r#type: Type::Dyn,
-                                    loc: h.loc(),
-                                }),
-                                r#type: Type::F64,
-                                loc: h.loc(),
-                            },
-                        ]
-                    },
-                    r#type: result,
-                    loc: h.loc(),
-                };
-                if encoder {
-                    // The shared IR factory produces a Buffer. TextEncoder
-                    // returns an independent, unbranded Uint8Array instead.
-                    Expr::BytesNew {
-                        source: Some(Box::new(value)),
-                        r#type: Type::bytes(),
-                        loc: h.loc(),
-                    }
-                } else {
-                    value
-                }
-            },
+            result,
+            |h| Self::codec_method_body(h, &class_name, (!encoder).then(|| h.read(&h.param(2)))),
         )))
     }
 }

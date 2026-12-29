@@ -5755,7 +5755,13 @@ fn validate_function(
                     "<" | "<=" | ">" | ">=" | "===" | "!==" => Type::Bool,
                     _ => return Err(format!("invalid numeric operator {op:?}")),
                 };
-                let operands = if matches!(op.as_str(), "===" | "!==") {
+                let operands = if !matches!(op.as_str(), "===" | "!==") {
+                    left.ty() == Type::F64 && right.ty() == Type::F64
+                } else if matches!(left.ty(), Type::Classval { .. }) {
+                    // Inherited static methods can compare a subclass receiver
+                    // with the declaring class. Both carry NativeClass handles.
+                    matches!(right.ty(), Type::Classval { .. })
+                } else {
                     left.ty() == right.ty()
                         && matches!(
                             left.ty(),
@@ -5767,14 +5773,11 @@ fn validate_function(
                                 | Type::Map { .. }
                                 | Type::Set { .. }
                                 | Type::Object { .. }
-                                | Type::Classval { .. }
                                 | Type::Bytes { .. }
                                 | Type::Promise { .. }
                                 | Type::CryptoSign
                                 | Type::Child
                         )
-                } else {
-                    left.ty() == Type::F64 && right.ty() == Type::F64
                 };
                 if !operands || *r#type != result {
                     return Err("invalid numeric binary types".into());

@@ -6654,13 +6654,13 @@ pub(super) fn expression(
         Expr::DynObjLit { fields, .. } => {
             // Literal data properties are created in source order. For
             // distinct static names, no prior entry can need replacement.
-            // Keep the existing path for symbols, computed keys, duplicates
-            // and prototype syntax. Never evaluate a value twice.
+            // The frontend handles prototype setters separately. A static
+            // "__proto__" field here (e.g. JSON) is an own data property.
             let mut names = std::collections::HashSet::new();
             if !fields.is_empty()
                 && fields.iter().all(|field| {
                     matches!(&field.key, Expr::StrLit { value, .. }
-                        if value != "__proto__" && names.insert(value.as_str()))
+                        if names.insert(value.as_str()))
                 })
             {
                 let mut body = format!(

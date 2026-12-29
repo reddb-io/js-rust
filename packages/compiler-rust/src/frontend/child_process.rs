@@ -660,7 +660,10 @@ impl Lowerer<'_> {
         info.declarations.iter().any(|decl| {
             let file = source_file_info(get_source_file_of_node(*decl));
             match info.name.as_ref() {
-                "ChildProcess" | "ChildProcessWithoutNullStreams" | "ChildProcessByStdio" => {
+                "ChildProcess"
+                | "ChildProcessWithoutNullStreams"
+                | "ChildProcessByStdio"
+                | "PromiseWithChild" => {
                     file.file_name.ends_with("/child_process.d.ts")
                         && (file.file_name.contains("/@types/node/")
                             || file.file_name.contains("/bun-types/"))
