@@ -982,25 +982,41 @@ fn ordinary_emitter_and_tracing_refusals_throw_when_they_run() {
 }
 
 #[test]
-fn class_mixins_refuse_when_applied() {
+fn class_mixins_match_node_and_refuse_ambiguous_parents() {
     let temp = tempfile::tempdir().unwrap();
-    let input = root().join("tests/corpus/rust-native-js-class-mixin-refusal/main.cjs");
-    let target = binary(temp.path(), "class-mixin");
-    let built = Command::new(compiler())
-        .arg("build")
-        .arg(&input)
-        .args(["--no-engine", "--out"])
-        .arg(&target)
-        .output()
-        .unwrap();
-    success(&built);
-    let applied = Command::new(&target).arg("apply").output().unwrap();
-    assert!(!applied.status.success());
-    let stderr = String::from_utf8_lossy(&applied.stderr);
-    assert!(
-        stderr.contains("a class extending a parameter value (class mixin) is not ported"),
-        "{stderr}"
-    );
+    let dir = root().join("tests/corpus/rust-native-js-class-mixin-refusal");
+    for name in ["main", "parents"] {
+        let input = dir.join(format!("{name}.cjs"));
+        let target = binary(temp.path(), name);
+        let built = Command::new(compiler())
+            .arg("build")
+            .arg(&input)
+            .args(["--no-engine", "--out"])
+            .arg(&target)
+            .output()
+            .unwrap();
+        success(&built);
+        let expected = Command::new(oracle())
+            .arg(&input)
+            .arg("apply")
+            .output()
+            .unwrap();
+        let actual = Command::new(&target).arg("apply").output().unwrap();
+        success(&expected);
+        success(&actual);
+        assert_eq!(actual.status.code(), expected.status.code(), "{name}");
+        assert_eq!(actual.stdout, expected.stdout, "{name}");
+        assert_eq!(actual.stderr, expected.stderr, "{name}");
+        if name == "main" {
+            let refused = Command::new(&target).arg("ambiguous").output().unwrap();
+            assert!(!refused.status.success());
+            let stderr = String::from_utf8_lossy(&refused.stderr);
+            assert!(
+                stderr.contains("a class extending a parameter value (class mixin) is not ported"),
+                "{stderr}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -14,6 +14,9 @@ const DEPTH: usize = 32;
 /// export tables and `call(source, name)` copies of one source file, by name.
 #[derive(Default)]
 struct FileIndex {
+    /// Possible calls to a local factory, including namespace reads through
+    /// a bundler's detached `(0, exports.factory)` expression.
+    calls: HashMap<String, Vec<Node>>,
     /// The value of a plain assignment, or `None` for any other write.
     writes: HashMap<String, Vec<(Node, Option<Node>)>>,
     members: HashMap<(String, String), Vec<(Node, Node)>>,
@@ -26,6 +29,9 @@ struct FileIndex {
 #[derive(Clone, Default)]
 pub(in crate::frontend) struct Origins {
     files: HashMap<Node, Rc<FileIndex>>,
+    /// A mixin can precede the declaration of its parent in the file. Keep
+    /// the source node until all classes have been inventoried.
+    mixin_bases: HashMap<Node, Node>,
     classes: HashMap<Node, Option<usize>>,
     functions: HashMap<Node, Option<Node>>,
 }
@@ -138,6 +144,22 @@ fn index_file(node: Node, index: &mut FileIndex) {
                 .push((owner, node.right()));
         }
         SyntaxKind::CallExpression => {
+            let mut callee = primitives::primitive_source(node.expression());
+            if callee.kind() == SyntaxKind::BinaryExpression
+                && callee.operator_token().kind() == SyntaxKind::CommaToken
+            {
+                callee = primitives::primitive_source(callee.right());
+            }
+            if callee.kind() == SyntaxKind::PropertyAccessExpression {
+                callee = callee.name();
+            }
+            if callee.kind() == SyntaxKind::Identifier {
+                index
+                    .calls
+                    .entry(callee.text().to_owned())
+                    .or_default()
+                    .push(node);
+            }
             let arguments = node.arguments().into_iter().take(3).collect::<Vec<_>>();
             if let [target, table, ..] = arguments.as_slice()
                 && target.kind() == SyntaxKind::Identifier
@@ -271,6 +293,75 @@ fn literal_member(literal: Node, name: &str) -> Option<Node> {
 }
 
 impl Lowerer<'_> {
+    /// Find the layout selected by the direct calls of a JavaScript class
+    /// factory. The name is only an index: follow the callee through bindings,
+    /// namespace exports and wrappers to establish which factory it invokes.
+    /// A call through another alias still has to pass the class-value check
+    /// when the heritage expression runs.
+    pub(super) fn register_mixin_base(&mut self, heritage: Node) -> Option<()> {
+        if !parameter_abi::is_javascript(heritage) {
+            return None;
+        }
+        let symbol = self.symbol(heritage);
+        let parameter = self.checker.sym(SymbolId(symbol)).value_declaration;
+        let factory = parameter.parent();
+        if !matches!(
+            factory.kind(),
+            SyntaxKind::ArrowFunction
+                | SyntaxKind::FunctionExpression
+                | SyntaxKind::FunctionDeclaration
+        ) || !parameter.dot_dot_dot_token().is_nil()
+            || !parameter.initializer().is_nil()
+            || !self.binding_writes(parameter, symbol).is_empty()
+        {
+            return None;
+        }
+        let slot = factory
+            .parameters()
+            .into_iter()
+            .position(|p| p == parameter)?;
+        let mut binding = factory.parent();
+        // A name-preserving wrapper such as `__name(fn, "factory")`.
+        if binding.kind() == SyntaxKind::CallExpression {
+            binding = binding.parent();
+        }
+        let name = if factory.kind() == SyntaxKind::FunctionDeclaration {
+            factory.name()
+        } else if binding.kind() == SyntaxKind::VariableDeclaration {
+            binding.name()
+        } else {
+            return None;
+        };
+        if name.is_nil() || name.kind() != SyntaxKind::Identifier {
+            return None;
+        }
+        let index = self.origin_index(factory);
+        let mut base = None;
+        for &call in index.calls.get(name.text())? {
+            if !matches!(self.callee(call, None, DEPTH), Some((target, _)) if target == factory) {
+                continue;
+            }
+            let argument = call
+                .arguments()
+                .into_iter()
+                .take_while(|argument| argument.kind() != SyntaxKind::SpreadElement)
+                .nth(slot)?;
+            let parent = self
+                .origin(argument, None, DEPTH)?
+                .value(|node| class_like(node) || constructor_function(node))?;
+            if base.is_some_and(|previous| previous != parent) {
+                return None;
+            }
+            base = Some(parent);
+        }
+        self.origins.mixin_bases.insert(heritage, base?);
+        Some(())
+    }
+
+    pub(super) fn mixin_base(&self, heritage: Node) -> Option<Node> {
+        self.origins.mixin_bases.get(&heritage).copied()
+    }
+
     fn origin_index(&mut self, node: Node) -> Rc<FileIndex> {
         let file = get_source_file_of_node(node);
         if let Some(index) = self.origins.files.get(&file) {
@@ -769,6 +860,9 @@ impl Lowerer<'_> {
     /// The class a JavaScript heritage expression evaluates to, as far as its
     /// origin shows. The definition compares it with the actual value.
     pub(super) fn origin_class(&mut self, expression: Node) -> Option<usize> {
+        if let Some(parent) = self.mixin_base(expression) {
+            return self.classes.definition_index_for_node(parent);
+        }
         if !parameter_abi::is_javascript(expression) {
             return None;
         }
@@ -783,6 +877,9 @@ impl Lowerer<'_> {
     /// The constructor function a JavaScript heritage expression evaluates to,
     /// as far as its origin shows. The definition checks the actual value.
     pub(super) fn origin_function(&mut self, expression: Node) -> Option<Node> {
+        if let Some(parent) = self.mixin_base(expression) {
+            return constructor_function(parent).then_some(parent);
+        }
         if !parameter_abi::is_javascript(expression) {
             return None;
         }

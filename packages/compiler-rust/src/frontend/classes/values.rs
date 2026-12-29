@@ -1565,14 +1565,11 @@ impl Lowerer<'_> {
     }
 
     pub(in crate::frontend) fn class_expression(&mut self, node: Node) -> Result<Expr, String> {
-        // `const Mixin = klass => class extends klass { ... }` (Effect's
-        // Pipeable): a class whose base is a function parameter has no
-        // native layout. Evaluating it throws JSR1031; a module that only
-        // defines the mixin still runs. A class declaration with a parameter
-        // base (readable-stream's `createErrorType`) keeps its inventoried
-        // layout.
+        // A factory without a single known layout may still be defined.
+        // Refuse only when it evaluates the unsupported class expression.
         if node.kind() == SyntaxKind::ClassExpression
             && let Some(heritage) = self.parameter_heritage(node)
+            && self.mixin_base(heritage).is_none()
         {
             let loc = self.loc(node);
             let heritage_value = self.expression(heritage)?;
@@ -4853,11 +4850,13 @@ impl Lowerer<'_> {
         };
         if !self.classes.definitions[index].node.is_nil() {
             let constructor = self.expression(node.right())?;
-            if !matches!(constructor.ty(), Type::Classval { .. }) {
-                // `error instanceof undiciErrors.ConnectTimeoutError` (Recker's
-                // undici transport): the class is reached through an erased
-                // export object. Test the live constructor; a non-callable
-                // right-hand side throws JavaScript's TypeError.
+            if !matches!(constructor.ty(), Type::Classval { .. })
+                || self.classes.definitions[index].node.kind() == SyntaxKind::ClassExpression
+            {
+                // Each evaluation of a class expression creates a fresh
+                // constructor. Test its identity, independent of the layout
+                // shared by every call of the factory. Erased exports also
+                // need the live value for JavaScript's non-callable TypeError.
                 let value = self.coerce(value, Type::Dyn, node.left())?;
                 let constructor = self.coerce(constructor, Type::Dyn, node.right())?;
                 return Ok(Expr::LibCall {
@@ -4971,7 +4970,7 @@ fn prototype_intrinsic_key(key: &str) -> bool {
 
 impl Lowerer<'_> {
     /// The heritage of `class extends klass {}` when `klass` is a function
-    /// parameter (a class mixin): no static class identity exists for it.
+    /// parameter (a class mixin).
     pub(in crate::frontend) fn parameter_heritage(&mut self, node: Node) -> Option<Node> {
         let heritage = node
             .heritage_clauses()

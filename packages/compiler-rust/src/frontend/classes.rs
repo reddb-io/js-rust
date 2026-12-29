@@ -700,9 +700,10 @@ impl Lowerer<'_> {
             }
             visit(*file, &mut definitions);
             for (node, binding) in definitions {
-                // Class mixins evaluate to an JSR1031 refusal; they own no layout.
+                // Unresolved mixins keep the deferred refusal at application.
                 if node.kind() == SyntaxKind::ClassExpression
-                    && self.parameter_heritage(node).is_some()
+                    && let Some(heritage) = self.parameter_heritage(node)
+                    && self.register_mixin_base(heritage).is_none()
                 {
                     continue;
                 }
