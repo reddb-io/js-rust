@@ -2491,17 +2491,24 @@ impl Lowerer<'_> {
             self.class_symbol(node.name())
         }
         .ok_or_else(|| self.refuse(node, "class has no native identity"))?;
-        let mut seen = HashSet::new();
+        let mut definitions = HashMap::new();
         for member in node.members() {
             if matches!(
                 member.kind(),
                 SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor
             ) && member.name().kind() == SyntaxKind::ComputedPropertyName
                 && let Some(key) = self.member_symbol_key(member.name())
-                && !seen.insert((
-                    key,
-                    member.modifier_flags().intersects(ModifierFlags::STATIC),
-                ))
+                && let Some(previous) = definitions.insert(
+                    (
+                        key,
+                        member.modifier_flags().intersects(ModifierFlags::STATIC),
+                    ),
+                    member,
+                )
+                && !(parameter_abi::is_javascript(node)
+                    && !member.modifier_flags().intersects(ModifierFlags::STATIC)
+                    && previous.kind() == SyntaxKind::MethodDeclaration
+                    && member.kind() == SyntaxKind::MethodDeclaration)
             {
                 return Err(self.refuse(member, "overloaded symbol method bodies are not ported"));
             }
@@ -2539,7 +2546,12 @@ impl Lowerer<'_> {
                     });
                     continue;
                 }
-                let descriptor = if member.type_parameters().is_empty() && !member.body().is_nil() {
+                // JavaScript permits repeated methods. Evaluate every key in
+                // order, but only the last body owns the prototype slot.
+                let descriptor = if definitions.get(&(symbol_key, false)) == Some(&member)
+                    && member.type_parameters().is_empty()
+                    && !member.body().is_nil()
+                {
                     Some(self.request_symbol_method(index, symbol_key, member)?)
                 } else {
                     None

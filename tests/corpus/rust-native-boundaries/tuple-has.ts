@@ -15,3 +15,5 @@ function contains(a: readonly ['a'] | undefined) {
 }
 try { console.log(contains(undefined)); }
 catch (error) { console.log(error instanceof TypeError); }
+const array: Array<number | undefined> = [undefined, 7];
+console.log(array.includes(null as unknown as number), array.includes(7, null as unknown as number));

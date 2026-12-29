@@ -4908,18 +4908,27 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
             assert!(!descriptors.is_empty(), "{name}");
             if name.ends_with("/deferred.ts") {
                 assert_eq!(descriptors.len(), 2);
-                assert!(
-                    descriptors
+                // Class definition installs both methods. Their generator
+                // bodies stay suspended, as the stdout comparison verifies.
+                for key in ["iterator", "asyncIterator"] {
+                    let method = descriptors
                         .iter()
-                        .all(|descriptor| descriptor.get("function").is_none())
-                );
-                assert!(
-                    !ir["functions"]
+                        .find(|descriptor| descriptor["key"] == key)
+                        .and_then(|descriptor| descriptor["function"].as_str())
+                        .expect("missing iterator descriptor");
+                    let function = ir["functions"]
                         .as_array()
                         .unwrap()
                         .iter()
-                        .any(|function| function["name"].as_str().unwrap().contains(".%symbol."))
-                );
+                        .find(|function| function["name"] == method)
+                        .expect("missing iterator function");
+                    assert!(function["generator"].is_object(), "{method}");
+                    assert_eq!(
+                        function["async"] == true,
+                        key == "asyncIterator",
+                        "{method}"
+                    );
+                }
             } else {
                 assert!(
                     descriptors

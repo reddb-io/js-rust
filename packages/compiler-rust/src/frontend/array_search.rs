@@ -86,7 +86,9 @@ impl Lowerer<'_> {
             if argument.kind() == SyntaxKind::SpreadElement {
                 return Err(self.refuse(argument, "array.includes argument spreads are not ported"));
             }
-            let value = self.expression(argument)?;
+            // Assertions on the needle or fromIndex do not convert the
+            // JavaScript value. A tuple may use this array representation.
+            let value = self.expression(primitives::primitive_source(argument))?;
             values.push(self.primitive_capture(value, argument)?);
         }
         self.ensure_exception_classes(node)?;
