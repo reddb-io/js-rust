@@ -257,7 +257,12 @@ impl Drop for LocalListener {
         use std::sync::atomic::Ordering;
         self.closed.store(true, Ordering::Release);
         #[cfg(unix)]
-        let _ = std::os::unix::net::UnixStream::connect(&self.path);
+        {
+            let _ = std::os::unix::net::UnixStream::connect(&self.path);
+            // Release the path before emitting close. The callback can bind a
+            // new server there, so the accepting thread must never unlink it.
+            let _ = std::fs::remove_file(&self.path);
+        }
         #[cfg(windows)]
         let _ = std::fs::OpenOptions::new()
             .read(true)
@@ -701,7 +706,6 @@ fn local_server_listener(path: &str) -> std::io::Result<LocalListener> {
     use std::sync::atomic::Ordering;
     let listener = std::os::unix::net::UnixListener::bind(path)?;
     let path = path.to_owned();
-    let thread_path = path.clone();
     let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let thread_closed = closed.clone();
     let (sender, accepted) = std::sync::mpsc::channel();
@@ -726,7 +730,6 @@ fn local_server_listener(path: &str) -> std::io::Result<LocalListener> {
                 break;
             }
         }
-        let _ = std::fs::remove_file(thread_path);
     });
     Ok(LocalListener {
         accepted,
