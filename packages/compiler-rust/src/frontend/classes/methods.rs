@@ -1252,7 +1252,9 @@ impl Lowerer<'_> {
                 .or_else(|| self.module_bindings.get(&symbol))
                 .or_else(|| self.outer.iter().rev().find_map(|scope| scope.get(&symbol)))
                 .map(|local| local.r#type.clone());
-            if matches!(storage, Some(Type::Dyn | Type::Union { .. })) {
+            // An instanceof guard can narrow a catch binding to a class.
+            // Dispatch on that class so an override receives the thrown object.
+            if matches!(storage, Some(Type::Dyn | Type::Union { .. } | Type::Caught)) {
                 self.ty(receiver)
                     .ok()
                     .filter(|ty| matches!(ty, Type::Object { .. }))

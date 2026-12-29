@@ -20,6 +20,7 @@ function local(): void {
   const reset = () => { value = undefined; };
   reset();
   console.log('local-live', value < 3, value);
+  console.log('formatted %s', value);
 }
 local();
 const box: { value: number | undefined } = { value: 2 };

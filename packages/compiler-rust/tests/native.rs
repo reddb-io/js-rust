@@ -653,27 +653,30 @@ fn dns_promises_lookup_all_refuses_when_it_runs() {
 }
 
 #[test]
-fn typed_console_aggregates_refuse_when_they_run() {
-    // Node's util.inspect object formatting is not ported: a typed aggregate
-    // console argument throws JSR1031 when the call runs.
+fn typed_console_aggregates_match_node_when_logged() {
     let temp = tempfile::tempdir().unwrap();
     let target = binary(temp.path(), "console-typed-aggregates");
+    let input = root().join("tests/corpus/rust-native-console-typed-aggregates/main.ts");
     let build = Command::new(compiler())
         .arg("build")
-        .arg(root().join("tests/corpus/rust-native-console-typed-aggregates/main.ts"))
+        .arg(&input)
         .args(["--no-engine", "--out"])
         .arg(&target)
         .output()
         .unwrap();
     success(&build);
-    let run = Command::new(&target).arg("debug").output().unwrap();
-    assert_eq!(run.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&run.stdout),
-        "[TIMING] total for example.com: 3.5 true
-debug JSR1031 js-rust: console formatting of object values is not ported
-"
-    );
+    for args in [&[][..], &["debug"][..]] {
+        let expected = Command::new(oracle())
+            .arg(&input)
+            .args(args)
+            .output()
+            .unwrap();
+        success(&expected);
+        let actual = Command::new(&target).args(args).output().unwrap();
+        assert_eq!(actual.status.code(), expected.status.code(), "{args:?}");
+        assert_eq!(actual.stdout, expected.stdout, "{args:?}");
+        assert_eq!(actual.stderr, expected.stderr, "{args:?}");
+    }
 }
 
 #[test]
@@ -11663,6 +11666,7 @@ fn namespace_boundaries_preserve_previous_artifacts() {
     for source in [
         "import * as ns from './dep.ts'; Promise.resolve(ns).then(value => console.log(value.read(), value.value));",
         "import * as ns from './dep.ts'; const alias = ns; const erased: unknown = alias;",
+        "import * as ns from './dep.ts'; function read(value: unknown) { console.log(value); } read(ns);",
         "import * as ns from './dep.ts'; const alias = ns; console.log(Object.keys(alias));",
         "import * as ns from './dep.ts'; const alias = ns; console.log(alias['value']);",
         "import * as ns from './dep.ts'; const alias = ns; alias.value = 2;",

@@ -1,7 +1,5 @@
 // Recker's timing connector logs `console.log('[TIMING] Stored for x:', timings)`
-// when DEBUG_TIMING is set. Node's util.inspect object formatting is not
-// ported: a typed aggregate console argument compiles and throws JSR1031 when
-// the call runs (`node main.ts debug`). Primitive arguments are unaffected.
+// when DEBUG_TIMING is set. Exercise both primitive and object formatting.
 interface ConnectionTimings {
   dns: number;
   tcp: number;

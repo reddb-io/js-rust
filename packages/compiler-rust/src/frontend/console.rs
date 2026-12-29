@@ -269,6 +269,22 @@ impl Lowerer<'_> {
         }
         Some(name)
     }
+
+    // A callback can change a captured binding after the checker narrowed
+    // it. Console formatting observes the live tag of the stored value.
+    fn console_operand(&mut self, node: Node) -> Result<Expr, String> {
+        let operand = self.expression(node)?;
+        Ok(match operand {
+            Expr::DynCheck {
+                value,
+                r#type:
+                    Type::F64 | Type::String | Type::Bool | Type::Bigint | Type::Null | Type::Undefined,
+                ..
+            } if matches!(value.as_ref(), Expr::VarRef { .. }) => *value,
+            value => value,
+        })
+    }
+
     pub(super) fn console_call(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let Some(name) = self
             .ambient_console_member(node.expression())
@@ -289,7 +305,7 @@ impl Lowerer<'_> {
             for index in 0..arguments.len().max(2) {
                 let argument = match arguments.get(index).copied() {
                     Some(argument) => {
-                        let value = self.expression(argument)?;
+                        let value = self.console_operand(argument)?;
                         self.console_value_argument(value, argument)?
                     }
                     None => self.undefined_value(node)?,
@@ -332,7 +348,7 @@ impl Lowerer<'_> {
         }
         let mut args = Vec::new();
         for arg in source_arguments {
-            args.push(self.expression(arg)?);
+            args.push(self.console_operand(arg)?);
         }
         // The first value can hold placeholders for the ones after it, which
         // then need their JavaScript types.
@@ -381,7 +397,7 @@ impl Lowerer<'_> {
         }
         let mut elems = Vec::with_capacity(arguments.len());
         for argument in arguments {
-            let value = self.expression(argument)?;
+            let value = self.console_operand(argument)?;
             elems.push(self.console_value_argument(value, argument)?);
         }
         Ok(Expr::ArrayLit {
