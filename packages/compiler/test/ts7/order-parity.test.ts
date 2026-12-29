@@ -38,12 +38,13 @@
  * JS_RUST_TS7_ALL=1 widens to the ENTIRE recorded set — the acceptance
  * sweep and the upgrade playbook's step 2. */
 
-import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { globSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { checkPreflightTs7 } from "../../src/frontend/program.js";
-import { Ts7Host } from "../../src/frontend/ts7/program-adapter.js";
+import { patchedCheckerPath } from "../../src/frontend/ts7/native-checker.js";
+import { Ts7Host, type Ts7CompilerOptions } from "../../src/frontend/ts7/program-adapter.js";
 import type { ScrDiagnostic } from "../../src/diagnostics/diagnostic.js";
 
 const repoRoot = join(import.meta.dirname, "../../../..");
@@ -55,14 +56,17 @@ interface BaselineEntry {
   diags: ScrDiagnostic[];
 }
 
-const baseline = JSON.parse(readFileSync(baselinePath, "utf8")) as {
-  entries: Record<string, BaselineEntry>;
-};
+// The pinned checker ships its own libraries in a platform- and build-specific
+// directory. Resolve it before the repository root, including symlinked installs.
+const checker = patchedCheckerPath();
+const libRoot = checker && dirname(realpathSync(checker)).replaceAll("\\", "/") + "/";
+const root = repoRoot.replaceAll("\\", "/") + "/";
 
-/** Machine-independent spelling: absolute repo paths become "<repo>/…" in
- * file fields AND message text (cycle messages embed paths). */
-const rel = (s: string): string =>
-  s.replaceAll("\\", "/").split(repoRoot.replaceAll("\\", "/") + "/").join("<repo>/");
+// Cycle diagnostics can also embed paths in the message text.
+function rel(s: string): string {
+  const path = s.replaceAll("\\", "/");
+  return (libRoot ? path.replaceAll(libRoot, "<tsgo>/") : path).replaceAll(root, "<repo>/");
+}
 
 const relativeName = (s: string): string => rel(s).replace(/^<repo>\//, "");
 
@@ -112,8 +116,18 @@ function pickEntries(): string[] {
   return [...risky, ...plain, ...rest];
 }
 
+// With parallel checking, a merged interface error can land on either
+// lib.dom.d.ts or our Node fallback declaration. Fix the checker traversal
+// for this canary so the file and span remain part of every assertion.
+class ParityHost extends Ts7Host {
+  override createProgram(roots: readonly string[], options: Ts7CompilerOptions, owned = false) {
+    const deterministic = { ...options, singleThreaded: true };
+    return super.createProgram(roots, deterministic, owned);
+  }
+}
+
 const entries = pickEntries();
-const host = new Ts7Host();
+const host = new ParityHost();
 afterAll(() => host.close());
 
 /* Entries run in CHUNKS of an async test each, with an event-loop yield
@@ -135,8 +149,11 @@ if (UPDATE) {
       record[rel(entry)] = nativeAnswer(host, entry);
     }
     writeFileSync(baselinePath, JSON.stringify({ entries: record }, null, 1) + "\n");
-  });
+  }, 20 * 60_000);
 } else {
+  const baseline = JSON.parse(readFileSync(baselinePath, "utf8")) as {
+    entries: Record<string, BaselineEntry>;
+  };
   describe(`preflight/order canary vs reviewed baselines (${entries.length} entries${FULL ? ", full sweep" : ""})`, () => {
     test.for(chunks.map((c) => [`${relativeName(c[0]!)} … +${c.length - 1}`, c] as const))(
       "%s",
