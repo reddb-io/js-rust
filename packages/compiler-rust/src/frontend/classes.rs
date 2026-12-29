@@ -716,7 +716,11 @@ impl Lowerer<'_> {
                 let index = self.classes.definitions.len();
                 let token = Local {
                     id: format!("%g.class.{index}"),
-                    name: format!("class {index}"),
+                    name: if !binding.is_nil() && binding.kind() == SyntaxKind::Identifier {
+                        binding.text().to_owned()
+                    } else {
+                        format!("class {index}")
+                    },
                     r#type: Type::F64,
                     mutable: false,
                     boxed: false,

@@ -606,7 +606,7 @@ impl Lowerer<'_> {
             return Ok(Some(write));
         };
         let callback = self.expression(callback_node)?;
-        let Type::Func { params, ret, rest } = callback.ty() else {
+        let Type::Func { rest, .. } = callback.ty() else {
             return Err(self.refuse(
                 callback_node,
                 "process stream completion callback needs a native function representation",
@@ -618,21 +618,29 @@ impl Lowerer<'_> {
                 "process stream completion callback with a rest parameter is not ported",
             ));
         }
+        // Evaluate the callback before writing, but queue it only after the
+        // sink accepts the chunk. Node passes one null argument on success.
+        let callback = self.coerce(callback, Type::Dyn, callback_node)?;
+        let callback_local = self.construction_local(Type::Dyn, false);
         let write_local = self.construction_local(write.ty(), false);
-        let callback_local = self.construction_local(callback.ty(), false);
-        let mut callback_args = Vec::with_capacity(params.len());
-        for ty in &params {
-            let undefined = Expr::UnitLit {
-                unit: "undefined",
-                r#type: Type::Undefined,
-                loc: self.loc(callback_node),
-            };
-            callback_args.push(self.coerce(undefined, ty.clone(), callback_node)?);
-        }
-        let callback_call = Expr::CallValue {
-            callee: Box::new(self.construction_read(&callback_local, callback_node)),
-            args: callback_args,
-            r#type: (*ret).clone(),
+        let success = Expr::UnitLit {
+            unit: "null",
+            r#type: Type::Null,
+            loc: self.loc(node),
+        };
+        let queue_callback = Expr::LibCall {
+            r#fn: "process.nextTick".into(),
+            args: vec![
+                self.construction_read(&callback_local, callback_node),
+                Expr::ArrayLit {
+                    elems: vec![self.coerce(success, Type::Dyn, node)?],
+                    r#type: Type::Array {
+                        elem: Box::new(Type::Dyn),
+                    },
+                    loc: self.loc(node),
+                },
+            ],
+            r#type: Type::Void,
             loc: self.loc(node),
         };
         let stmts = vec![
@@ -648,7 +656,7 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             },
             Stmt::Expression {
-                expr: callback_call,
+                expr: queue_callback,
                 loc: self.loc(callback_node),
             },
         ];

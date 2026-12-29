@@ -132,11 +132,9 @@ impl Lowerer<'_> {
                 // value so DynKeyGet dispatches symbols instead of
                 // demanding a string.
                 self.coerce(value, Type::Dyn, node)
-            } else if value.ty() == Type::Dyn {
-                // ToPropertyKey of an erased primitive (`x[i] = v` with a
-                // numeric JavaScript index): stringify instead of demanding
-                // an already-string key; canonical numeric strings still
-                // address typed-array elements.
+            } else if matches!(value.ty(), Type::Dyn | Type::Record { .. }) {
+                // ToPropertyKey stringifies erased primitives and calls a
+                // record's own toString. A checked string cast skips both.
                 self.string_value(value, node, strings::Context::Template)
             } else if value.ty() == Type::F64 {
                 // Object keys use NumberToString, not Map's numeric identity.

@@ -4,7 +4,19 @@
 pub fn fs_append_file_fd(fd: f64, data: &JsString) {
     use std::io::Write;
     validate_write_fd(fd);
-    with_open_file(fd, "write", |file| file.write_all(data.as_bytes()));
+    // The inherited streams aren't in OPEN_FILES. A synchronous fs write
+    // must also flush an unterminated line and surface any write error.
+    let write_stream = |stream: &mut dyn Write| {
+        stream
+            .write_all(data.as_bytes())
+            .and_then(|()| stream.flush())
+            .unwrap_or_else(|error| throw_fs_fd_io_error("write", error));
+    };
+    match fd as i32 {
+        1 => write_stream(&mut std::io::stdout().lock()),
+        2 => write_stream(&mut std::io::stderr().lock()),
+        _ => with_open_file(fd, "write", |file| file.write_all(data.as_bytes())),
+    }
 }
 
 /// Append UTF-8 bytes with a creation-only mode and optional atomic exclusion.

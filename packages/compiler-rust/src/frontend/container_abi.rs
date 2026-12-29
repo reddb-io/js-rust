@@ -141,7 +141,17 @@ impl Lowerer<'_> {
             if !self.checker.is_array_type(array) {
                 continue;
             }
-            let element = self.checker.get_element_type_of_array_type(array);
+            let mut element = self.checker.get_element_type_of_array_type(array);
+            // In unchecked JS the checker can erase a local array to any[].
+            // Its literal seed still owns a concrete record shape. Never
+            // attach a field demand to the shared any type.
+            let erased = !annotated && self.checker.ty(element).flags.intersects(TypeFlags::ANY);
+            if erased {
+                let Some(seed) = initial.elements().into_iter().next() else {
+                    continue;
+                };
+                element = self.checker.get_type_at_location(seed);
+            }
             if !self.checker.ty(element).flags.intersects(TypeFlags::OBJECT)
                 || !self.checker.get_index_infos_of_type(element).is_empty()
             {
@@ -156,7 +166,16 @@ impl Lowerer<'_> {
                 self.container_record(seed, &mut owner, &mut HashSet::new());
             }
             if !owner.records.is_empty() || annotated {
-                owners.insert(self.symbol(declaration.name()), owner);
+                let symbol = self.symbol(declaration.name());
+                if erased
+                    && symbol != 0
+                    && declaration.parent().flags().intersects(NodeFlags::CONST)
+                {
+                    // Rechecking a JS object literal can allocate a fresh
+                    // TypeId. Retain the one used by the field planner.
+                    self.js_array_record_seeds.insert(symbol, element);
+                }
+                owners.insert(symbol, owner);
             }
         }
         if owners.is_empty() {
@@ -304,6 +323,9 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn planned_field_read(&mut self, node: Node) -> bool {
+        if self.js_absent_fields.is_empty() {
+            return false;
+        }
         let name = match node.kind() {
             SyntaxKind::PropertyAccessExpression => node.name().text().to_string(),
             SyntaxKind::ElementAccessExpression => {
@@ -321,11 +343,34 @@ impl Lowerer<'_> {
         }
         if receiver.kind() == SyntaxKind::Identifier {
             let symbol = self.symbol(receiver);
-            if symbol != 0 {
-                let ty = self.checker.get_type_of_symbol(SymbolId(symbol));
-                return self.js_absent_fields.contains(&(ty, name));
+            if symbol == 0 {
+                return false;
+            }
+            let ty = self.checker.get_type_of_symbol(SymbolId(symbol));
+            if self.js_absent_fields.contains(&(ty, name.clone())) {
+                return true;
             }
         }
-        false
+        // A read from an erased array (also through a const binding) has
+        // no record type of its own. Consult the originating seed instead.
+        if self.js_array_record_seeds.is_empty() || !parameter_abi::is_javascript(node) {
+            return false;
+        }
+        let indexed = if receiver.kind() == SyntaxKind::Identifier {
+            let symbol = self.container_owner(receiver, &mut HashSet::new());
+            let Some(value) = self.const_initializer(symbol) else {
+                return false;
+            };
+            value
+        } else {
+            receiver
+        };
+        if indexed.kind() != SyntaxKind::ElementAccessExpression {
+            return false;
+        }
+        let owner = self.container_owner(indexed.expression(), &mut HashSet::new());
+        self.js_array_record_seeds
+            .get(&owner)
+            .is_some_and(|seed| self.js_absent_fields.contains(&(*seed, name)))
     }
 }

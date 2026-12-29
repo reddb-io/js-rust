@@ -1223,7 +1223,36 @@ impl Lowerer<'_> {
                 return Ok(Type::Dyn);
             }
         }
-        let ty = self.storage_type_inner(node)?;
+        let mut ty = self.storage_type_inner(node)?;
+        if let Type::Func {
+            params,
+            rest: false,
+            ..
+        } = &mut ty
+            && owner.kind() == SyntaxKind::VariableDeclaration
+            && owner.parent().flags().intersects(NodeFlags::CONST)
+            && parameter_abi::is_javascript(owner)
+            && self.declared(owner).is_none()
+            && !owner.initializer().is_nil()
+        {
+            let function = receivers::reference_node(owner.initializer());
+            if matches!(
+                function.kind(),
+                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+            ) {
+                for (param, slot) in receivers::parameters(function).into_iter().zip(params) {
+                    let symbol = self.parameter_symbol(param);
+                    if symbol != 0
+                        && self.js_absence_parameters.contains(&symbol)
+                        && param.initializer().is_nil()
+                        && param.dot_dot_dot_token().is_nil()
+                        && !self.optional_storage(slot)
+                    {
+                        *slot = self.undefined_storage_type(slot.clone(), param)?;
+                    }
+                }
+            }
+        }
         let ty = match self.reassigned.cleared.get(&owner).copied() {
             Some(missing) => self.nullable_storage(node, ty, missing),
             None => ty,
@@ -2171,7 +2200,9 @@ impl Lowerer<'_> {
                     // Reserve the true lookup layout before module storage and
                     // function captures are allocated; checker inference may
                     // omit undefined or narrow after a preceding property write.
-                    let storage = if declaration.type_().is_nil() {
+                    let storage = if declaration.type_().is_nil()
+                        || self.optional_dictionary_slot(node, initial)
+                    {
                         self.undefined_storage_type(value, initial)?
                     } else {
                         self.ty(node)?
