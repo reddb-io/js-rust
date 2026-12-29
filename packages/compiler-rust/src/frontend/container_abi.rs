@@ -116,9 +116,11 @@ impl Lowerer<'_> {
         let mut owners = HashMap::new();
         for declaration in declarations {
             let javascript = parameter_abi::is_javascript(declaration);
+            // The parser attaches JSDoc @type to the declaration itself.
+            // Its array schema needs the same planning as an explicit TS type.
+            let annotated = !declaration.type_().is_nil();
             if declaration.name().kind() != SyntaxKind::Identifier
-                || (javascript && !declaration.type_().is_nil())
-                || (!javascript && declaration.type_().is_nil())
+                || (!javascript && !annotated)
                 || self.declared(declaration).is_some()
                 || declaration.initializer().is_nil()
             {
@@ -126,7 +128,7 @@ impl Lowerer<'_> {
             }
             let initial = receivers::reference_node(declaration.initializer());
             if initial.kind() != SyntaxKind::ArrayLiteralExpression
-                || (javascript
+                || (!annotated
                     && self
                         .checker
                         .get_contextual_type(initial, ContextFlags::NONE)
@@ -153,7 +155,7 @@ impl Lowerer<'_> {
             for seed in initial.elements() {
                 self.container_record(seed, &mut owner, &mut HashSet::new());
             }
-            if !owner.records.is_empty() || !javascript {
+            if !owner.records.is_empty() || annotated {
                 owners.insert(self.symbol(declaration.name()), owner);
             }
         }
@@ -239,10 +241,16 @@ impl Lowerer<'_> {
             && !declaration.initializer().is_nil()
             && declaration.type_().is_nil()
             && self.declared(declaration).is_none()
-            && declaration.parent().flags().intersects(NodeFlags::CONST)
         {
             let initial = receivers::reference_node(declaration.initializer());
-            if initial.kind() == SyntaxKind::Identifier {
+            let flags = declaration.parent().flags();
+            if initial.kind() == SyntaxKind::Identifier
+                && (flags.intersects(NodeFlags::CONST)
+                    || (flags.intersects(NodeFlags::LET)
+                        && self
+                            .symbol_writes(get_source_file_of_node(declaration), symbol)
+                            .is_empty()))
+            {
                 return self.container_owner(initial, seen);
             }
         }

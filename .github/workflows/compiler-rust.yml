@@ -23,6 +23,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14" # BUN_VERSION in packages/compiler/src/compat/runtime-target.ts
       - uses: pnpm/action-setup@v4
         with:
           version: 11.1.3

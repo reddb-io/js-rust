@@ -1308,6 +1308,22 @@ impl Lowerer<'_> {
         storage
     }
 
+    fn optional_dictionary_slot(&mut self, binding: Node, initial: Node) -> bool {
+        if initial.kind() != SyntaxKind::ElementAccessExpression
+            || !self.argument_may_be_absent(initial, &mut HashSet::new())
+        {
+            return false;
+        }
+        let source = self.checker.get_type_at_location(initial.expression());
+        let Some(Type::Record { shape_id }) = self.type_id(source) else {
+            return false;
+        };
+        let Ok(slot @ (Type::String | Type::F64 | Type::Bool)) = self.ty(binding) else {
+            return false;
+        };
+        self.records[shape_id].index_value.as_ref() == Some(&slot)
+    }
+
     fn storage_type_inner(&mut self, node: Node) -> Result<Type, String> {
         // `let stops = new Set([max]); stops = [...stops]`: the checker keeps
         // calling it a Set, so the slot is erased and reads are not narrowed.
@@ -2018,10 +2034,12 @@ impl Lowerer<'_> {
                     return Ok(storage);
                 }
             }
-            if declaration.type_().is_nil() && optional_access::is_access(initial) {
+            if optional_access::is_access(initial)
+                && (declaration.type_().is_nil() || self.optional_dictionary_slot(node, initial))
+            {
                 // An optional index lookup can be absent even when the checker
-                // omits undefined under noUncheckedIndexedAccess=false. Reserve
-                // this layout before module cells and closures are allocated.
+                // omits undefined under noUncheckedIndexedAccess=false. A scalar
+                // annotation on the binding does not establish key presence.
                 let value = self.ty(initial)?;
                 let storage = self.optional_result_type(value, initial)?;
                 self.var_types.entry(symbol).or_insert(storage.clone());

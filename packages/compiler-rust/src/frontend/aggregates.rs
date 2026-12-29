@@ -4314,6 +4314,17 @@ impl Lowerer<'_> {
         if node.is_nil() {
             return Err("JSRN9001: frontend received an absent expected-expression node".into());
         }
+        // A stale check can make the asserted use appear unreachable. Do not
+        // recover it through the generic `never` or defined-binding paths.
+        if target == Type::F64
+            && node.kind() == SyntaxKind::NonNullExpression
+            && self.stale_const_nonnull_guard(node)
+        {
+            return Err(self.refuse(
+                node,
+                "a saved null check cannot prove a reassigned native value is present",
+            ));
+        }
         let unreachable = {
             let checked = self.checker.get_type_at_location(node);
             self.checker.ty(checked).flags.intersects(TypeFlags::NEVER)
@@ -5349,8 +5360,8 @@ impl Lowerer<'_> {
                 {
                     return Ok(narrowed);
                 }
-                if let Some(narrowed) = self.filtered_literal_field_value(node, &value, &target) {
-                    return Ok(narrowed);
+                if let Some(result) = self.filtered_literal_field_value(node, &value, &target) {
+                    return result;
                 }
                 if node.kind() == SyntaxKind::NonNullExpression
                     && let Type::Union { union_id } = value.ty()

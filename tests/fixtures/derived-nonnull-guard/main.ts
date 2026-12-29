@@ -21,3 +21,11 @@ report(aliased({backoff:null,now:0}));
 report(negated({backoff:1000,now:0}));
 report(negated({now:0}));
 report(aliased({backoff:0,now:0}));
+function reassigned(input: Input): string {
+  let value = input.backoff ?? null;
+  const holding = value != null && input.now < value;
+  value = 2000;
+  if (holding) return new Date(value!).toISOString();
+  return 'no';
+}
+report(reassigned({backoff:1000,now:0}));

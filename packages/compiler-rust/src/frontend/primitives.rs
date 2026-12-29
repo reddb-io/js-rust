@@ -965,10 +965,8 @@ impl Lowerer<'_> {
             proven_string = false;
             union_dispatch = true;
         }
-        if union_dispatch && !math {
-            // The live value chooses the method (String or the other arm).
-            return Ok(None);
-        }
+        // Both arms of string | URL use native string conversion. Handle
+        // this before generic dispatch, which cannot look up URL.toString.
         if name == "toString" && node.arguments().is_empty() {
             let checked = self.checker.get_type_at_location(member.expression());
             if self.standard_string_or_url_type(checked) {
@@ -982,6 +980,10 @@ impl Lowerer<'_> {
                     }));
                 }
             }
+        }
+        if union_dispatch && !math {
+            // The live value chooses the method (String or the other arm).
+            return Ok(None);
         }
         if string_candidate && !proven_string && !union_dispatch {
             // JavaScript dependencies frequently expose `any` at the checker

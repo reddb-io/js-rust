@@ -5,6 +5,30 @@ use source_frontend::flags::ElementFlags;
 use source_frontend::prelude::SignatureKind;
 
 impl Lowerer<'_> {
+    pub(super) fn variable_tuple_slot(&mut self, node: Node) -> bool {
+        if node.is_nil()
+            || node.kind() != SyntaxKind::ElementAccessExpression
+            || self
+                .literal_property_key(node.argument_expression())
+                .is_some()
+        {
+            return false;
+        }
+        let receiver = self.checker.get_type_at_location(node.expression());
+        self.checker.is_tuple_type(receiver)
+    }
+
+    pub(super) fn returns_variable_tuple_slot(&mut self, node: Node) -> bool {
+        if node.body().is_nil() || parameter_abi::is_javascript(node) {
+            return false;
+        }
+        let mut returns = Vec::new();
+        parameter_abi::collect_returns(node.body(), &mut returns);
+        returns
+            .into_iter()
+            .any(|value| self.variable_tuple_slot(value))
+    }
+
     pub(super) fn array_to_tuple_projection(
         &mut self,
         value: Expr,

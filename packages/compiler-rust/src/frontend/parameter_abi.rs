@@ -2556,7 +2556,7 @@ impl Lowerer<'_> {
     }
 
     /// The calls and constructions inside `file` that reach `target`.
-    fn calls_in_file(&mut self, file: Node, target: u32) -> Vec<Node> {
+    pub(super) fn calls_in_file(&mut self, file: Node, target: u32) -> Vec<Node> {
         self.check_file_symbols();
         if !self.file_symbols.calls.contains_key(&file) {
             let mut functions = Vec::new();

@@ -1,2 +1,2 @@
 import { readFile } from "node:fs/promises";
-readFile("js-rust-deliberately-missing-native-file", "utf8");
+readFile("js-rust-deliberately-missing-native-file", { encoding: "utf8", flag: "r+" });

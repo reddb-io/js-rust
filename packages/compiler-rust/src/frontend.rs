@@ -3976,6 +3976,11 @@ impl<'a> Lowerer<'a> {
         let mut body_returns = Vec::new();
         if parameter_abi::is_javascript(node) && node.asterisk_token().is_nil() {
             parameter_abi::collect_returns(node.body(), &mut body_returns);
+            if node.kind() == SyntaxKind::FunctionDeclaration
+                && let Some(hint) = &declared
+            {
+                self.validate_declared_body(node, hint, &body_returns)?;
+            }
         }
         let has_value_return = body_returns
             .iter()
@@ -4204,6 +4209,8 @@ impl<'a> Lowerer<'a> {
             parameter_abi::is_javascript(node) && self.function_absence_kinds(node).0;
         let returns_absence = self.absence_returns.contains(&symbol)
             || (parameter_abi::is_javascript(node) && self.function_may_return_absent(node))
+            || (matches!(return_type, Type::F64 | Type::String | Type::Bool)
+                && self.returns_variable_tuple_slot(node))
             || returns_null;
         let return_type =
             if returns_absence && matches!(return_type, Type::F64 | Type::String | Type::Bool) {
@@ -7237,6 +7244,23 @@ impl<'a> Lowerer<'a> {
                             && value < f64::from(u32::MAX)
                             && value.fract() == 0.0
                     };
+                    // Homogeneous tuples keep their array identity. Variable keys
+                    // still follow ToPropertyKey and can address a missing slot.
+                    if !ordinary_index && self.variable_tuple_slot(node) {
+                        let source = primitives::primitive_source(key);
+                        if matches!(self.ty(source)?, Type::Record { .. } | Type::Array { .. }) {
+                            return Err(self.refuse(key, "tuple key requires object conversion"));
+                        }
+                        let key = self.dynamic_read_key_expression(key)?;
+                        let obj = self.coerce(obj, Type::Dyn, node.expression())?;
+                        let value = self.dynamic_get(node, obj, key);
+                        let result = if access_type == Type::Dyn || optional_result {
+                            access_type
+                        } else {
+                            self.undefined_storage_type(*elem, node)?
+                        };
+                        return self.coerce(value, result, node);
+                    }
                     if *elem == Type::Dyn
                         || self.optional_storage(&elem)
                         || self.process_member(node.expression(), "argv")

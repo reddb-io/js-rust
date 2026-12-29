@@ -64,12 +64,14 @@ impl Lowerer<'_> {
     /// Prove a filtered discriminant implies an initialized data field when
     /// every element of the local array is a fresh, statically known literal.
     /// The source cannot escape or be mutated except through validated pushes.
+    /// Return None for other expressions. A failed proof on a recognized
+    /// pipeline must not fall through to a runtime non-null check.
     pub(super) fn filtered_literal_field_value(
         &mut self,
         node: Node,
         value: &Expr,
         target: &Type,
-    ) -> Option<Expr> {
+    ) -> Option<Result<Expr, String>> {
         if node.kind() != SyntaxKind::NonNullExpression {
             return None;
         }
@@ -456,15 +458,18 @@ impl Lowerer<'_> {
             &discriminator,
             &field_name,
         ) {
-            return None;
+            return Some(Err(self.refuse(
+                node,
+                "filtered record projection needs a proven non-null field",
+            )));
         }
-        Some(Expr::UnionNarrow {
+        Some(Ok(Expr::UnionNarrow {
             union_id: format!("u{union_id}"),
             tag,
             value: Box::new(value.clone()),
             r#type: target.clone(),
             loc: self.loc(node),
-        })
+        }))
     }
     /// Prove the standard normalization idiom
     /// `if (record.items === undefined) return; Array.isArray(record.items)`.
@@ -1268,6 +1273,43 @@ impl Lowerer<'_> {
             return None;
         }
         let tag = arms.iter().position(|arm| *arm == Type::F64)?;
+        self.selected_const_nonnull_guard(node, symbol)?;
+        Some(Expr::UnionNarrow {
+            union_id: format!("u{union_id}"),
+            tag,
+            value: Box::new(value),
+            r#type: target.clone(),
+            loc: self.loc(node),
+        })
+    }
+
+    /// A saved boolean describes the value at the time of its initializer.
+    /// A later assignment can leave the binding defined but null.
+    pub(super) fn stale_const_nonnull_guard(&mut self, node: Node) -> bool {
+        let source = primitives::primitive_source(node.expression());
+        if source.kind() != SyntaxKind::Identifier {
+            return false;
+        }
+        let symbol = self.symbol(source);
+        if symbol == 0 || !self.reassignable_binding(symbol) {
+            return false;
+        }
+        let Some(guard) = self.selected_const_nonnull_guard(node, symbol) else {
+            return false;
+        };
+        // The operand can have an independent, current proof (for example,
+        // a later numeric assignment). Inspect it before the assertion.
+        let checked = self.checker.get_type_at_location(source);
+        let flags = self.checker.ty(checked).flags;
+        if flags.intersects(TypeFlags::NUMBER_LIKE) {
+            return false;
+        }
+        self.symbol_writes(get_source_file_of_node(node), symbol)
+            .iter()
+            .any(|write| write.target.pos() >= guard.end() && write.target.end() <= node.pos())
+    }
+
+    fn selected_const_nonnull_guard(&mut self, node: Node, symbol: u32) -> Option<Node> {
         let mut child = node;
         loop {
             let parent = child.parent();
@@ -1313,13 +1355,7 @@ impl Lowerer<'_> {
                     if let Some(initializer) = self.const_initializer(guard_symbol)
                         && self.const_boolean_proves_nonnull(initializer, symbol, truth)
                     {
-                        return Some(Expr::UnionNarrow {
-                            union_id: format!("u{union_id}"),
-                            tag,
-                            value: Box::new(value),
-                            r#type: target.clone(),
-                            loc: self.loc(node),
-                        });
+                        return Some(initializer);
                     }
                 }
             }
