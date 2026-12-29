@@ -95,6 +95,10 @@ fn http_client_dispatch_error(request: &JsHttpClientRequest, error: JsError) {
 fn http_client_dispatch_close(request: &JsHttpClientRequest) {
     let (listeners, agent) = request.with_mut(|request| {
         request.destroyed = true;
+        // No response or error can follow close. The JavaScript forwarders
+        // own the request receiver, including when no response arrived.
+        request.response_listeners.clear();
+        request.error_listeners.clear();
         (
             std::mem::take(&mut request.close_listeners),
             request.agent.take(),

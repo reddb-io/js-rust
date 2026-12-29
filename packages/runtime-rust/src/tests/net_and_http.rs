@@ -342,21 +342,15 @@ fn http_client_error_on_refused() {
         true,
     );
     let error_log = log.clone();
-    http_client_on_error(
-        &request,
-        Rc::new(move |error: JsError| {
-            note(&error_log, &format!("error:{}", error_message(&error)));
-        }),
-        no_trace(),
-        true,
-    );
+    let on_error = Rc::new(move |error: JsError| {
+        note(&error_log, &format!("error:{}", error_message(&error)));
+    });
+    let error_listener = Rc::downgrade(&on_error);
+    http_client_on_error(&request, on_error, no_trace(), false);
     let response_log = log.clone();
-    http_client_on_response(
-        &request,
-        Rc::new(move |_response: JsHttpRequest| note(&response_log, "response")),
-        no_trace(),
-        true,
-    );
+    let on_response = Rc::new(move |_response: JsHttpRequest| note(&response_log, "response"));
+    let response_listener = Rc::downgrade(&on_response);
+    http_client_on_response(&request, on_response, no_trace(), true);
 
     run_event_loop();
 
@@ -369,6 +363,8 @@ fn http_client_error_on_refused() {
         !entries.iter().any(|entry| entry == "response"),
         "no response on a refused connect: {entries:?}",
     );
+    assert!(error_listener.upgrade().is_none(), "close kept the error listener");
+    assert!(response_listener.upgrade().is_none(), "close kept the unused response listener");
 
     drop(request);
     finish();
