@@ -104,6 +104,21 @@ fn regex_source_serializes_literal_syntax_without_changing_matching() {
 }
 
 #[test]
+fn regex_optional_wide_atoms_can_match_zero_times_on_ascii_input() {
+    for (pattern, flags) in [
+        (r"^\uFEFF?#", ""),
+        ("^\u{feff}*#", ""),
+        (r"^\u{1F600}{0,2}#", "u"),
+        (r"^\uD800??#", ""),
+    ] {
+        let regex = regex_new(pattern, flags);
+        assert!(regex_test(&regex, &string("# comment")), "{pattern}");
+        assert!(!regex_test(&regex, &string("plain")), "{pattern}");
+    }
+    assert!(!regex_test(&regex_new(r"^\uFEFF+#", ""), &string("# comment")));
+}
+
+#[test]
 fn regex_test_preserves_ecmascript_flags_and_state() {
     let unicode = regex_new("^.$", "u");
     let legacy = regex_new("^.$", "");

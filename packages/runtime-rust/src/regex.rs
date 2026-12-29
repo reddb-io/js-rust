@@ -3,6 +3,7 @@ pub struct RegexData {
     source: JsString,
     flags: JsString,
     unicode: bool,
+    ascii_fast_path: bool,
     global: bool,
     sticky: bool,
     named_groups: Vec<(JsString, usize)>,
@@ -107,6 +108,7 @@ struct CachedRegex {
     source: JsString,
     flags: JsString,
     compiled: Rc<regress::Regex>,
+    ascii_fast_path: bool,
     named_groups: Vec<(JsString, usize)>,
 }
 thread_local! {
@@ -121,6 +123,7 @@ impl CachedRegex {
             source: self.source.clone(),
             flags: self.flags.clone(),
             unicode: self.flags.contains('u') || self.flags.contains('v'),
+            ascii_fast_path: self.ascii_fast_path,
             global: self.flags.contains('g'),
             sticky: self.flags.contains('y'),
             named_groups: self.named_groups.clone(),
@@ -147,9 +150,16 @@ pub fn regex_new<S: JsStringSource + ?Sized>(pattern: &S, flags: &str) -> JsRege
         return regex;
     }
     // Compile outside of the borrow. Invalid patterns must throw every time.
-    let named_groups = regex_named_capture_groups(source.to_utf8_lossy());
+    let pattern_text = source.to_utf8_lossy();
+    let named_groups = regex_named_capture_groups(pattern_text);
     let parsed_flags = regress::Flags::from(flags.as_str());
     let unicode = flags.contains('u') || flags.contains('v');
+    // regress's ASCII executor narrows a repeated atom to u8 before checking
+    // its minimum count, so even an optional wide character can fail. Unicode
+    // case folding can also map non-ASCII letters to ASCII ones.
+    let ascii_fast_path = pattern_text.is_ascii()
+        && !pattern_text.contains(r"\u")
+        && (!unicode || !flags.contains('i'));
     let compiled = if unicode {
         regress::Regex::from_unicode(char::decode_utf16(source.encode_utf16()).map(|unit| match unit { Ok(ch) => u32::from(ch), Err(error) => u32::from(error.unpaired_surrogate()) }), parsed_flags)
     } else {
@@ -158,6 +168,7 @@ pub fn regex_new<S: JsStringSource + ?Sized>(pattern: &S, flags: &str) -> JsRege
     .unwrap_or_else(|error| throw_syntax_error_trap(error.to_string()));
     let entry = CachedRegex {
         compiled: Rc::new(compiled),
+        ascii_fast_path,
         source,
         flags: string(&flags),
         named_groups,
@@ -177,9 +188,7 @@ fn regex_find(
 ) -> Option<regress::Match> {
     if start > units.len() { return None; }
     let (matched, start) = match units {
-        // Unicode case folding maps two other letters to ASCII ones, which
-        // the matcher of ASCII text does not know.
-        StringUnits::Ascii(text) if !regex.unicode || !regex.flags.contains('i') => {
+        StringUnits::Ascii(text) if regex.ascii_fast_path => {
             (regex.compiled.find_from_ascii(text, start).next(), start)
         }
         StringUnits::Ascii(text) => {
