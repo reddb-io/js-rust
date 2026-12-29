@@ -2,55 +2,6 @@
 //! The portable object ABI is a private zero-field capsule, never an export snapshot.
 use super::*;
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn namespace_snapshots_keep_unsupported_erased_payloads_refused() {
-        std::thread::Builder::new()
-            .stack_size(32 * 1024 * 1024)
-            .spawn(|| {
-                let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/fixtures/namespace-symbol-default");
-                let lower = |name: &str| {
-                    let input = root.join(name).canonicalize().unwrap();
-                    let work = tempfile::Builder::new()
-                        .prefix("js-rust-namespace-erasure-")
-                        .tempdir()
-                        .unwrap();
-                    crate::frontend::lower(&input, work.path(), None, false)
-                };
-
-                // Both the owner and its WeakMap survive erasure as native handles.
-                let module = lower("weak-map-main.mts").unwrap_or_else(|error| panic!("{error}"));
-                assert!(module.classes.iter().any(|class| {
-                    class.name == "native_builtin_WeakMap"
-                        && ["get", "set"]
-                            .iter()
-                            .all(|name| class.method_names.iter().any(|method| method == *name))
-                }));
-                let rust = crate::emit::rust(&module).unwrap_or_else(|error| panic!("{error}"));
-                assert!(!rust.contains("erasing WeakMap"));
-
-                // Materializing the snapshot demands the payload's symbol descriptor.
-                // A generic method must be refused at its declaration.
-                let Err(error) = lower("generic-symbol-main.mts") else {
-                    panic!("generic symbol method was accepted through an erased namespace");
-                };
-                assert!(
-                    error.starts_with("JSRN1001:")
-                        && error.contains("generic-symbol.mts:")
-                        && error.contains(
-                            "demanded generic or overloaded symbol methods are not ported"
-                        ),
-                    "{error}"
-                );
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-}
-
 #[derive(Clone, Default)]
 pub(super) struct NamespaceValues {
     pub(super) static_copies: HashMap<declarations::Key, HashSet<u32>>,
@@ -1140,5 +1091,54 @@ impl Lowerer<'_> {
                 }
             }))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn namespace_snapshots_keep_unsupported_erased_payloads_refused() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/namespace-symbol-default");
+                let lower = |name: &str| {
+                    let input = root.join(name).canonicalize().unwrap();
+                    let work = tempfile::Builder::new()
+                        .prefix("js-rust-namespace-erasure-")
+                        .tempdir()
+                        .unwrap();
+                    crate::frontend::lower(&input, work.path(), None, false)
+                };
+
+                // Both the owner and its WeakMap survive erasure as native handles.
+                let module = lower("weak-map-main.mts").unwrap_or_else(|error| panic!("{error}"));
+                assert!(module.classes.iter().any(|class| {
+                    class.name == "native_builtin_WeakMap"
+                        && ["get", "set"]
+                            .iter()
+                            .all(|name| class.method_names.iter().any(|method| method == *name))
+                }));
+                let rust = crate::emit::rust(&module).unwrap_or_else(|error| panic!("{error}"));
+                assert!(!rust.contains("erasing WeakMap"));
+
+                // Materializing the snapshot demands the payload's symbol descriptor.
+                // A generic method must be refused at its declaration.
+                let Err(error) = lower("generic-symbol-main.mts") else {
+                    panic!("generic symbol method was accepted through an erased namespace");
+                };
+                assert!(
+                    error.starts_with("JSRN1001:")
+                        && error.contains("generic-symbol.mts:")
+                        && error.contains(
+                            "demanded generic or overloaded symbol methods are not ported"
+                        ),
+                    "{error}"
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

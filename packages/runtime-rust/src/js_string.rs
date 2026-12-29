@@ -348,7 +348,10 @@ impl JsString {
             return Self::ascii_character(*unit as u8);
         }
         if units.len() <= SHORT_LENGTH && units.iter().all(|unit| *unit < 0x80) {
-            let text = units.iter().map(|unit| *unit as u8 as char).collect::<String>();
+            let text = units
+                .iter()
+                .map(|unit| *unit as u8 as char)
+                .collect::<String>();
             return Self::short(&text);
         }
         Self::shared(SharedString::flat(units.len(), Text::from_units(units)))
@@ -360,7 +363,10 @@ impl JsString {
         } else if text.len() <= SHORT_LENGTH {
             Self::short(text)
         } else {
-            Self::shared(SharedString::flat(text.len(), Text::new(Content::Ascii(text.into()))))
+            Self::shared(SharedString::flat(
+                text.len(),
+                Text::new(Content::Ascii(text.into())),
+            ))
         }
     }
     fn ascii_character(byte: u8) -> Self {
@@ -468,7 +474,8 @@ impl JsString {
             Repr::Shared(shared) => {
                 let text = shared.text();
                 text.well_formed().unwrap_or_else(|| {
-                    text.lossy.get_or_init(|| String::from_utf16_lossy(text.units()))
+                    text.lossy
+                        .get_or_init(|| String::from_utf16_lossy(text.units()))
                 })
             }
         }
@@ -832,7 +839,10 @@ mod shared_tests {
         }
         assert_eq!(built.unit_len(), expected.encode_utf16().count());
         assert_eq!(built.clone(), JsString::from(expected.clone()));
-        assert_eq!(built.stable_hash(), JsString::from(expected.clone()).stable_hash());
+        assert_eq!(
+            built.stable_hash(),
+            JsString::from(expected.clone()).stable_hash()
+        );
         assert_eq!(built, expected.as_str());
         let mut prefixed = JsString::default();
         for _ in 0..200_000 {
@@ -859,7 +869,10 @@ mod shared_tests {
         assert!(joined.is_well_formed());
         assert_eq!(string_len(&joined), 402.0);
         assert_eq!(string_slice(&joined, 200.0, 202.0), "😀");
-        assert_eq!(string_slice(&joined, 200.0, 201.0), JsString::from_utf16(&[0xd83d]));
+        assert_eq!(
+            string_slice(&joined, 200.0, 201.0),
+            JsString::from_utf16(&[0xd83d])
+        );
     }
     #[test]
     fn searches_agree_between_ascii_and_wide_text() {

@@ -1033,9 +1033,16 @@ fn fs_rename_worker(pool: Arc<FsRenamePool>) {
 }
 
 pub fn fs_rename_async(from: &JsString, to: &JsString, callback: Box<dyn FnOnce(Option<JsError>)>) {
-    let id = NEXT_FS_RENAME_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-        .expect("js-rust: exhausted fs.rename request ids");
+    // Keep the checked increment on the runtime's Rust 1.88 minimum.
+    // AtomicU64::try_update is newer, and fetch_add would wrap on exhaustion.
+    let mut id = NEXT_FS_RENAME_ID.load(Ordering::Relaxed);
+    loop {
+        let next = id.checked_add(1).expect("js-rust: exhausted fs.rename request ids");
+        match NEXT_FS_RENAME_ID.compare_exchange_weak(id, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(current) => id = current,
+        }
+    }
     let owner = std::thread::current().id();
     FS_RENAME_CALLBACKS.with(|callbacks| {
         let previous = callbacks.borrow_mut().insert(

@@ -2,62 +2,6 @@
 use super::*;
 use helpers::Helper;
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn invalid_tag_escape_rejects_undefined_losing_array_views() {
-        std::thread::Builder::new()
-            .stack_size(32 * 1024 * 1024)
-            .spawn(|| {
-                let input = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/fixtures/tagged-template/invalid-typed.ts")
-                    .canonicalize()
-                    .unwrap();
-                let work = tempfile::Builder::new()
-                    .prefix("js-rust-template-invalid-")
-                    .tempdir()
-                    .unwrap();
-                let error = match crate::frontend::lower(&input, work.path(), None, false) {
-                    Ok(_) => panic!("typed views cannot preserve undefined cooked entries"),
-                    Err(error) => error,
-                };
-                assert!(
-                    error.contains("undefined-preserving typed array views"),
-                    "{error}"
-                );
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-
-    #[test]
-    fn template_strings_array_with_undefined_is_not_silently_projected_to_string() {
-        std::thread::Builder::new()
-            .stack_size(32 * 1024 * 1024)
-            .spawn(|| {
-                let input = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/fixtures/tagged-template/undefined-slot.ts")
-                    .canonicalize()
-                    .unwrap();
-                let work = tempfile::Builder::new()
-                    .prefix("js-rust-template-undefined-")
-                    .tempdir()
-                    .unwrap();
-                let error = match crate::frontend::lower(&input, work.path(), None, false) {
-                    Ok(_) => {
-                        panic!("undefined cooked entries require a faithful native representation")
-                    }
-                    Err(error) => error,
-                };
-                assert!(error.contains("type has no representation"), "{error}");
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Context {
     Template,
@@ -1007,5 +951,61 @@ impl Lowerer<'_> {
             r#type: Type::String,
             loc: self.loc(node),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn invalid_tag_escape_rejects_undefined_losing_array_views() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let input = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/tagged-template/invalid-typed.ts")
+                    .canonicalize()
+                    .unwrap();
+                let work = tempfile::Builder::new()
+                    .prefix("js-rust-template-invalid-")
+                    .tempdir()
+                    .unwrap();
+                let error = match crate::frontend::lower(&input, work.path(), None, false) {
+                    Ok(_) => panic!("typed views cannot preserve undefined cooked entries"),
+                    Err(error) => error,
+                };
+                assert!(
+                    error.contains("undefined-preserving typed array views"),
+                    "{error}"
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn template_strings_array_with_undefined_is_not_silently_projected_to_string() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let input = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/tagged-template/undefined-slot.ts")
+                    .canonicalize()
+                    .unwrap();
+                let work = tempfile::Builder::new()
+                    .prefix("js-rust-template-undefined-")
+                    .tempdir()
+                    .unwrap();
+                let error = match crate::frontend::lower(&input, work.path(), None, false) {
+                    Ok(_) => {
+                        panic!("undefined cooked entries require a faithful native representation")
+                    }
+                    Err(error) => error,
+                };
+                assert!(error.contains("type has no representation"), "{error}");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

@@ -214,7 +214,7 @@ Native source exceptions use existing IR v13 `throw`, `tryCatch`, `caughtToDyn`,
 
 Nested function declarations, generic functions, suspending async bodies, rest parameters, CommonJS constructs, classes outside the supported Error hierarchy, general array operations, loops, async operations, general coercions, console format substitutions and source literal lone UTF-16 surrogates are not ported yet. They produce TypeScript diagnostics or `JSRN1001`; they never execute through another compiler or engine. Console calls with multiple arguments require a non-format literal when the first argument is a string. This executable does not yet compile the reddb applications or replace the existing CLI.
 
-Build with the pinned Rust 1.98.0 toolchain:
+Build with the pinned Rust 1.101.0 toolchain:
 
 ```sh
 cargo build --locked --manifest-path packages/compiler-rust/Cargo.toml
