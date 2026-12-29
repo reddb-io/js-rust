@@ -3018,6 +3018,17 @@ fn erased_inherited_methods_keep_declaring_prototype_identity() {
     assert_eq!(actual.stderr, expected.stderr);
 }
 
+fn native_fixtures<const N: usize>(
+    cases: [&'static str; N],
+) -> impl Iterator<Item = (usize, &'static str)> {
+    let shard = std::env::var("JS_RUST_NATIVE_TEST_SHARD").unwrap_or_else(|_| "1/1".into());
+    let (index, count) = shard.split_once('/').expect("expected shard index/count");
+    let index: usize = index.parse().expect("invalid shard index");
+    let count: usize = count.parse().expect("invalid shard count");
+    assert!((1..=count).contains(&index) && count <= N);
+    cases.into_iter().enumerate().skip(index - 1).step_by(count)
+}
+
 #[test]
 fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
     let version = Command::new(oracle())
@@ -3062,7 +3073,7 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
     let mut paths = vec![traps];
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let path = std::env::join_paths(paths).unwrap();
-    for (index, name) in [
+    for (index, name) in native_fixtures([
         "5463-buffer-string-flow-narrowing/main.js",
         "5464-optional-derived-error-view/main.cjs",
         "5465-readable-byte-stream-type/main.ts",
@@ -4676,10 +4687,8 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
         "rust-native-json-require/roots.cjs",
         "rust-native-json-require/numbers.cjs",
         "rust-native-json-require/esm/consumer.ts",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ]) {
+        eprintln!("native fixture: {name}");
         let input = root().join("tests/corpus").join(name);
         // Keep this program's artifacts through every assertion, then release
         // them before the next program instead of accumulating the whole corpus.
@@ -7322,7 +7331,7 @@ fn recent_native_fixtures_match_node_without_engine() {
     success(&version);
     assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "v24.15.0");
     let temp = tempfile::tempdir().unwrap();
-    for (index, case) in [
+    for (index, case) in native_fixtures([
         "4969-readonly-tuple-array-view.ts",
         "4972-object-entries-homogeneous.ts",
         "4973-caught-error-message.ts",
@@ -7612,12 +7621,11 @@ fn recent_native_fixtures_match_node_without_engine() {
         "rust-native-promises/dynamic-jobs.ts",
         "rust-native-record-views/nested-optional-alias.ts",
         "rust-native-record-views/contextual-record-bare-return.ts",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ]) {
+        eprintln!("native fixture: {case}");
         let input = root().join("tests/corpus").join(case);
-        let output = binary(temp.path(), &format!("recent-{index}"));
+        let artifacts = tempfile::tempdir_in(temp.path()).unwrap();
+        let output = binary(artifacts.path(), &format!("recent-{index}"));
         let expected = Command::new(oracle()).arg(&input).output().unwrap();
         success(&expected);
         let build = Command::new(compiler())
