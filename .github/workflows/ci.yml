@@ -163,7 +163,8 @@ jobs:
         with:
           node-version-file: .node-version
           cache: pnpm
-      - name: Install pinned LLVM development distribution
+      - &install-linux-llvm
+        name: Install pinned LLVM development distribution
         run: |
           sudo apt-get update
           sudo apt-get install --yes g++ zlib1g-dev libzstd-dev
@@ -173,11 +174,14 @@ jobs:
           echo "LLVM_DIR=$RUNNER_TEMP/llvm-22.1.8/lib/cmake/llvm" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/llvm-22.1.8/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @reddb-io/js-rust-llvm-linux-x64-gnu build:native
-      - uses: vercel-labs/setup-zig@v1
+      - &build-linux-llvm
+        run: pnpm --filter @reddb-io/js-rust-llvm-linux-x64-gnu build:native
+      - &setup-linux-zig
+        uses: vercel-labs/setup-zig@v1
         with:
           version: 0.16.0
-      - run: CC=zig AR=zig pnpm --filter @reddb-io/js-rust-runtime-linux-x64-gnu build:native
+      - &build-linux-runtime
+        run: CC=zig AR=zig pnpm --filter @reddb-io/js-rust-runtime-linux-x64-gnu build:native
       - name: Build and verify Linux x64 musl release packages
         run: |
           pnpm --filter @reddb-io/js-rust-llvm-linux-x64-musl build:native
@@ -437,7 +441,7 @@ jobs:
   node_26_host:
     name: test (Node 26 focus, Node 24 compatibility)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -461,7 +465,11 @@ jobs:
       - name: Install pinned Rust toolchain
         working-directory: packages/runtime-rust
         run: rustup show active-toolchain || rustup toolchain install
+      - *install-linux-llvm
       - run: pnpm install --frozen-lockfile
+      - *build-linux-llvm
+      - *setup-linux-zig
+      - *build-linux-runtime
       - name: Build compiler on Node 26
         run: |
           node --version
@@ -477,7 +485,7 @@ jobs:
           JS_RUST_NODE_ORACLE: ${{ steps.node26.outputs.executable }}
           JS_RUST_NODE_NODE24: ${{ steps.node24.outputs.executable }}
           JS_RUST_NODE_NODE26: ${{ steps.node26.outputs.executable }}
-        run: >-
+        run: &node-regressions >-
           pnpm exec vitest run
           packages/compiler/test/npm-static-null-defaults.test.ts
           packages/compiler/test/error-stack-capture.test.ts
@@ -508,45 +516,14 @@ jobs:
           packages/compiler/src/frontend/require-tdz.test.ts
           packages/compiler/src/frontend/lowering/js-factory-global.test.ts
           packages/compiler/src/backend/rust/values.test.ts
-          --maxWorkers=1
+          --maxWorkers=2
       - name: Baldim-related native Rust regressions (Node 24 compatibility)
         env:
           JS_RUST_RUNTIME_TARGET: node24
           JS_RUST_NODE_ORACLE: ${{ steps.node24.outputs.executable }}
           JS_RUST_NODE_NODE24: ${{ steps.node24.outputs.executable }}
           JS_RUST_NODE_NODE26: ${{ steps.node26.outputs.executable }}
-        run: >-
-          pnpm exec vitest run
-          packages/compiler/test/npm-static-null-defaults.test.ts
-          packages/compiler/test/error-stack-capture.test.ts
-          packages/compiler/test/promisify-zlib.test.ts
-          packages/compiler/test/buffer-from-dynamic.test.ts
-          packages/compiler/test/js-array-constructor.test.ts
-          packages/compiler/test/zlib-node-parity.test.ts
-          packages/compiler/test/native-error-call.test.ts
-          packages/compiler/test/native-cjs-conditional-export.test.ts
-          packages/compiler/test/npm-static-inferred-js.test.ts
-          tests/harness/dns-promises.test.ts
-          tests/harness/js-late-fields.test.ts
-          tests/harness/npm-literal-data.test.ts
-          tests/harness/cjs-member-export-prefix.test.ts
-          packages/compiler/src/frontend/npm-static-readability.test.ts
-          packages/compiler/test/npm-static-lazy.test.ts
-          packages/compiler/src/ir/dns-lookup.test.ts
-          packages/compiler/test/cjs-function-export-prefix.test.ts
-          packages/compiler/test/cjs-json-destructure.test.ts
-          packages/compiler/test/js-derived-config-factory.test.ts
-          packages/compiler/test/js-computed-assignment.test.ts
-          packages/compiler/test/class-factory-capture.test.ts
-          packages/compiler/test/js-async-instance-methods.test.ts
-          packages/compiler/src/frontend/lowering/js-async-methods.test.ts
-          packages/compiler/src/frontend/lowering/class-factory-captures.test.ts
-          packages/compiler/src/frontend/lowering/class-factory-shapes.test.ts
-          packages/compiler/src/frontend/lowering/lower-computed-assignment.test.ts
-          packages/compiler/src/frontend/require-tdz.test.ts
-          packages/compiler/src/frontend/lowering/js-factory-global.test.ts
-          packages/compiler/src/backend/rust/values.test.ts
-          --maxWorkers=1
+        run: *node-regressions
       - name: C corpus smoke on Node 26 host
         env:
           JS_RUST_NODE_ORACLE: ${{ steps.node24.outputs.executable }}
@@ -599,15 +576,7 @@ jobs:
       - name: Install pinned Rust toolchain
         working-directory: packages/runtime-rust
         run: rustup show active-toolchain || rustup toolchain install
-      - name: Install pinned LLVM development distribution
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes g++ zlib1g-dev libzstd-dev
-          curl -fL --retry 3 -o "$RUNNER_TEMP/llvm.tar.xz" https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-Linux-X64.tar.xz
-          tar -xJf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP"
-          mv "$RUNNER_TEMP/LLVM-22.1.8-Linux-X64" "$RUNNER_TEMP/llvm-22.1.8"
-          echo "LLVM_DIR=$RUNNER_TEMP/llvm-22.1.8/lib/cmake/llvm" >> "$GITHUB_ENV"
-          echo "$RUNNER_TEMP/llvm-22.1.8/bin" >> "$GITHUB_PATH"
+      - *install-linux-llvm
       - uses: actions/cache@v4
         with:
           path: |
@@ -616,11 +585,9 @@ jobs:
             node_modules/.cache/node-api
           key: compat-gates-${{ runner.os }}-${{ hashFiles('packages/runtime-rust/Cargo.lock', 'packages/compiler/compat/inventories/*.json') }}
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @reddb-io/js-rust-llvm-linux-x64-gnu build:native
-      - uses: vercel-labs/setup-zig@v1
-        with:
-          version: 0.16.0
-      - run: CC=zig AR=zig pnpm --filter @reddb-io/js-rust-runtime-linux-x64-gnu build:native
+      - *build-linux-llvm
+      - *setup-linux-zig
+      - *build-linux-runtime
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.9'
