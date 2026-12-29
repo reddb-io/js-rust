@@ -252,6 +252,9 @@ impl Lowerer<'_> {
         // identity/getters and gives records and dictionaries the same JS
         // property semantics without inventing checker-only record layouts.
         let source = self.coerce(result.clone(), Type::Dyn, node.right())?;
+        // Check the saved RHS before any property read, including for `{} = rhs`.
+        self.ensure_exception_classes(pattern)?;
+        stmts.push(self.destructurable(source.clone(), pattern));
         for property in properties {
             let target = if property.kind() == SyntaxKind::ShorthandPropertyAssignment {
                 property.name()

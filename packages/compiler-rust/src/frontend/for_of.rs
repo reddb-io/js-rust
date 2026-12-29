@@ -241,6 +241,15 @@ impl Lowerer<'_> {
             init: item,
             loc: self.loc(pattern),
         }];
+        if matches!(
+            source.r#type,
+            Type::Dyn | Type::Null | Type::Undefined | Type::Void
+        ) || self.presence_storage(&source.r#type)
+        {
+            self.ensure_exception_classes(pattern)?;
+            let item = self.coerce(read(&source, &self.loc(pattern)), Type::Dyn, pattern)?;
+            body.push(self.destructurable(item, pattern));
+        }
         for element in pattern.elements() {
             let name = element.name();
             let property_name = element.property_name();
@@ -745,6 +754,9 @@ impl Lowerer<'_> {
             return self.erased_for_of(node, declaration, head, value);
         }
         let (element, length) = match value.ty() {
+            // Calls can specialize an `any` iterable to e.g. number[].
+            // Its iterator still yields undefined for sparse slots.
+            Type::Array { .. } if self.checker_any(node.expression()) => (Type::Dyn, None),
             Type::Array { elem } => (*elem, None),
             Type::Bytes { .. } => (Type::F64, None),
             Type::String => (Type::String, None),

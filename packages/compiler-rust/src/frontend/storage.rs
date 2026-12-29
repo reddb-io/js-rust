@@ -497,11 +497,22 @@ impl Lowerer<'_> {
                         {
                             let mut assignments = Vec::new();
                             self.module_assignment_nodes(*file, symbol, &mut assignments);
+                            let erased_array =
+                                matches!(&storage, Ok(Type::Array { elem }) if **elem == Type::Dyn);
                             let mut arms = match storage.as_ref().unwrap().clone() {
                                 Type::Union { union_id } => self.unions[union_id].arms.clone(),
                                 ty => vec![ty],
                             };
                             for assignment in assignments {
+                                // A fresh literal takes the slot's element layout.
+                                // Adding its inferred number[] as a separate arm
+                                // would make a later unknown[] read check the wrong tag.
+                                if erased_array
+                                    && primitives::primitive_source(assignment).kind()
+                                        == SyntaxKind::ArrayLiteralExpression
+                                {
+                                    continue;
+                                }
                                 if let Ok(ty) = self.ty(assignment) {
                                     match ty {
                                         Type::Union { union_id } => {
