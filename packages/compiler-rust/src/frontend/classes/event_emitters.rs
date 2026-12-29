@@ -126,7 +126,7 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let receiver = member.expression();
-        if self.net_socket_type(receiver) || self.dgram_socket_type(receiver) {
+        if self.native_network_event_target(receiver) {
             return Ok(None);
         }
         let represented = if matches!(

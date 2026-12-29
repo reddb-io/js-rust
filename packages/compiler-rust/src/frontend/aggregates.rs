@@ -2129,6 +2129,14 @@ impl Lowerer<'_> {
             });
         }
         if value.ty() == Type::Dyn && !matches!(target, Type::Null | Type::Undefined | Type::Void) {
+            // A double assertion may erase the literal's type. Its own data
+            // properties still cannot supply a callable record's call slot.
+            if matches!(value, Expr::DynObjLit { .. })
+                && let Type::Record { shape_id } = &target
+                && self.callables.contains_key(shape_id)
+            {
+                return Err(self.refuse(node, "a data object cannot supply a call signature"));
+            }
             return Ok(Expr::DynCheck {
                 value: Box::new(value),
                 r#type: target,

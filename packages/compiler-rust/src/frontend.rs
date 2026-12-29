@@ -1552,10 +1552,9 @@ impl<'a> Lowerer<'a> {
             };
             return Ok(Some(self.dynamic_get(node, namespace, key)));
         }
-        if builtins::hosted_function(module, member)
-            && (module == "util" && member != "deprecate"
-                || builtins::uses_streams(module, member)
-                || parameter_abi::is_javascript(node))
+        if builtins::util_text_function(module, member)
+            || (builtins::hosted_function(module, member)
+                && (builtins::uses_streams(module, member) || parameter_abi::is_javascript(node)))
         {
             if builtins::uses_streams(module, member) {
                 self.node_stream_class(node, classes::node_streams::READABLE);
@@ -2887,7 +2886,7 @@ impl<'a> Lowerer<'a> {
             let value = self.hosted_call(node, module, member)?;
             return self.stream_result(value, node);
         }
-        if module == "util" && builtins::hosted_function(module, member) {
+        if builtins::util_text_function(module, member) {
             // The text of any number of values, which may come from spreads.
             let values = self.console_values(node)?;
             return Ok(Expr::LibCall {
@@ -4153,6 +4152,7 @@ impl<'a> Lowerer<'a> {
                 return_type = Type::Dyn;
             }
         }
+        self.validate_record_parameter_return(node, &return_type)?;
         if self.asserted_list_has_non_array_return(node, &return_type) {
             // An assertion on a union does not check the active arm. Keep
             // the value until a consumer actually needs an array operation.
@@ -7505,6 +7505,30 @@ impl<'a> Lowerer<'a> {
                 ) && self.ty(node.expression())? == Type::Dyn
                 {
                     let erased = self.expression(node.expression())?;
+                    // A fixed array argument reaches a rest function as one
+                    // item. Erasing the function cannot turn that array into
+                    // one of the scalar values its rest slot accepts.
+                    if let Type::Func {
+                        params: fixed,
+                        rest: false,
+                        ..
+                    } = &target
+                        && let Expr::DynFrom { value, .. } = &erased
+                        && let Type::Func {
+                            params, rest: true, ..
+                        } = value.ty()
+                        && let Some((Type::Array { elem }, prefix)) = params.split_last()
+                        && matches!(
+                            **elem,
+                            Type::String | Type::F64 | Type::Bool | Type::Bigint | Type::Symbol
+                        )
+                        && matches!(fixed.get(prefix.len()), Some(Type::Array { .. }))
+                    {
+                        return Err(self.refuse(
+                            node,
+                            "a scalar rest parameter cannot receive a fixed array argument through a type assertion",
+                        ));
+                    }
                     return self.coerce(erased, target, node);
                 }
                 self.expected_expression(node.expression(), target)

@@ -231,12 +231,15 @@ pub fn direct_value_members(module: &str) -> Vec<&'static str> {
 pub fn stream_module(module: &str) -> bool {
     matches!(module, "stream" | "stream/consumers" | "stream/promises")
 }
+/// These util calls accept one packed list of arguments and return text.
+pub fn util_text_function(module: &str, member: &str) -> bool {
+    module == "util" && matches!(member, "inspect" | "format" | "formatWithOptions")
+}
 /// Functions that are one value of the runtime, complete with their properties.
 pub fn hosted_function(module: &str, member: &str) -> bool {
     match module {
         "fs" => fs_function(member),
-        "util" if matches!(member, "inspect" | "format" | "formatWithOptions") => true,
-        _ => functions::node_function(module, member),
+        _ => util_text_function(module, member) || functions::node_function(module, member),
     }
 }
 /// Every callable member a builtin module's API table names, in table order.

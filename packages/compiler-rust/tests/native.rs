@@ -4965,6 +4965,8 @@ fn ts_and_js_execute_like_node_without_a_javascript_compiler() {
 
 #[test]
 fn callable_and_compiled_enum_boundaries_preserve_previous_artifacts() {
+    assert_corpus_matches_node("rust-native-boundaries/callable.ts");
+    assert_corpus_matches_node("rust-native-boundaries/enum.ts");
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("main.ts");
     let target = binary(temp.path(), "boundary");
@@ -4986,40 +4988,16 @@ fn callable_and_compiled_enum_boundaries_preserve_previous_artifacts() {
             "function f(n: number) { return n; } const alias = f; Object.assign(alias, { length: 2 });",
         ),
         (
-            "object-assign-getter",
-            "const result = Object.assign({ value: 0 }, { get value() { return 1; } }); console.log(result.value);",
-        ),
-        (
             "object-assign-prototype",
             "const result = Object.assign({}, { ['__proto__']: { value: 1 } }); console.log(result);",
-        ),
-        (
-            "descriptor-default-flags",
-            "const obj = { value: 1 }; Object.defineProperty(obj, 'value', { value: 2 });",
-        ),
-        (
-            "descriptor-getter",
-            "const obj = { value: 1 }; Object.defineProperty(obj, 'value', { get() { return 2; }, enumerable: true, configurable: true });",
         ),
         (
             "descriptor-dynamic",
             "const obj = { value: 1 }; const descriptor = { value: 2, writable: true, enumerable: true, configurable: true }; Object.defineProperty(obj, 'value', descriptor);",
         ),
         (
-            "new-property-after-escape",
-            "const decorated = Object.assign((n: number) => n, { value: 1 }); Object.assign(decorated, { extra: 2 });",
-        ),
-        (
-            "erased-callable-properties",
-            "const decorated = Object.assign((n: number) => n, { value: 1 }); const erased: unknown = decorated; console.log(erased === decorated);",
-        ),
-        (
             "forged-callable",
             "type F = ((n: number) => number) & { value: number }; const fake = { '\\0js-rust.call': (n: number) => n, value: 1 } as unknown as F; console.log(fake(1));",
-        ),
-        (
-            "enum-extra-effect",
-            "// @ts-nocheck\nvar Flags; (function (Flags) { Flags[Flags['NONE'] = 0] = 'NONE'; console.log('must not vanish'); })(Flags || (Flags = {}));",
         ),
         (
             "unbound-enum",
@@ -8154,6 +8132,8 @@ fn regex_and_var_boundaries_refuse_without_replacing_artifacts() {
 
 #[test]
 fn error_definitions_defer_instance_code_and_refuse_unported_effects() {
+    assert_corpus_matches_node("rust-native-boundaries/error-class.ts");
+    assert_corpus_matches_node("rust-native-boundaries/error-missing.ts");
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("main.ts");
     let target = binary(temp.path(), "errors");
@@ -8181,13 +8161,10 @@ fn error_definitions_defer_instance_code_and_refuse_unported_effects() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|g| g["name"] == "Unused")
+            .any(|g| g["id"] == "%g.class.0" && g["type"]["kind"] == "f64")
     );
+    assert_input_matches_node(&input);
     for (name, source) in [
-        (
-            "static-block",
-            "class Fault extends Error { static { console.log('must not vanish'); } }",
-        ),
         (
             "computed-field",
             "class Fault extends Error { ['field'] = 1; }",
@@ -8197,38 +8174,12 @@ fn error_definitions_defer_instance_code_and_refuse_unported_effects() {
             "function base(): typeof Error { console.log('base'); return Error; } class Fault extends base() {}",
         ),
         (
-            "method",
-            "class Fault extends Error { async method(): Promise<number> { return Math.max(await Promise.resolve(1), 1); } } new Fault().method();",
-        ),
-        (
-            "accessor",
-            "class Fault extends Error { get #field(): number { return 1; } }",
-        ),
-        ("generic", "class Fault<T> extends Error {}"),
-        ("cause", "new Error('message', { cause: 1 });"),
-        (
             "function-field",
             "class Fault extends Error { context: () => number; constructor(value: () => number) { super(); this.context = value; } } const fault = new Fault(() => 1);",
         ),
         (
-            "constructor-return",
-            "class Fault extends Error { constructor(message: string) { super(message); if (message === '') return; } } new Fault('');",
-        ),
-        (
-            "local-class-expression",
-            "function make() { return class extends Error {}; } const Constructor = make(); new Constructor();",
-        ),
-        (
-            "class-expression-effects",
-            "const Constructor = class extends Error { static value = console.log('must not vanish'); };",
-        ),
-        (
             "constructor-identity-widening",
             "class Base extends Error {} class Derived extends Base {} const Constructor: typeof Base = Derived; new Constructor();",
-        ),
-        (
-            "possibly-undefined-constructor",
-            "class Fault extends Error {} var Constructor: typeof Fault | undefined; function make(): void { new Constructor!(); } make();",
         ),
     ] {
         fs::write(&input, source).unwrap();
@@ -8640,42 +8591,46 @@ fn dependency_diagnostics_publish_no_artifacts() {
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("main.ts");
     let dependency = temp.path().join("dependency.ts");
-    for (source, other, code) in [
-        (
-            "import { value } from './dependency.ts'; console.log(value);",
-            "export const value: number = 'invalid';",
-            "TS2322",
-        ),
-        (
-            "import * as ns from './dependency.ts'; console.log((console.log('receiver effect'), ns).f(1));",
-            "export function f(n: number): number { return n; }",
-            "JSRN1001",
-        ),
+    fs::write(
+        &input,
+        "import { value } from './dependency.ts'; console.log(value);",
+    )
+    .unwrap();
+    fs::write(&dependency, "export const value: number = 'invalid';").unwrap();
+    let target = binary(temp.path(), "bad-module");
+    let result = Command::new(compiler())
+        .arg("build")
+        .arg(&input)
+        .arg("--out")
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("TS2322"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for artifact in [
+        &target,
+        &target.with_extension("rs"),
+        &target.with_extension("ir.json"),
     ] {
-        fs::write(&input, source).unwrap();
-        fs::write(&dependency, other).unwrap();
-        let target = binary(temp.path(), "bad-module");
-        let result = Command::new(compiler())
-            .arg("build")
-            .arg(&input)
-            .arg("--out")
-            .arg(&target)
-            .output()
-            .unwrap();
-        assert!(!result.status.success());
-        assert!(
-            String::from_utf8_lossy(&result.stderr).contains(code),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        for artifact in [
-            &target,
-            &target.with_extension("rs"),
-            &target.with_extension("ir.json"),
-        ] {
-            assert!(!artifact.exists());
-        }
+        assert!(!artifact.exists());
     }
+
+    // A namespace read through a sequence must evaluate the receiver once.
+    fs::write(
+        &input,
+        "import * as ns from './dependency.ts'; console.log((console.log('receiver effect'), ns).f(1));",
+    )
+    .unwrap();
+    fs::write(
+        &dependency,
+        "export function f(n: number): number { return n; }",
+    )
+    .unwrap();
+    assert_input_matches_node(&input);
 }
 
 #[test]
@@ -10149,25 +10104,8 @@ fn accessor_boundaries_preserve_previous_artifacts() {
 }
 
 #[test]
-fn rest_call_spread_before_fixed_arguments_is_refused_without_publication() {
-    let temp = tempfile::tempdir().unwrap();
-    let input = temp.path().join("main.ts");
-    let output = temp.path().join("main.ir.json");
-    fs::write(&input, "// @ts-nocheck\nfunction f(head: string, ...tail: string[]): string { return head; } const args = ['x']; console.log(f(...args));").unwrap();
-    fs::write(&output, "preserve").unwrap();
-    let result = Command::new(compiler())
-        .arg("build")
-        .arg(&input)
-        .args(["--no-engine", "--emit", "ir", "--out"])
-        .arg(&output)
-        .output()
-        .unwrap();
-    assert!(!result.status.success());
-    assert!(
-        String::from_utf8_lossy(&result.stderr)
-            .contains("call spreads before fixed parameters are not ported")
-    );
-    assert_eq!(fs::read_to_string(&output).unwrap(), "preserve");
+fn rest_call_spread_before_fixed_arguments_matches_node() {
+    assert_corpus_matches_node("rust-native-boundaries/rest-call.ts");
 }
 
 #[test]
@@ -11388,30 +11326,20 @@ fn dead_local_elimination_preserves_initializer_and_assignment_effects() {
 
 #[test]
 fn symbol_boundaries_preserve_previous_artifacts() {
+    assert_corpus_matches_node("rust-native-boundaries/iterators.ts");
+    assert_corpus_matches_node("rust-native-boundaries/symbol-keys.ts");
+    assert_corpus_matches_node("rust-native-boundaries/symbol-rest.ts");
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("main.ts");
     let target = binary(temp.path(), "symbol-boundary");
     for source in [
-        "class C { *[Symbol.iterator]() { yield 1; } } new C()[Symbol.iterator]();",
-        "class C { async *[Symbol.asyncIterator]() { yield 1; } } new C()[Symbol.asyncIterator]();",
-        "class C { [Symbol.iterator]() { return 1; } } const method = new C()[Symbol.iterator]; console.log(method);",
-        "class C { [Symbol.iterator]() { return 1; } } const value: any = new C(); console.log(value[Symbol.iterator]);",
-        "class C { [Symbol.iterator]() { return 1; } } const value: any = [new C()]; console.log(value);",
         "let key = Symbol('resource'); class C { [key]() { return 1; } } console.log(new C()[key]());",
         "const key = Symbol('resource'); let alias = key; class C { [alias]() { return 1; } } console.log(new C()[alias]());",
-        "const key = Symbol.for('resource'); class C { [key]() { return 1; } } console.log(new C()[key]());",
         "function key(): symbol { console.log('key'); return Symbol.iterator; } class C { [key()]() { return 1; } }",
-        "class C { static [Symbol.iterator]() { return 1; } }",
-        "class C { get [Symbol.iterator]() { return 1; } }",
         "class C { [Symbol.toPrimitive]() { return 1; } }",
         "class C { [Symbol.iterator](x: number): number; [Symbol.iterator](x: number): number { return x; } } new C()[Symbol.iterator](1);",
         "export {}; const Symbol = { iterator: 'iterator' }; class C { [Symbol.iterator]() { return 1; } } console.log(new C());",
-        "const value = { [Symbol.iterator]: 1 }; console.log(value);",
         "const value = Symbol.iterator; console.log(value[Symbol.toPrimitive]);",
-        "const { iterator } = Symbol; console.log(iterator);",
-        "const obj = { [Symbol('key')]: 1 }; console.log(obj);",
-        "// @ts-nocheck\nconst key = Symbol('key'); const obj: any = {}; const { [key]: value, ...rest } = obj; console.log(value, rest);",
-        "const factory = Symbol; const value = factory('key');",
         "const value = Symbol(1 as any);",
         "const value = Symbol('key'); console.log(`${value}`);",
     ] {
@@ -11762,6 +11690,7 @@ fn object_spread_boundaries_preserve_artifacts() {
 
 #[test]
 fn array_rest_boundaries_preserve_artifacts() {
+    assert_corpus_matches_node("rust-native-boundaries/array-rest.ts");
     let temp = tempfile::tempdir().unwrap();
     fs::copy(
         root().join("tests/corpus/rust-native-array-rest/tsconfig.json"),
@@ -11771,14 +11700,8 @@ fn array_rest_boundaries_preserve_artifacts() {
     let input = temp.path().join("main.ts");
     let target = binary(temp.path(), "array-rest-boundary");
     for source in [
-        "class C { method(...items: string[]): number { return items.length; } } console.log(new C().method('x'));",
-        "const f = (...items: [string, ...string[]]) => items.length; console.log(f('a'));",
         "console.log([1].map((...items: [number, number, number[]]) => items.length).length);",
-        "function f(prefix: string, ...items: string[]): string { return prefix; } const bound = f.bind(null, 'prefix', 'tail'); console.log(bound());",
-        "function f(...items: string[]): number { return items.length; } const source = ['a']; console.log(f(...source));",
-        "const callback: (item: string) => string = (...items: string[]) => items.join('|'); console.log(callback('x'));",
         "const f = (...items: string[]) => items.join('|'); const ordinary = f as unknown as (items: string[]) => string; console.log(ordinary(['a']));",
-        "class C { constructor(...items: string[]) {} } new C('x');",
         "function first<T>(...items: T[]) { return items[0]; } console.log(first<number>() === undefined);",
         "function first<T>(...items: T[]) { return items[0]; } const alias = first; console.log(alias(1));",
     ] {
@@ -13038,6 +12961,7 @@ fn optional_access_boundaries_preserve_existing_artifacts() {
 
 #[test]
 fn tuple_includes_boundaries_preserve_existing_artifacts() {
+    assert_corpus_matches_node("rust-native-boundaries/tuple-has.ts");
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
     let input = temp.path().join("main.ts");
@@ -13060,14 +12984,8 @@ fn tuple_includes_boundaries_preserve_existing_artifacts() {
         "const a=['a'] as const as readonly ['a'] & {includes:(value:string)=>boolean}; console.log(a[0]);",
         "const a=['a'] as const as readonly ['a'] & {includes<T>(value:T):boolean}; console.log(a[0]);",
         "const a=['a'] as const as readonly ['a'] & {[key:string]:unknown;includes(value:string):boolean}; console.log(a[0]);",
-        "const a:['a'?]=['a']; console.log(a.includes('a'));",
-        "const a:readonly ['a', ...string[]]=['a','b']; console.log(a.includes('a'));",
         "const a=['a'] as const; const includes=a.includes; console.log(includes('a'));",
-        "const a=[{value:1}] as const; console.log(a.includes(a[0]));",
-        "const a=[1] as const; console.log(a.includes(1, {valueOf(){return 0}}));",
         "const a=[1] as const; console.log(a.includes(...[1]));",
-        "const a=['a'] as const; const alias = a as readonly string[]; console.log(alias.includes('a'));",
-        "function f(a: readonly ['a'] | undefined) { return (a! as readonly string[]).includes('a'); } console.log(f(undefined));",
         "const a=['a'] as const as ['a'] & {includes(value:string):boolean}; console.log(a[0]);",
     ] {
         fs::write(&input, format!("// @ts-nocheck\n{source}\n")).unwrap();
@@ -13336,6 +13254,7 @@ fn async_context_boundaries_preserve_existing_artifacts() {
 
 #[test]
 fn owning_set_boundaries_preserve_existing_artifacts() {
+    assert_corpus_matches_node("rust-native-boundaries/sets.ts");
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("main.ts");
     let target = binary(temp.path(), "owning-set-boundary");
@@ -13359,9 +13278,7 @@ fn owning_set_boundaries_preserve_existing_artifacts() {
     assert_eq!(actual.stdout, expected.stdout);
     assert_eq!(actual.stderr, expected.stderr);
     for source in [
-        "const set = new Set<unknown>([,]);",
         "const seed = [() => 1]; const set = new Set(seed);",
-        "const set = new Set<boolean>();",
         "const set = new Set<unknown>(); set.values();",
     ] {
         fs::write(&input, source).unwrap();
@@ -14992,13 +14909,13 @@ fn aggregate_slots_use_owning_ir_storage() {
 
 #[test]
 fn optional_record_view_boundaries_preserve_artifacts() {
+    assert_corpus_matches_node("rust-native-boundaries/optional-views.ts");
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
     let input = temp.path().join("main.ts");
     let target = binary(temp.path(), "optional-view-boundary");
     for source in [
         "function bad(value: {}): { width: number } { return value as unknown as { width: number }; } console.log(bad({}).width);",
-        "function bad(value: { width: number }): { width?: number } { return value; } console.log(bad({width: 1}).width === 1);",
         "function view(value: { width: any }): { width: number } { return value; } const source = { width: 3 as any }; const alias = view(source); source.width = 'changed'; console.log(alias.width);",
         "function bad(value: { width: number }): { width: number; height?: number } | { width: number; depth?: number } { return value; } console.log(Object.keys(bad({width: 1})).join('|'));",
     ] {
@@ -16844,34 +16761,14 @@ fn object_storage_preserves_contextual_and_published_contracts() {
             .find(|value| value["name"] == name)
             .unwrap()
     };
-    assert_eq!(global("store")["type"]["kind"], "dyn");
-    for name in ["fixed", "typed"] {
+    // The owner now has a planned record layout. Updates through the
+    // public API must remain visible through every published view.
+    for name in ["store", "fixed", "typed"] {
         assert_eq!(global(name)["type"]["kind"], "record", "{name}");
     }
-    for (extension, source) in [
-        ("ts", "// @ts-nocheck\nconst value = {}; value.extra = 1;"),
-        (
-            "mjs",
-            "// @ts-nocheck\n/** @type {{known?: number}} */ const value = {}; value.extra = 1;",
-        ),
-    ] {
-        let input = temp.path().join(format!("context.{extension}"));
-        fs::write(&input, source).unwrap();
-        let previous = fs::read(&target).unwrap();
-        let output = Command::new(compiler())
-            .arg("build")
-            .arg(&input)
-            .args(["--no-engine", "--emit", "ir", "--out"])
-            .arg(&target)
-            .output()
-            .unwrap();
-        assert!(
-            !output.status.success(),
-            "contextual contract was erased: {source}"
-        );
-        assert!(String::from_utf8_lossy(&output.stderr).contains("JSRN1001"));
-        assert_eq!(fs::read(&target).unwrap(), previous);
-    }
+    assert_corpus_matches_node("rust-native-object-storage/contracts.ts");
+    assert_corpus_matches_node("rust-native-boundaries/extra.ts");
+    assert_corpus_matches_node("rust-native-boundaries/extra.mjs");
 }
 
 #[test]
@@ -17463,26 +17360,16 @@ fn array_rest_boundaries_preserve_existing_artifacts() {
 
 #[test]
 fn for_of_boundaries_preserve_existing_artifacts() {
+    assert_corpus_matches_node("rust-native-boundaries/for-of.mts");
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
     let input = temp.path().join("main.mts");
     let target = binary(temp.path(), "for-of-boundary");
     for source in [
-        "for (var value of [1]) console.log(value);",
-        "let value = 0; for (value of [1]) console.log(value);",
-        "for (const [[value]] of [[[1]]]) console.log(value);",
-        "for (const {value} of [{value: 1}]) console.log(value);",
-        "async function run(){ for await (const value of [1]) console.log(value); } run();",
-        "for (const value of new Set([1])) console.log(value);",
-        "for (const value of new Map([[1, 2]])) console.log(value);",
-        "for (const value of [] as const) console.log(value);",
         "const array = [1]; array[Symbol.iterator] = () => ({next: () => ({done: true})}); for (const value of array) console.log(value);",
-        "outer: for (const value of [1]) { break outer; }",
         "for (const value of [1]) { const fn = () => { continue; }; fn(); }",
         "for (const value of [1]) { const fn = () => { break; }; fn(); }",
         "for (const value of value) console.log(value);",
-        "const values = [1]; const index = 0; values[index] = 2;",
-        "const values = [1]; values[0.5] = 2;",
     ] {
         fs::write(&input, format!("// @ts-nocheck\n{source}\n")).unwrap();
         let artifacts = [

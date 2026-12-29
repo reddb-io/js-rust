@@ -965,6 +965,35 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
+        // Assigning an own computed __proto__ key to a fresh ordinary
+        // object invokes the inherited setter. Copying a data slot instead
+        // would lose the prototype change.
+        if let Some((target, sources)) = arguments.split_first()
+            && target.kind() == SyntaxKind::ObjectLiteralExpression
+            && target.properties().is_empty()
+        {
+            for source in sources {
+                let source = primitives::primitive_source(*source);
+                if source.kind() == SyntaxKind::ObjectLiteralExpression {
+                    for property in source.properties() {
+                        if property.kind() == SyntaxKind::SpreadAssignment {
+                            continue;
+                        }
+                        let key = property.name();
+                        if !key.is_nil()
+                            && key.kind() == SyntaxKind::ComputedPropertyName
+                            && self.literal_property_key(key.expression()).as_deref()
+                                == Some("__proto__")
+                        {
+                            return Err(self.refuse(
+                                key,
+                                "Object.assign prototype setter writes are not ported",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         if let Some((target, sources)) = arguments.split_first()
             && target.kind() == SyntaxKind::ObjectLiteralExpression
             && target.properties().is_empty()

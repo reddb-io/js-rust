@@ -211,15 +211,9 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    pub(super) fn net_socket_type(&mut self, node: Node) -> bool {
-        let id = self.checker.get_type_at_location(node);
+    fn network_type_from(&self, id: TypeId, names: &[&str], modules: &[&str]) -> bool {
         let symbol = self.checker.ty(id).symbol();
-        if symbol.0 == 0
-            || !matches!(
-                self.checker.sym(symbol).name.as_ref(),
-                "Socket" | "TLSSocket"
-            )
-        {
+        if symbol.0 == 0 || !names.contains(&self.checker.sym(symbol).name.as_ref()) {
             return false;
         }
         self.checker
@@ -231,60 +225,18 @@ impl Lowerer<'_> {
                     return false;
                 }
                 let file = source_file_info(get_source_file_of_node(*declaration));
-                file.file_name
-                    .replace('\\', "/")
-                    .contains("/@types/node/net.d.ts")
-                    || file
-                        .file_name
-                        .replace('\\', "/")
-                        .contains("/@types/node/tls.d.ts")
-                    || {
-                        let mut current = *declaration;
-                        while !current.is_nil() && current.kind() != SyntaxKind::SourceFile {
-                            if current.kind() == SyntaxKind::ModuleDeclaration
-                                && matches!(
-                                    current.name().text(),
-                                    "node:net" | "net" | "node:tls" | "tls"
-                                )
-                            {
-                                return true;
-                            }
-                            current = current.parent();
-                        }
-                        false
-                    }
-            })
-    }
-
-    /// `dgram.Socket` values are dynamic native socket objects, not
-    /// user EventEmitter subclasses, even though `@types/node` declares the
-    /// class as extending EventEmitter.
-    pub(super) fn dgram_socket_type(&mut self, node: Node) -> bool {
-        let id = self.checker.get_type_at_location(node);
-        let symbol = self.checker.ty(id).symbol();
-        if symbol.0 == 0 || self.checker.sym(symbol).name.as_ref() != "Socket" {
-            return false;
-        }
-        self.checker
-            .sym(symbol)
-            .declarations
-            .iter()
-            .any(|declaration| {
-                if declaration.is_nil() {
-                    return false;
-                }
-                let file = source_file_info(get_source_file_of_node(*declaration));
-                if file
-                    .file_name
-                    .replace('\\', "/")
-                    .contains("/@types/node/dgram.d.ts")
+                let path = file.file_name.replace('\\', "/");
+                if let Some((_, file)) = path.rsplit_once("/@types/node/")
+                    && let Some(module) = file.strip_suffix(".d.ts")
+                    && modules.contains(&module)
                 {
                     return true;
                 }
                 let mut current = *declaration;
                 while !current.is_nil() && current.kind() != SyntaxKind::SourceFile {
                     if current.kind() == SyntaxKind::ModuleDeclaration
-                        && matches!(current.name().text(), "node:dgram" | "dgram")
+                        && current.name().kind() == SyntaxKind::StringLiteral
+                        && modules.contains(&current.name().text().trim_start_matches("node:"))
                     {
                         return true;
                     }
@@ -292,6 +244,24 @@ impl Lowerer<'_> {
                 }
                 false
             })
+    }
+
+    fn net_socket_type_id(&self, id: TypeId) -> bool {
+        self.network_type_from(id, &["Socket", "TLSSocket"], &["net", "tls"])
+    }
+
+    pub(super) fn net_socket_type(&mut self, node: Node) -> bool {
+        let id = self.checker.get_type_at_location(node);
+        self.net_socket_type_id(id)
+    }
+
+    /// These native objects own their listener methods even though their
+    /// declarations inherit from EventEmitter.
+    pub(super) fn native_network_event_target(&mut self, node: Node) -> bool {
+        let id = self.checker.get_type_at_location(node);
+        self.net_socket_type_id(id)
+            || self.network_type_from(id, &["Socket"], &["dgram"])
+            || self.network_type_from(id, &["Server"], &["net"])
     }
 
     pub(super) fn tls_connect(&mut self, node: Node) -> Result<Expr, String> {

@@ -66,7 +66,11 @@ fn native_value_own_static(value: &NativeValue, key: &runtime::JsString) -> bool
 }
 
 fn native_value_has_static(value: &NativeValue, key: &runtime::JsString) -> bool {
-    native_value_class(value).is_some_and(|class| native_class_has_static(class, key))
+    // A superclass can acquire a data property after declaration. Its slot
+    // is present even when it holds undefined. Neither lookup invokes a getter.
+    native_value_class(value).is_some_and(|class| {
+        native_class_has_static(class, key) || native_class_get(class, key).is_some()
+    })
 }
 
 fn native_class_has_static(class: NativeClass, key: &runtime::JsString) -> bool {

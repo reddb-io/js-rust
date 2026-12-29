@@ -210,6 +210,87 @@ impl Lowerer<'_> {
         }
     }
 
+    /// A returned parameter is still the caller's object. An assertion cannot
+    /// install missing fields, and an alias can keep writing to an `any` slot
+    /// after the function has returned a narrower view of it.
+    pub(super) fn validate_record_parameter_return(
+        &mut self,
+        function: Node,
+        result: &Type,
+    ) -> Result<(), String> {
+        let Type::Record { shape_id } = *result else {
+            return Ok(());
+        };
+        if function.kind() != SyntaxKind::FunctionDeclaration
+            || function.body().is_nil()
+            || function.type_().is_nil()
+            || !function.asterisk_token().is_nil()
+            || function.modifier_flags().intersects(ModifierFlags::ASYNC)
+            || is_javascript(function)
+            || self.records[shape_id].tuple
+            || self.records[shape_id].index_value.is_some()
+            || self.callables.contains_key(&shape_id)
+        {
+            return Ok(());
+        }
+        // A body with guards or writes can establish additional facts. Only
+        // a direct forwarding return has no other evidence for the view.
+        let statements = function.body().statements();
+        if statements.len() != 1 || statements.get(0).kind() != SyntaxKind::ReturnStatement {
+            return Ok(());
+        }
+        let value = statements.get(0).expression();
+        let source = primitives::primitive_source(value);
+        if source.is_nil() || source.kind() != SyntaxKind::Identifier {
+            return Ok(());
+        }
+        let symbol = self.symbol(source);
+        if symbol == 0 {
+            return Ok(());
+        }
+        let parameter = self.checker.sym(SymbolId(symbol)).value_declaration;
+        if parameter.is_nil()
+            || parameter.kind() != SyntaxKind::Parameter
+            || parameter.parent() != function
+        {
+            return Ok(());
+        }
+        let input = self.checker.get_type_at_location(parameter.name());
+        if !self.checker.ty(input).flags.intersects(TypeFlags::OBJECT)
+            || !self.checker.get_index_infos_of_type(input).is_empty()
+        {
+            return Ok(());
+        }
+        let properties = self.checker.get_properties_of_type(input).to_vec();
+        for field in &self.records[shape_id].fields {
+            if !matches!(
+                field.r#type,
+                Type::F64 | Type::Bool | Type::String | Type::Bigint | Type::Symbol
+            ) {
+                continue;
+            }
+            let property = properties
+                .iter()
+                .find(|id| self.checker.sym(**id).name.as_ref() == field.name.as_str());
+            let unproved = if let Some(property) = property {
+                let ty = self.checker.get_type_of_symbol(*property);
+                self.checker
+                    .ty(ty)
+                    .flags
+                    .intersects(TypeFlags::ANY | TypeFlags::UNKNOWN)
+            } else {
+                source != value
+            };
+            if unproved {
+                return Err(self.refuse(
+                    value,
+                    &format!("returned parameter cannot guarantee field {:?}", field.name),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn source_sequence_may_fall_through(&mut self, statements: Vec<Node>) -> bool {
         let mut reachable = true;
         for statement in statements {
