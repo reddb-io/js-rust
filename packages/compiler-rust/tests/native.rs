@@ -1621,6 +1621,7 @@ fn dynamic_record_guards_observe_live_property_values() {
         "object-conversion.ts",
         "object-edge.ts",
         "object-getter.ts",
+        "object-prototype.ts",
         "nested-join.ts",
     ] {
         let input = fixtures.join(source);
@@ -1648,8 +1649,8 @@ fn dynamic_record_guards_observe_live_property_values() {
     }
     {
         let (name, diagnostic) = (
-            "object-prototype.ts",
-            "Object.create currently requires exactly the null prototype",
+            "object-prototype-spread.ts",
+            "Object.create requires a prototype and optional property descriptors",
         );
         let source = fixtures.join(name);
         success(&Command::new(oracle()).arg(&source).output().unwrap());
