@@ -285,13 +285,20 @@ impl Lowerer<'_> {
         self.checked_array_value(source, value, true)
     }
 
-    pub(super) fn checked_array_value(
+    fn checked_array_value(
         &mut self,
         source: Node,
         value: Expr,
         erase_dynamic: bool,
     ) -> Result<Expr, String> {
         if let Type::Union { union_id } = value.ty() {
+            let member = source.parent();
+            if member.kind() == SyntaxKind::PropertyAccessExpression
+                && member.expression() == source
+                && let Some(elem) = self.nullable_array_element(&value.ty())
+            {
+                return self.nullable_array_method_receiver(member, value, union_id, elem);
+            }
             let arms = self.unions[union_id].arms.clone();
             if arms.len() > 1 && arms.iter().all(|arm| matches!(arm, Type::Array { .. })) {
                 let concrete = arms
@@ -387,6 +394,83 @@ impl Lowerer<'_> {
         }
         Ok(value)
     }
+
+    /// Resolve the method before evaluating its arguments. A missing receiver
+    /// throws at property access, while the array arm keeps its original handle.
+    fn nullable_array_method_receiver(
+        &mut self,
+        node: Node,
+        receiver: Expr,
+        union_id: usize,
+        elem: Type,
+    ) -> Result<Expr, String> {
+        let method = node.name().text();
+        let array = Type::Array {
+            elem: Box::new(elem),
+        };
+        let arms = self.unions[union_id].arms.clone();
+        let mut helper = Helper::new(
+            &format!("array_{method}_receiver"),
+            vec![receiver.ty()],
+            array.clone(),
+            self.loc(node),
+        );
+        let input = helper.param(0);
+        for (tag, arm) in arms.iter().enumerate() {
+            let value = if *arm == array {
+                Expr::UnionNarrow {
+                    value: Box::new(helper.read(&input)),
+                    union_id: format!("u{union_id}"),
+                    tag,
+                    r#type: array.clone(),
+                    loc: helper.loc(),
+                }
+            } else {
+                let unit = Expr::UnitLit {
+                    unit: if *arm == Type::Null {
+                        "null"
+                    } else {
+                        "undefined"
+                    },
+                    r#type: arm.clone(),
+                    loc: helper.loc(),
+                };
+                let unit = self.coerce(unit, Type::Dyn, node)?;
+                let key = self.string_literal(method, node);
+                let access = self.dynamic_get(node, unit, key);
+                self.coerce(access, array.clone(), node)?
+            };
+            let ret = Stmt::Return {
+                value: Some(value),
+                loc: helper.loc(),
+            };
+            if tag + 1 == arms.len() {
+                helper.function.body.push(ret);
+            } else {
+                helper.function.body.push(Stmt::If {
+                    cond: Expr::UnionIsTag {
+                        value: Box::new(helper.read(&input)),
+                        union_id: format!("u{union_id}"),
+                        tag,
+                        negated: false,
+                        r#type: Type::Bool,
+                        loc: helper.loc(),
+                    },
+                    then: vec![ret],
+                    else_: None,
+                    loc: helper.loc(),
+                });
+            }
+        }
+        let callee = self.install_helper(helper.function);
+        Ok(Expr::Call {
+            callee,
+            args: vec![receiver],
+            r#type: array,
+            loc: self.loc(node),
+        })
+    }
+
     pub(super) fn array_concat_result_type(&mut self, node: Node) -> Option<Type> {
         if node.kind() != SyntaxKind::CallExpression {
             return None;

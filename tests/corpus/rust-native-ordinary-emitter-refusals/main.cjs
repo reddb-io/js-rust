@@ -22,13 +22,16 @@ const report = (label, run) => {
   }
 };
 const mode = process.argv.length > 2 ? process.argv[2] : '';
-if (mode === 'remove-all') report('remove-all', () => logger.removeAllListeners('x'));
+if (mode === 'remove-all') report('remove-all', () => {
+  logger.removeAllListeners('x');
+  console.log('remaining', logger.listenerCount('x'));
+});
 if (mode === 'symbol-write') report('symbol-write', () => { proto[Symbol.toStringTag] = 'Other'; });
 if (mode === 'proxy-own-keys') {
   const proxy = new Proxy({}, { ownKeys: () => ['a'] });
   report('proxy-own-keys', () => Object.keys(proxy));
 }
-if (mode === 'require-main') report('require-main', () => require.main.filename);
+if (mode === 'require-main') report('require-main', () => console.log(typeof require.main.filename));
 if (mode === 'atomics-wait') {
   const state = new Int32Array(2);
   const shared = { state };

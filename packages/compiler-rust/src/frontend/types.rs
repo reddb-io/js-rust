@@ -2072,6 +2072,22 @@ impl Lowerer<'_> {
             ) {
                 let source = self.checker.get_type_at_location(initial.expression());
                 if declaration.type_().is_nil()
+                    && initial.kind() == SyntaxKind::PropertyAccessExpression
+                    && let Some(Type::Object { class_name }) = self.type_id(source)
+                    && let Some(storage @ Type::Union { union_id }) =
+                        self.field_type(&class_name, initial.name().text())
+                    && self.unions[union_id].arms.contains(&Type::Undefined)
+                    && self.unions[union_id]
+                        .arms
+                        .iter()
+                        .any(|arm| matches!(arm, Type::Func { .. }))
+                {
+                    // A definite-assignment assertion does not initialize a
+                    // callback. Snapshot the live field tag as well as its value.
+                    self.var_types.insert(symbol, storage.clone());
+                    return Ok(storage);
+                }
+                if declaration.type_().is_nil()
                     && self.standard_callable_type(source).is_none()
                     && matches!(self.type_id(source), Some(Type::Func { .. }))
                 {
@@ -2181,6 +2197,41 @@ impl Lowerer<'_> {
             return Ok(binding.r#type.clone());
         }
         let ty = self.ty(node)?;
+        // A fixed contextual signature pads omitted arguments with undefined.
+        // Keep the closure's rest vector in immutable bindings so calls and
+        // inferred aliases preserve the actual argument count.
+        let declaration = node.parent();
+        if let Type::Func {
+            params,
+            ret,
+            rest: false,
+        } = &ty
+            && params
+                .last()
+                .is_some_and(|slot| *slot == Type::Dyn || self.optional_storage(slot))
+            && declaration.kind() == SyntaxKind::VariableDeclaration
+            && declaration.parent().flags().intersects(NodeFlags::CONST)
+            && !declaration.type_().is_nil()
+            && !declaration.initializer().is_nil()
+        {
+            let function = receivers::reference_node(declaration.initializer());
+            if matches!(
+                function.kind(),
+                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+            ) && let [param] = receivers::parameters(function).as_slice()
+                && !param.dot_dot_dot_token().is_nil()
+                && param.name().kind() == SyntaxKind::Identifier
+                && param.type_().is_nil()
+            {
+                return Ok(Type::Func {
+                    params: vec![Type::Array {
+                        elem: Box::new(Type::Dyn),
+                    }],
+                    ret: ret.clone(),
+                    rest: true,
+                });
+            }
+        }
         if matches!(ty, Type::Dyn | Type::Null | Type::Undefined)
             && node.parent().kind() == SyntaxKind::VariableDeclaration
             && !node.parent().initializer().is_nil()

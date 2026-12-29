@@ -184,7 +184,12 @@ pub(super) fn expression(
             let storage = "runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() })";
             if erased {
                 let view = typed_map_view(map_value, "map", module);
-                format!("{{ let map = {storage}; {entries} {view} }}")
+                // An empty map used directly as an iterator receiver has no
+                // insertions or variable annotation to constrain its key.
+                let key = rust_type((**key).clone(), module);
+                format!(
+                    "{{ let map: runtime::Gc<NativeMap<{key}, NativeValue>> = {storage}; {entries} {view} }}"
+                )
             } else {
                 format!(
                     "{{ let map: {} = {storage}; {entries} map }}",

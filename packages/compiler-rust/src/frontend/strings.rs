@@ -700,21 +700,11 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn array_join(&mut self, node: Node) -> Result<Expr, String> {
-        let receiver_node = node.expression().expression();
-        let receiver = self.expression(receiver_node)?;
-        let receiver = self.live_member_receiver(receiver_node, receiver);
-        // Keep the nullish arm until join_receiver resolves the property.
-        // Narrowing to the array here would panic before JavaScript could
-        // catch the TypeError, including for optional declaration parameters.
-        if self.nullable_array_element(&receiver.ty()).is_some() {
-            return self.array_join_value(node, receiver);
-        }
-        let receiver = self.checked_array_value(receiver_node, receiver, false)?;
+        let receiver = self.checked_array_receiver(node.expression().expression())?;
         self.array_join_value(node, receiver)
     }
 
     pub(super) fn array_join_value(&mut self, node: Node, receiver: Expr) -> Result<Expr, String> {
-        let receiver = self.join_receiver(receiver, node)?;
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
         if arguments.len() > 1
             || arguments
@@ -730,81 +720,6 @@ impl Lowerer<'_> {
         };
         let separator = self.string_value(separator, node, Context::Separator)?;
         self.join_value(receiver, separator, node)
-    }
-
-    /// Resolve the method receiver before evaluating the separator. A missing
-    /// receiver must throw at property access, even if the argument has effects.
-    fn join_receiver(&mut self, receiver: Expr, node: Node) -> Result<Expr, String> {
-        let Type::Union { union_id } = receiver.ty() else {
-            return Ok(receiver);
-        };
-        let Some(elem) = self.nullable_array_element(&receiver.ty()) else {
-            return Ok(receiver);
-        };
-        let array = Type::Array {
-            elem: Box::new(elem),
-        };
-        let arms = self.unions[union_id].arms.clone();
-        let mut helper = Helper::new(
-            "array_join_receiver",
-            vec![receiver.ty()],
-            array.clone(),
-            self.loc(node),
-        );
-        let input = helper.param(0);
-        for (tag, arm) in arms.iter().enumerate() {
-            let value = if *arm == array {
-                Expr::UnionNarrow {
-                    value: Box::new(helper.read(&input)),
-                    union_id: format!("u{union_id}"),
-                    tag,
-                    r#type: array.clone(),
-                    loc: helper.loc(),
-                }
-            } else {
-                let unit = Expr::UnitLit {
-                    unit: if *arm == Type::Null {
-                        "null"
-                    } else {
-                        "undefined"
-                    },
-                    r#type: arm.clone(),
-                    loc: helper.loc(),
-                };
-                let unit = self.coerce(unit, Type::Dyn, node)?;
-                let key = self.string_literal("join", node);
-                let access = self.dynamic_get(node, unit, key);
-                self.coerce(access, array.clone(), node)?
-            };
-            let ret = Stmt::Return {
-                value: Some(value),
-                loc: helper.loc(),
-            };
-            if tag + 1 == arms.len() {
-                helper.function.body.push(ret);
-            } else {
-                helper.function.body.push(Stmt::If {
-                    cond: Expr::UnionIsTag {
-                        value: Box::new(helper.read(&input)),
-                        union_id: format!("u{union_id}"),
-                        tag,
-                        negated: false,
-                        r#type: Type::Bool,
-                        loc: helper.loc(),
-                    },
-                    then: vec![ret],
-                    else_: None,
-                    loc: helper.loc(),
-                });
-            }
-        }
-        let callee = self.install_helper(helper.function);
-        Ok(Expr::Call {
-            callee,
-            args: vec![receiver],
-            r#type: array,
-            loc: self.loc(node),
-        })
     }
 
     fn join_value(&mut self, receiver: Expr, separator: Expr, node: Node) -> Result<Expr, String> {
