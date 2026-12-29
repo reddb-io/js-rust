@@ -394,15 +394,18 @@ impl Lowerer<'_> {
                 && body.expression().kind() == SyntaxKind::Identifier
                 && this.symbol(body.expression()) == parameter
         }
+        struct Projection<'a> {
+            key: &'a str,
+            discriminator: &'a str,
+            field: &'a str,
+        }
         fn visit(
             this: &mut Lowerer<'_>,
             current: Node,
             declaration: Node,
             source: Node,
             symbol: u32,
-            key: &str,
-            discriminator: &str,
-            field: &str,
+            projection: &Projection<'_>,
         ) -> bool {
             if current.kind() == SyntaxKind::Identifier
                 && this.symbol(current) == symbol
@@ -417,7 +420,13 @@ impl Lowerer<'_> {
                     return false;
                 }
                 if member.name().text() == "push" {
-                    if !valid_push(this, member.parent(), key, discriminator, field) {
+                    if !valid_push(
+                        this,
+                        member.parent(),
+                        projection.key,
+                        projection.discriminator,
+                        projection.field,
+                    ) {
                         return false;
                     }
                 } else if member.name().text() == "filter" {
@@ -433,17 +442,7 @@ impl Lowerer<'_> {
             }
             let mut valid = true;
             current.for_each_child(&mut |child| {
-                valid = valid
-                    && visit(
-                        this,
-                        child,
-                        declaration,
-                        source,
-                        symbol,
-                        key,
-                        discriminator,
-                        field,
-                    );
+                valid = valid && visit(this, child, declaration, source, symbol, projection);
                 !valid
             });
             valid
@@ -454,9 +453,11 @@ impl Lowerer<'_> {
             declaration,
             source,
             source_symbol,
-            &key,
-            &discriminator,
-            &field_name,
+            &Projection {
+                key: &key,
+                discriminator: &discriminator,
+                field: &field_name,
+            },
         ) {
             return Some(Err(self.refuse(
                 node,
@@ -654,7 +655,8 @@ impl Lowerer<'_> {
             .arms
             .iter()
             .enumerate()
-            .filter_map(|(tag, arm)| matches!(arm, Type::Record { .. }).then(|| (tag, arm.clone())))
+            .filter(|&(_tag, arm)| matches!(arm, Type::Record { .. }))
+            .map(|(tag, arm)| (tag, arm.clone()))
             .collect::<Vec<_>>();
         let [(tag, target)] = records.as_slice() else {
             return None;
@@ -798,7 +800,8 @@ impl Lowerer<'_> {
             .arms
             .iter()
             .enumerate()
-            .filter_map(|(tag, arm)| matches!(arm, Type::Array { .. }).then(|| (tag, arm.clone())))
+            .filter(|&(_tag, arm)| matches!(arm, Type::Array { .. }))
+            .map(|(tag, arm)| (tag, arm.clone()))
             .collect::<Vec<_>>();
         let [(tag, target)] = arrays.as_slice() else {
             return None;

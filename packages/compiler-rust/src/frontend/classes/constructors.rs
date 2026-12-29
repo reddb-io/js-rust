@@ -194,10 +194,10 @@ impl Lowerer<'_> {
             }
             let constructor_params = ctor.parameters().into_iter().collect::<Vec<_>>();
             if constructor_params.is_empty()
-                && definition.base.is_some()
+                && let Some(base) = definition.base
                 && forwarded_super_arguments(*ctor)
             {
-                params.extend(self.inherited_constructor_params(definition.base.unwrap())?);
+                params.extend(self.inherited_constructor_params(base)?);
             }
             if constructor_arguments_object(*ctor).is_some() {
                 params.push(Param {
@@ -1688,15 +1688,13 @@ impl Lowerer<'_> {
                         body.extend(self.initialize_parameter_properties(index, ctor)?);
                         super_seen = true;
                     } else {
-                        if statement.kind() == SyntaxKind::ReturnStatement {
-                            if (!replacement && !statement.expression().is_nil())
-                                || (base.is_some() && !super_seen)
-                            {
-                                return Err(self.refuse(
-                                    statement,
-                                    "constructor early returns are not ported",
-                                ));
-                            }
+                        if statement.kind() == SyntaxKind::ReturnStatement
+                            && ((!replacement && !statement.expression().is_nil())
+                                || (base.is_some() && !super_seen))
+                        {
+                            return Err(
+                                self.refuse(statement, "constructor early returns are not ported")
+                            );
                         }
                         body.extend(self.statement(statement)?);
                     }

@@ -35,7 +35,7 @@ struct Element {
 enum Place {
     Pattern(Node),
     Name(Node),
-    Property { receiver: Expr, key: Expr },
+    Property(Box<(Expr, Expr)>),
 }
 
 pub(super) fn is_pattern(node: Node) -> bool {
@@ -438,7 +438,8 @@ impl Lowerer<'_> {
                     }
                     Target::Assign => self.assign_name(name, value, site)?,
                 }),
-                Place::Property { receiver, key } => {
+                Place::Property(property) => {
+                    let (receiver, key) = *property;
                     body.push(self.checked_dynamic_property_set(site, receiver, key, value)?);
                 }
             }
@@ -583,7 +584,7 @@ impl Lowerer<'_> {
             } else {
                 return Err(self.refuse(node, "destructured private fields are not ported"));
             };
-            return Ok(Place::Property { receiver, key });
+            return Ok(Place::Property(Box::new((receiver, key))));
         }
         Err(self.refuse(node, "destructuring target is not ported"))
     }
@@ -597,7 +598,8 @@ impl Lowerer<'_> {
                 body.extend(self.destructure(pattern, value, Target::Assign)?);
             }
             Place::Name(name) => body.push(self.assign_name(name, value, node)?),
-            Place::Property { receiver, key } => {
+            Place::Property(property) => {
+                let (receiver, key) = *property;
                 let value = self.coerce(value, Type::Dyn, node)?;
                 body.push(self.checked_dynamic_property_set(node, receiver, key, value)?);
             }

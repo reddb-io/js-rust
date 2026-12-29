@@ -870,7 +870,7 @@ impl Lowerer<'_> {
         let receiver = self.expected_expression(receiver_node, Type::Bool)?;
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
         let name = member.name().text();
-        let (operation, mut args, result) = match name.as_ref() {
+        let (operation, mut args, result) = match name {
             "join" | "resolve" => {
                 let operation = if name == "join" {
                     "path.selectedJoin"
@@ -892,7 +892,7 @@ impl Lowerer<'_> {
                         self.refuse(node, &format!("path strategy {name} expects one argument"))
                     );
                 }
-                let operation = match name.as_ref() {
+                let operation = match name {
                     "normalize" => "path.selectedNormalize",
                     "dirname" => "path.selectedDirname",
                     "extname" => "path.selectedExtname",
@@ -968,7 +968,7 @@ impl Lowerer<'_> {
         if !self.standard_path_namespace_type(receiver_type) {
             return Ok(None);
         }
-        let operation = match node.name().text().as_ref() {
+        let operation = match node.name().text() {
             "sep" => "path.selectedSep",
             "delimiter" => "path.selectedDelimiter",
             _ => return Ok(None),

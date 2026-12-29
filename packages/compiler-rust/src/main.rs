@@ -418,10 +418,9 @@ fn execute() -> Result<(), String> {
         let binary = trace_phase("Cargo", || {
             crates::compile(
                 source,
-                summary.ranges,
+                summary,
                 &input,
                 work.path(),
-                summary.uses_runtime,
                 release,
                 limit,
                 compact,

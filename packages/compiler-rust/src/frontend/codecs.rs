@@ -1471,7 +1471,7 @@ impl Lowerer<'_> {
             if arms
                 .iter()
                 .all(|arm| matches!(arm, Type::String | Type::Bytes { .. }))
-                && arms.iter().any(|arm| *arm == Type::String)
+                && arms.contains(&Type::String)
                 && arms.iter().any(|arm| *arm == Type::bytes())
             {
                 if args.len() > 1

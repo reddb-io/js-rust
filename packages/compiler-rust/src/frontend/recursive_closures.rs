@@ -41,7 +41,7 @@ impl Lowerer<'_> {
         }
         let callee = primitives::primitive_source(initializer.expression());
         if callee.kind() != SyntaxKind::Identifier
-            || !matches!(callee.text().as_ref(), "setTimeout" | "setInterval")
+            || !matches!(callee.text(), "setTimeout" | "setInterval")
         {
             return false;
         }

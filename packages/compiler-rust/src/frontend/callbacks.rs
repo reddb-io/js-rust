@@ -241,7 +241,7 @@ impl Lowerer<'_> {
                 let symbol = lowerer.symbol(receiver);
                 if (member == "stringify" && lowerer.primitive_symbol(symbol, "JSON", None))
                     || (member == "isArray" && lowerer.primitive_symbol(symbol, "Array", None))
-                    || (matches!(member.as_ref(), "from" | "byteLength" | "isBuffer")
+                    || (matches!(member, "from" | "byteLength" | "isBuffer")
                         && lowerer.standard_buffer_value(receiver))
                 {
                     return true;
@@ -3056,6 +3056,17 @@ impl Lowerer<'_> {
     }
 }
 
+impl Lowerer<'_> {
+    /// The receiver of a member call lowers to an erased value (probed
+    /// without committing any lowering state).
+    fn expression_type_is_dyn_receiver(&mut self, receiver: Node) -> bool {
+        let mut probe = self.diagnostic_fork();
+        probe
+            .expression(receiver)
+            .is_ok_and(|value| value.ty() == Type::Dyn)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3119,16 +3130,5 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
-    }
-}
-
-impl Lowerer<'_> {
-    /// The receiver of a member call lowers to an erased value (probed
-    /// without committing any lowering state).
-    fn expression_type_is_dyn_receiver(&mut self, receiver: Node) -> bool {
-        let mut probe = self.diagnostic_fork();
-        probe
-            .expression(receiver)
-            .is_ok_and(|value| value.ty() == Type::Dyn)
     }
 }

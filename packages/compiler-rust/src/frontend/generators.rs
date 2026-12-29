@@ -148,7 +148,7 @@ impl Lowerer<'_> {
         }
         let member = primitives::primitive_source(call.expression());
         if member.kind() != SyntaxKind::PropertyAccessExpression
-            || !matches!(member.name().text().as_ref(), "next" | "return" | "throw")
+            || !matches!(member.name().text(), "next" | "return" | "throw")
         {
             return false;
         }
@@ -345,7 +345,7 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let operation = member.name().text();
-        if !matches!(operation.as_ref(), "next" | "return" | "throw") {
+        if !matches!(operation, "next" | "return" | "throw") {
             return Ok(None);
         }
         // Do not lower an arbitrary `.next()` receiver before proving that its

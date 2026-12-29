@@ -116,11 +116,7 @@ fn statement_has_yield(stmt: &Stmt) -> bool {
         }
         Stmt::Throw { value, .. }
         | Stmt::Assign { value, .. }
-        | Stmt::RecordSet {
-            obj: value,
-            value: _,
-            ..
-        } => found |= contains_yield_expr(value),
+        | Stmt::RecordSet { obj: value, .. } => found |= contains_yield_expr(value),
         Stmt::TryCatch {
             try_body,
             catch_body,
@@ -196,11 +192,7 @@ pub(super) fn statement_has_await(stmt: &Stmt) -> bool {
         }
         Stmt::Throw { value, .. }
         | Stmt::Assign { value, .. }
-        | Stmt::RecordSet {
-            obj: value,
-            value: _,
-            ..
-        } => found |= contains_await_expr(value),
+        | Stmt::RecordSet { obj: value, .. } => found |= contains_await_expr(value),
         Stmt::TryCatch {
             try_body,
             catch_body,
@@ -963,10 +955,11 @@ fn body_generator_type(function: &Function, module: &Emission<'_>) -> String {
 }
 
 fn helper_parameters(active: &[String], function: &Function, module: &Emission<'_>) -> String {
-    let receiver = function
-        .reads_receiver()
-        .then_some(", native_this: NativeValue")
-        .unwrap_or_default();
+    let receiver = if function.reads_receiver() {
+        ", native_this: NativeValue"
+    } else {
+        Default::default()
+    };
     // Continuation helpers are `fn` items: a generator closure's captured
     // cells (`log.push(...)` after `yield*`) are threaded through explicitly.
     let captures = function
@@ -1010,10 +1003,11 @@ fn helper_parameters(active: &[String], function: &Function, module: &Emission<'
     )
 }
 fn helper_arguments(active: &[String], function: &Function) -> String {
-    let receiver = function
-        .reads_receiver()
-        .then_some(", native_this.clone()")
-        .unwrap_or_default();
+    let receiver = if function.reads_receiver() {
+        ", native_this.clone()"
+    } else {
+        Default::default()
+    };
     let captures = function
         .captures
         .iter()
@@ -1108,17 +1102,27 @@ fn await_start(
     "runtime::AsyncGeneratorYield::Delegate(sc_awaited)"
 }
 
+/// The statements to emit after a delegate or handler and their owning scope.
+struct SequenceTail<'a, 'm> {
+    remaining: &'a [Stmt],
+    function: &'a Function,
+    module: &'a Emission<'m>,
+}
+
 fn yield_star_sequence(
     generator: &Expr,
     binding: Option<YieldStarBinding<'_>>,
-    remaining: &[Stmt],
-    function: &Function,
-    module: &Emission<'_>,
+    tail: SequenceTail<'_, '_>,
     output: &mut String,
     active: &mut Vec<String>,
     completion: Completion,
     next_helper: &mut usize,
 ) {
+    let SequenceTail {
+        remaining,
+        function,
+        module,
+    } = tail;
     let Type::Generator {
         r#async: false,
         yield_type,
@@ -1263,17 +1267,19 @@ fn yield_star_sequence(
     ));
 }
 
-#[allow(clippy::too_many_arguments)]
 fn yield_star_push_sequence(
     expression: &Expr,
-    remaining: &[Stmt],
-    function: &Function,
-    module: &Emission<'_>,
+    tail: SequenceTail<'_, '_>,
     output: &mut String,
-    active: &mut Vec<String>,
+    active: &[String],
     completion: Completion,
     next_helper: &mut usize,
 ) -> bool {
+    let SequenceTail {
+        remaining,
+        function,
+        module,
+    } = tail;
     let Expr::ArrayIntrinsic {
         receiver,
         method,
@@ -1380,8 +1386,8 @@ fn yield_star_push_sequence(
         function,
         module,
         output,
-        &mut active.clone(),
-        completion.clone(),
+        &mut active.to_vec(),
+        completion,
         next_helper,
     );
     output.push_str("}\n}\n}\n");
@@ -1593,14 +1599,17 @@ fn handler_captures<'a>(function: &'a Function, active: &'a [String]) -> Vec<&'a
 
 fn protected_sequence(
     stmt: &Stmt,
-    remaining: &[Stmt],
-    function: &Function,
-    module: &Emission<'_>,
+    tail: SequenceTail<'_, '_>,
     output: &mut String,
     active: &mut Vec<String>,
     completion: Completion,
     next_helper: &mut usize,
 ) {
+    let SequenceTail {
+        remaining,
+        function,
+        module,
+    } = tail;
     let Stmt::TryCatch {
         try_body,
         catch_body: Some(catch_body),
@@ -1738,14 +1747,17 @@ fn protected_sequence(
 
 fn catch_sequence(
     stmt: &Stmt,
-    remaining: &[Stmt],
-    function: &Function,
-    module: &Emission<'_>,
+    tail: SequenceTail<'_, '_>,
     output: &mut String,
     active: &mut Vec<String>,
     completion: Completion,
     next_helper: &mut usize,
 ) {
+    let SequenceTail {
+        remaining,
+        function,
+        module,
+    } = tail;
     let Stmt::TryCatch {
         try_body,
         catch_body: Some(catch_body),
@@ -1867,6 +1879,11 @@ fn sequence(
         finish(&completion, output);
         return;
     };
+    let tail = SequenceTail {
+        remaining,
+        function,
+        module,
+    };
     match first {
         Stmt::Return {
             value: Some(Expr::Sequence { stmts, result, .. }),
@@ -1957,9 +1974,7 @@ fn sequence(
         } => yield_star_sequence(
             generator,
             Some(YieldStarBinding::Declare(local_id)),
-            remaining,
-            function,
-            module,
+            tail,
             output,
             active,
             completion,
@@ -1969,9 +1984,7 @@ fn sequence(
             yield_star_sequence(
                 projected_yield_star(init).expect("matched projected yield*"),
                 Some(YieldStarBinding::Declare(local_id)),
-                remaining,
-                function,
-                module,
+                tail,
                 output,
                 active,
                 completion,
@@ -1983,9 +1996,7 @@ fn sequence(
         } if assigned_yield_star(value).is_some() => yield_star_sequence(
             assigned_yield_star(value).expect("matched assigned yield*"),
             Some(YieldStarBinding::Assign(local_id)),
-            remaining,
-            function,
-            module,
+            tail,
             output,
             active,
             completion,
@@ -1996,9 +2007,7 @@ fn sequence(
         } if projected_yield_star(value).is_some() => yield_star_sequence(
             projected_yield_star(value).expect("matched projected yield*"),
             Some(YieldStarBinding::Return(&value.ty())),
-            remaining,
-            function,
-            module,
+            tail,
             output,
             active,
             completion,
@@ -2010,9 +2019,7 @@ fn sequence(
         } => yield_star_sequence(
             generator,
             None,
-            remaining,
-            function,
-            module,
+            tail,
             output,
             active,
             completion,
@@ -2024,9 +2031,7 @@ fn sequence(
         } if contains_yield_expr(expression) => {
             assert!(yield_star_push_sequence(
                 expression,
-                remaining,
-                function,
-                module,
+                tail,
                 output,
                 active,
                 completion,
@@ -2442,30 +2447,12 @@ fn sequence(
             catch_local_id: Some(_),
             finally_body: Some(_),
             ..
-        } => protected_sequence(
-            protected,
-            remaining,
-            function,
-            module,
-            output,
-            active,
-            completion,
-            next_helper,
-        ),
+        } => protected_sequence(protected, tail, output, active, completion, next_helper),
         caught @ Stmt::TryCatch {
             catch_body: Some(_),
             finally_body: None,
             ..
-        } => catch_sequence(
-            caught,
-            remaining,
-            function,
-            module,
-            output,
-            active,
-            completion,
-            next_helper,
-        ),
+        } => catch_sequence(caught, tail, output, active, completion, next_helper),
         statement_value @ Stmt::TryCatch { .. } => {
             exceptions::generator_statement(statement_value, function, module, output);
             sequence(

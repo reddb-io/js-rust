@@ -173,18 +173,17 @@ impl<'a> Builder<'a> {
                 expr: Expr::Sequence { stmts, result, .. },
                 ..
             } = stmt
+                && discardable_sequence_result(result)
             {
-                if discardable_sequence_result(result) {
-                    let mut expanded = stmts.iter().collect::<Vec<_>>();
-                    expanded.extend(input);
-                    let mut nested = self.build(expanded, initialized, branch_depth, handler)?;
-                    prefix.append(&mut nested.prefix);
-                    return Some(Segment {
-                        prefix,
-                        handler,
-                        terminal: nested.terminal,
-                    });
-                }
+                let mut expanded = stmts.iter().collect::<Vec<_>>();
+                expanded.extend(input);
+                let mut nested = self.build(expanded, initialized, branch_depth, handler)?;
+                prefix.append(&mut nested.prefix);
+                return Some(Segment {
+                    prefix,
+                    handler,
+                    terminal: nested.terminal,
+                });
             }
             if let Stmt::RecordSet {
                 obj,
@@ -194,104 +193,101 @@ impl<'a> Builder<'a> {
                 },
                 ..
             } = stmt
-            {
-                if let Expr::Await {
+                && let Expr::Await {
                     value: awaited,
                     r#type: value_type,
                     ..
                 } = then.as_ref()
-                {
-                    self.recognized
-                        .insert(awaited.as_ref() as *const Expr as usize);
-                    self.branched_await = true;
-                    let next = self.build(
-                        input.clone(),
-                        initialized.clone(),
-                        branch_depth + 1,
-                        handler,
-                    )?;
-                    let else_next =
-                        self.build(input, initialized.clone(), branch_depth + 1, handler)?;
-                    let stage = self.stages.len();
-                    self.stages.push(Stage {
-                        awaited,
-                        resume: Resume::RecordSet {
-                            obj,
-                            field,
-                            value_type: value_type.clone(),
-                        },
-                        live: initialized,
-                        next,
-                    });
-                    return Some(Segment {
-                        prefix,
-                        handler,
-                        terminal: Terminal::RecordSetAwaitChoice {
-                            cond,
-                            stage,
-                            obj,
-                            field,
-                            else_value: else_,
-                            else_next: Box::new(else_next),
-                        },
-                    });
-                }
+            {
+                self.recognized
+                    .insert(awaited.as_ref() as *const Expr as usize);
+                self.branched_await = true;
+                let next = self.build(
+                    input.clone(),
+                    initialized.clone(),
+                    branch_depth + 1,
+                    handler,
+                )?;
+                let else_next =
+                    self.build(input, initialized.clone(), branch_depth + 1, handler)?;
+                let stage = self.stages.len();
+                self.stages.push(Stage {
+                    awaited,
+                    resume: Resume::RecordSet {
+                        obj,
+                        field,
+                        value_type: value_type.clone(),
+                    },
+                    live: initialized,
+                    next,
+                });
+                return Some(Segment {
+                    prefix,
+                    handler,
+                    terminal: Terminal::RecordSetAwaitChoice {
+                        cond,
+                        stage,
+                        obj,
+                        field,
+                        else_value: else_,
+                        else_next: Box::new(else_next),
+                    },
+                });
             }
             if let Stmt::Expression {
                 expr: Expr::Call { callee, args, .. },
                 ..
             } = stmt
+                && let Some((index, cond, then_await, else_await)) = call_ternary_awaits(args)
             {
-                if let Some((index, cond, then_await, else_await)) = call_ternary_awaits(args) {
-                    let (then_source, then_type, then_box_to_dyn) = then_await;
-                    let (else_source, else_type, else_box_to_dyn) = else_await;
-                    self.recognized.insert(then_source as *const Expr as usize);
-                    self.recognized.insert(else_source as *const Expr as usize);
-                    self.branched_await = true;
-                    let then_next = self.build(
-                        input.clone(),
-                        initialized.clone(),
-                        branch_depth + 1,
-                        handler,
-                    )?;
-                    let else_next =
-                        self.build(input, initialized.clone(), branch_depth + 1, handler)?;
-                    let then_stage = self.stages.len();
-                    self.stages.push(Stage {
-                        awaited: then_source,
-                        resume: Resume::CallArg {
-                            callee,
-                            args,
-                            index,
-                            value_type: then_type,
-                            box_to_dyn: then_box_to_dyn,
-                        },
-                        live: initialized.clone(),
-                        next: then_next,
-                    });
-                    let else_stage = self.stages.len();
-                    self.stages.push(Stage {
-                        awaited: else_source,
-                        resume: Resume::CallArg {
-                            callee,
-                            args,
-                            index,
-                            value_type: else_type,
-                            box_to_dyn: else_box_to_dyn,
-                        },
-                        live: initialized,
-                        next: else_next,
-                    });
-                    return Some(Segment {
-                        prefix,
-                        handler,
-                        terminal: Terminal::AwaitChoice {
-                            cond,
-                            then_stage,
-                            else_stage,
-                        },
-                    });
-                }
+                let (then_source, then_type, then_box_to_dyn) = then_await;
+                let (else_source, else_type, else_box_to_dyn) = else_await;
+                self.recognized.insert(then_source as *const Expr as usize);
+                self.recognized.insert(else_source as *const Expr as usize);
+                self.branched_await = true;
+                let then_next = self.build(
+                    input.clone(),
+                    initialized.clone(),
+                    branch_depth + 1,
+                    handler,
+                )?;
+                let else_next =
+                    self.build(input, initialized.clone(), branch_depth + 1, handler)?;
+                let then_stage = self.stages.len();
+                self.stages.push(Stage {
+                    awaited: then_source,
+                    resume: Resume::CallArg {
+                        callee,
+                        args,
+                        index,
+                        value_type: then_type,
+                        box_to_dyn: then_box_to_dyn,
+                    },
+                    live: initialized.clone(),
+                    next: then_next,
+                });
+                let else_stage = self.stages.len();
+                self.stages.push(Stage {
+                    awaited: else_source,
+                    resume: Resume::CallArg {
+                        callee,
+                        args,
+                        index,
+                        value_type: else_type,
+                        box_to_dyn: else_box_to_dyn,
+                    },
+                    live: initialized,
+                    next: else_next,
+                });
+                return Some(Segment {
+                    prefix,
+                    handler,
+                    terminal: Terminal::AwaitChoice {
+                        cond,
+                        then_stage,
+                        else_stage,
+                    },
+                });
             }
             if let Stmt::VarDecl {
                 local_id,
@@ -300,43 +296,41 @@ impl<'a> Builder<'a> {
                 },
                 ..
             } = stmt
-            {
-                if let (Some((then_source, _, _)), Some((else_source, _, _))) =
+                && let (Some((then_source, _, _)), Some((else_source, _, _))) =
                     (projected_await(then), projected_await(else_))
-                {
-                    self.recognized.insert(then_source as *const Expr as usize);
-                    self.recognized.insert(else_source as *const Expr as usize);
-                    self.branched_await = true;
-                    let local = self.local(local_id)?;
-                    let mut after = initialized.clone();
-                    after.push(local);
-                    let then_next =
-                        self.build(input.clone(), after.clone(), branch_depth + 1, handler)?;
-                    let else_next = self.build(input, after, branch_depth + 1, handler)?;
-                    let then_stage = self.stages.len();
-                    self.stages.push(Stage {
-                        awaited: then_source,
-                        resume: Resume::Declare(local_id),
-                        live: initialized.clone(),
-                        next: then_next,
-                    });
-                    let else_stage = self.stages.len();
-                    self.stages.push(Stage {
-                        awaited: else_source,
-                        resume: Resume::Declare(local_id),
-                        live: initialized,
-                        next: else_next,
-                    });
-                    return Some(Segment {
-                        prefix,
-                        handler,
-                        terminal: Terminal::AwaitChoice {
-                            cond,
-                            then_stage,
-                            else_stage,
-                        },
-                    });
-                }
+            {
+                self.recognized.insert(then_source as *const Expr as usize);
+                self.recognized.insert(else_source as *const Expr as usize);
+                self.branched_await = true;
+                let local = self.local(local_id)?;
+                let mut after = initialized.clone();
+                after.push(local);
+                let then_next =
+                    self.build(input.clone(), after.clone(), branch_depth + 1, handler)?;
+                let else_next = self.build(input, after, branch_depth + 1, handler)?;
+                let then_stage = self.stages.len();
+                self.stages.push(Stage {
+                    awaited: then_source,
+                    resume: Resume::Declare(local_id),
+                    live: initialized.clone(),
+                    next: then_next,
+                });
+                let else_stage = self.stages.len();
+                self.stages.push(Stage {
+                    awaited: else_source,
+                    resume: Resume::Declare(local_id),
+                    live: initialized,
+                    next: else_next,
+                });
+                return Some(Segment {
+                    prefix,
+                    handler,
+                    terminal: Terminal::AwaitChoice {
+                        cond,
+                        then_stage,
+                        else_stage,
+                    },
+                });
             }
             if let Stmt::TryCatch {
                 try_body,
@@ -351,27 +345,27 @@ impl<'a> Builder<'a> {
                         ..
                     },
                 ] = try_body.as_slice()
+                    && handler.is_none()
+                    && synchronous_finally(finally)
                 {
-                    if handler.is_none() && synchronous_finally(finally) {
-                        self.recognized
-                            .insert(value.as_ref() as *const Expr as usize);
-                        let stage = self.stages.len();
-                        self.stages.push(Stage {
-                            awaited: value,
-                            resume: Resume::ReturnFinally(finally),
-                            live: initialized,
-                            next: Segment {
-                                prefix: Vec::new(),
-                                handler,
-                                terminal: Terminal::Complete,
-                            },
-                        });
-                        return Some(Segment {
-                            prefix,
+                    self.recognized
+                        .insert(value.as_ref() as *const Expr as usize);
+                    let stage = self.stages.len();
+                    self.stages.push(Stage {
+                        awaited: value,
+                        resume: Resume::ReturnFinally(finally),
+                        live: initialized,
+                        next: Segment {
+                            prefix: Vec::new(),
                             handler,
-                            terminal: Terminal::Suspend(stage),
-                        });
-                    }
+                            terminal: Terminal::Complete,
+                        },
+                    });
+                    return Some(Segment {
+                        prefix,
+                        handler,
+                        terminal: Terminal::Suspend(stage),
+                    });
                 }
                 if handler.is_none() && synchronous_finally(finally) && try_body.len() >= 2 {
                     let (before, suffix) = try_body.split_at(try_body.len() - 2);
@@ -872,14 +866,10 @@ fn synchronous_finally(body: &[Stmt]) -> bool {
     })
 }
 
-fn call_ternary_awaits<'a>(
-    args: &'a [Expr],
-) -> Option<(
-    usize,
-    &'a Expr,
-    (&'a Expr, Type, bool),
-    (&'a Expr, Type, bool),
-)> {
+type ProjectedAwait<'a> = (&'a Expr, Type, bool);
+type TernaryAwaits<'a> = (usize, &'a Expr, ProjectedAwait<'a>, ProjectedAwait<'a>);
+
+fn call_ternary_awaits(args: &[Expr]) -> Option<TernaryAwaits<'_>> {
     args.iter().enumerate().find_map(|(index, arg)| {
         let Expr::Ternary {
             cond, then, else_, ..
@@ -887,18 +877,16 @@ fn call_ternary_awaits<'a>(
         else {
             return None;
         };
-        let (then_source, then_type, then_box_to_dyn) = projected_await(then)?;
-        let (else_source, else_type, else_box_to_dyn) = projected_await(else_)?;
         Some((
             index,
             cond.as_ref(),
-            (then_source, then_type, then_box_to_dyn),
-            (else_source, else_type, else_box_to_dyn),
+            projected_await(then)?,
+            projected_await(else_)?,
         ))
     })
 }
 
-fn projected_await(expr: &Expr) -> Option<(&Expr, Type, bool)> {
+fn projected_await(expr: &Expr) -> Option<ProjectedAwait<'_>> {
     match expr {
         Expr::Await { value, r#type, .. } => Some((value.as_ref(), r#type.clone(), false)),
         Expr::DynFrom { value, .. } => {

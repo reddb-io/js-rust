@@ -94,7 +94,7 @@ impl Lowerer<'_> {
                 }
                 let name = property.name().text();
                 if !matches!(
-                    name.as_ref(),
+                    name,
                     "cwd" | "env" | "detached" | "stdio" | "windowsHide" | "shell"
                 ) {
                     return Err(self.refuse(
@@ -187,7 +187,7 @@ impl Lowerer<'_> {
     pub(super) fn child_event_call(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let member = node.expression();
         if member.kind() != SyntaxKind::PropertyAccessExpression
-            || !matches!(member.name().text().as_ref(), "on" | "once")
+            || !matches!(member.name().text(), "on" | "once")
             || !matches!(self.ty(member.expression()), Ok(Type::Child))
         {
             return Ok(None);
@@ -237,7 +237,7 @@ impl Lowerer<'_> {
         }
         let args = node.arguments().into_iter().collect::<Vec<_>>();
         let child = self.native_child_receiver(stdin.expression())?;
-        match method.name().text().as_ref() {
+        match method.name().text() {
             "write" if args.len() == 1 && args[0].kind() != SyntaxKind::SpreadElement => {
                 let data = self.expected_expression(args[0], Type::String)?;
                 Ok(Some(Expr::LibCall {
@@ -472,7 +472,7 @@ impl Lowerer<'_> {
         for property in options.properties() {
             if property.kind() == SyntaxKind::ShorthandPropertyAssignment {
                 if matches!(
-                    property.name().text().as_ref(),
+                    property.name().text(),
                     "cwd" | "env" | "timeout" | "killSignal" | "maxBuffer"
                 ) {
                     continue;
@@ -502,7 +502,7 @@ impl Lowerer<'_> {
                     if value.kind() != SyntaxKind::StringLiteral {
                         return Err(self.refuse(value, "spawnSync requires literal encoding"));
                     }
-                    match value.text().as_ref() {
+                    match value.text() {
                         "utf8" | "utf-8" => utf8 = true,
                         "buffer" => buffer = true,
                         _ => return Err(self.refuse(value, "spawnSync encoding is not ported")),
@@ -1044,7 +1044,7 @@ impl Lowerer<'_> {
             }));
         }
         if matches!(self.ty(receiver), Ok(Type::Child)) {
-            if matches!(name.as_ref(), "stdin" | "stdout" | "stderr") {
+            if matches!(name, "stdin" | "stdout" | "stderr") {
                 let child = self.native_child_receiver(receiver)?;
                 return Ok(Some(Expr::LibCall {
                     r#fn: format!("child.{name}"),
@@ -1069,7 +1069,7 @@ impl Lowerer<'_> {
             }
             let child = self.native_child_receiver(receiver)?;
             let checked = self.ty(node)?;
-            let result = match name.as_ref() {
+            let result = match name {
                 "exitCode" => self
                     .intern_union(vec![Type::F64, Type::Null])
                     .expect("child exit code union"),

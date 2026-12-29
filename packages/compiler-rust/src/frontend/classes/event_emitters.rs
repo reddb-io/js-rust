@@ -42,11 +42,7 @@ impl Lowerer<'_> {
         let name = member.name().text();
         let methods = (0..self.classes.definitions.len())
             .filter(|index| self.classes.subclass_at(*index, CLASS))
-            .filter_map(|index| {
-                self.classes
-                    .method(index, name)
-                    .map(|(owner, method)| (owner, method))
-            })
+            .filter_map(|index| self.classes.method(index, name))
             .collect::<Vec<_>>();
         let mut seen = std::collections::HashSet::new();
         for (owner, method) in methods {

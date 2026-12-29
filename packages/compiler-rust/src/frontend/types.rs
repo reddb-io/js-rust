@@ -904,9 +904,11 @@ impl Lowerer<'_> {
                     self.checker.type_to_string(checked)
                 );
             }
-            let identifier = (node.kind() == SyntaxKind::Identifier)
-                .then(|| format!("; identifier: {}", node.text()))
-                .unwrap_or_default();
+            let identifier = if node.kind() == SyntaxKind::Identifier {
+                format!("; identifier: {}", node.text())
+            } else {
+                Default::default()
+            };
             self.refuse(
                 node,
                 &format!("type has no representation in the first native IR subset{identifier}"),
@@ -1154,7 +1156,7 @@ impl Lowerer<'_> {
         match kind(self, source) {
             Some(initial @ ("set" | "map")) => self
                 .syntax
-                .assignments(scope, &name.text())
+                .assignments(scope, name.text())
                 .into_iter()
                 .any(|assignment| {
                     self.symbol(primitives::primitive_source(assignment.left())) == symbol
@@ -1196,7 +1198,7 @@ impl Lowerer<'_> {
         if let Some(kind) = kind(self, initializer) {
             classes.insert(kind);
         }
-        for assignment in self.syntax.assignments(scope, &name.text()) {
+        for assignment in self.syntax.assignments(scope, name.text()) {
             if self.symbol(primitives::primitive_source(assignment.left())) == symbol
                 && let Some(kind) = kind(self, assignment.right())
             {

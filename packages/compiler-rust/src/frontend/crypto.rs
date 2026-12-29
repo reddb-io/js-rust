@@ -66,7 +66,7 @@ impl Lowerer<'_> {
             return Err(self.refuse(node, "native Sign methods do not accept spread arguments"));
         }
         let sign = self.expected_expression(member.expression(), Type::CryptoSign)?;
-        match member.name().text().as_ref() {
+        match member.name().text() {
             "update" if args.len() == 1 => {
                 let bytes = matches!(self.ty(args[0]), Ok(Type::Bytes { .. }));
                 let data = self.expected_expression(
@@ -182,7 +182,7 @@ impl Lowerer<'_> {
             return Err(self.refuse(node, "native hash methods require exactly one argument"));
         }
         let hash = self.expected_expression(member.expression(), Type::CryptoHash)?;
-        match member.name().text().as_ref() {
+        match member.name().text() {
             "update" => {
                 let mut hash = self.crypto_hash_update(hash, arguments[0])?;
                 if let Expr::LibCall { loc, .. } = &mut hash {

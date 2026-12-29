@@ -124,7 +124,7 @@ impl Observed {
             let member = parent.name().text();
             if require {
                 self.records = true;
-                self.exports |= match member.as_ref() {
+                self.exports |= match member {
                     "resolve" | "extensions" => false,
                     "main" => {
                         !only_tested(parent)
@@ -135,7 +135,7 @@ impl Observed {
                 };
             } else if member != "exports" {
                 self.records |= matches!(
-                    member.as_ref(),
+                    member,
                     "id" | "path"
                         | "filename"
                         | "loaded"

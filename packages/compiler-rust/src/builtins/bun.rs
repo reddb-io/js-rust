@@ -79,7 +79,7 @@ pub(super) fn apis() -> Vec<Api> {
         "connect",
         Lowering::Special,
         vec![Builtin {
-            ir: "bun.connect".into(),
+            ir: "bun.connect",
             args: vec![
                 Type::String,
                 Type::F64,

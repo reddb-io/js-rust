@@ -56,6 +56,8 @@ fn static_super_initializer(node: Node) -> bool {
         .all(|operand| direct_static_super(*operand) || !static_methods::reads_super(*operand))
 }
 
+type LexicalCapture = (u32, Node, Type);
+
 #[derive(Clone)]
 struct Definition {
     node: Node,
@@ -66,7 +68,7 @@ struct Definition {
     resolving: bool,
     signature: Option<Vec<Param>>,
     token: Option<Local>,
-    captures: Vec<(u32, Node, Type)>,
+    captures: Vec<LexicalCapture>,
 }
 
 /// Classes in declaration order. A name never changes once it is registered.
@@ -521,7 +523,7 @@ impl ClassGraph {
     pub(in crate::frontend) fn lexical_method_captures(
         &self,
         method: Node,
-    ) -> Option<(String, Vec<(u32, Node, Type)>)> {
+    ) -> Option<(String, Vec<LexicalCapture>)> {
         self.definitions
             .iter()
             .find(|definition| definition.node == method.parent())
@@ -1627,7 +1629,7 @@ impl Lowerer<'_> {
                         {
                             let specifier = specifier.text();
                             let member = declaration.property_name_or_name().text();
-                            let class = match (specifier.as_ref(), member) {
+                            let class = match (specifier, member) {
                                 ("console" | "node:console", "Console") => {
                                     Some(node_console::CLASS)
                                 }
@@ -2026,7 +2028,7 @@ impl Lowerer<'_> {
                     current: Node,
                     class: Node,
                     enclosing_only: bool,
-                    captures: &mut Vec<(u32, Node, Type)>,
+                    captures: &mut Vec<LexicalCapture>,
                 ) {
                     // A property name is a descriptor lookup, not a lexical
                     // read. In particular, `this.method()` inside a
@@ -3083,9 +3085,11 @@ impl Lowerer<'_> {
                     {
                         let left = node.left();
                         let right = receivers::reference_node(node.right());
-                        let source_symbol = (right.kind() == SyntaxKind::Identifier)
-                            .then(|| lowerer.symbol(right))
-                            .unwrap_or(0);
+                        let source_symbol = if right.kind() == SyntaxKind::Identifier {
+                            lowerer.symbol(right)
+                        } else {
+                            0
+                        };
                         if left.kind() == SyntaxKind::PropertyAccessExpression
                             && left.expression().kind() == SyntaxKind::ThisKeyword
                             && left.name().text() == name

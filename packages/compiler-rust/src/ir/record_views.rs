@@ -198,14 +198,14 @@ fn view_pairs_with_mode(
     fn field_view_compatible_inner(
         source: &Type,
         target: &Type,
-        records: &[Record],
-        unions: &[Union],
         depth: usize,
         allow_callback_width: bool,
         allow_optional_widening: bool,
         active: &mut Vec<(Type, Type)>,
         checks: &mut ViewChecks<'_>,
     ) -> bool {
+        let records = checks.records;
+        let unions = checks.unions;
         if source == target {
             return true;
         }
@@ -290,8 +290,6 @@ fn view_pairs_with_mode(
                 return field_view_compatible_inner(
                     source_inner,
                     target_inner,
-                    records,
-                    unions,
                     depth + 1,
                     allow_callback_width,
                     allow_optional_widening,
@@ -306,8 +304,6 @@ fn view_pairs_with_mode(
                     field_view_compatible_inner(
                         source_arm,
                         target,
-                        records,
-                        unions,
                         depth + 1,
                         allow_callback_width,
                         allow_optional_widening,
@@ -344,8 +340,6 @@ fn view_pairs_with_mode(
                         || field_view_compatible_inner(
                             source_elem,
                             target_elem,
-                            records,
-                            unions,
                             depth + 1,
                             allow_callback_width,
                             allow_optional_widening,
@@ -380,8 +374,6 @@ fn view_pairs_with_mode(
                         field_view_compatible_inner(
                             target,
                             source,
-                            records,
-                            unions,
                             depth + 1,
                             allow_callback_width,
                             allow_optional_widening,
@@ -396,8 +388,6 @@ fn view_pairs_with_mode(
                     || field_view_compatible_inner(
                         source_ret,
                         target_ret,
-                        records,
-                        unions,
                         depth + 1,
                         allow_callback_width,
                         allow_optional_widening,
@@ -499,8 +489,6 @@ fn view_pairs_with_mode(
                         field_view_compatible_inner(
                             source,
                             arm,
-                            records,
-                            unions,
                             depth + 1,
                             allow_callback_width,
                             allow_optional_widening,
@@ -552,8 +540,6 @@ fn view_pairs_with_mode(
                             field_view_compatible_inner(
                                 &field.r#type,
                                 &other.r#type,
-                                records,
-                                unions,
                                 depth + 1,
                                 allow_callback_width,
                                 allow_optional_widening,
@@ -564,8 +550,6 @@ fn view_pairs_with_mode(
                         && field_view_compatible_inner(
                             &field.r#type,
                             target_index,
-                            records,
-                            unions,
                             depth + 1,
                             allow_callback_width,
                             allow_optional_widening,
@@ -605,8 +589,6 @@ fn view_pairs_with_mode(
                             field_view_compatible_inner(
                                 &field.r#type,
                                 &other.r#type,
-                                records,
-                                unions,
                                 depth + 1,
                                 allow_callback_width,
                                 allow_optional_widening,
@@ -618,8 +600,6 @@ fn view_pairs_with_mode(
                 && field_view_compatible_inner(
                     source_index,
                     target_index,
-                    records,
-                    unions,
                     depth + 1,
                     allow_callback_width,
                     allow_optional_widening,
@@ -629,8 +609,6 @@ fn view_pairs_with_mode(
                 && field_view_compatible_inner(
                     target_index,
                     source_index,
-                    records,
-                    unions,
                     depth + 1,
                     allow_callback_width,
                     allow_optional_widening,
@@ -673,8 +651,6 @@ fn view_pairs_with_mode(
                 return field_view_compatible_inner(
                     source_index,
                     target_index,
-                    records,
-                    unions,
                     depth + 1,
                     allow_callback_width,
                     allow_optional_widening,
@@ -706,8 +682,6 @@ fn view_pairs_with_mode(
                     field_view_compatible_inner(
                         &field.r#type,
                         index,
-                        records,
-                        unions,
                         depth + 1,
                         allow_callback_width,
                         allow_optional_widening,
@@ -741,8 +715,6 @@ fn view_pairs_with_mode(
                     field_view_compatible_inner(
                         index,
                         &field.r#type,
-                        records,
-                        unions,
                         depth + 1,
                         allow_callback_width,
                         allow_optional_widening,
@@ -806,8 +778,6 @@ fn view_pairs_with_mode(
                         Some(source_field) => field_view_compatible_inner(
                             &source_field.r#type,
                             &target_field.r#type,
-                            records,
-                            unions,
                             depth + 1,
                             allow_callback_width,
                             allow_optional_widening,
@@ -864,8 +834,6 @@ fn view_pairs_with_mode(
                             field_view_compatible_inner(
                                 source_arm,
                                 target_arm,
-                                records,
-                                unions,
                                 depth + 1,
                                 allow_callback_width,
                                 allow_optional_widening,
@@ -1026,8 +994,6 @@ fn view_pairs_with_mode(
         let result = field_view_compatible_inner(
             source,
             target,
-            checks.records,
-            checks.unions,
             0,
             allow_callback_width,
             allow_optional_widening,

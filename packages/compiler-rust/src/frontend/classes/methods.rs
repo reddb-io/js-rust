@@ -943,7 +943,7 @@ impl Lowerer<'_> {
             || !self
                 .classes
                 .prototype_names
-                .contains_key(&*member.name().text())
+                .contains_key(member.name().text())
         {
             return false;
         }
@@ -961,7 +961,7 @@ impl Lowerer<'_> {
         };
         self.classes
             .definition_index_for_name(&class_name)
-            .is_some_and(|index| self.classes.replaced_method(index, &member.name().text()))
+            .is_some_and(|index| self.classes.replaced_method(index, member.name().text()))
     }
 
     /// Request the erased form of every declaration that a call through the
@@ -1285,9 +1285,11 @@ impl Lowerer<'_> {
             if !matches!(ty, Some(Type::Dyn)) {
                 return Ok(None);
             }
-            let receiver_symbol = (receiver.kind() == SyntaxKind::Identifier)
-                .then(|| self.symbol(receiver))
-                .unwrap_or(0);
+            let receiver_symbol = if receiver.kind() == SyntaxKind::Identifier {
+                self.symbol(receiver)
+            } else {
+                0
+            };
             if receiver_symbol != 0 && self.data_bindings.contains(&receiver_symbol) {
                 // Native host/data handles deliberately retain a dynamic
                 // owning identity. A coincidentally unique source-class method

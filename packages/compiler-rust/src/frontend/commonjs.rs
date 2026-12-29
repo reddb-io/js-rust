@@ -463,7 +463,7 @@ struct ExportDemandEdge {
 impl Lowerer<'_> {
     pub(super) fn commonjs_path_global(&self, node: Node) -> Option<String> {
         if node.kind() != SyntaxKind::Identifier
-            || !matches!(node.text().as_ref(), "__filename" | "__dirname")
+            || !matches!(node.text(), "__filename" | "__dirname")
             || self.commonjs_file_index(&self.file).is_none()
         {
             return None;
@@ -524,7 +524,7 @@ impl Lowerer<'_> {
         let mut scope = node.parent();
         while !scope.is_nil() {
             if scope.kind() == SyntaxKind::Block
-                && let Some(name) = self.syntax.lexical_declaration(scope, &node.text())
+                && let Some(name) = self.syntax.lexical_declaration(scope, node.text())
             {
                 return Some(self.checker.get_symbol_at_location(name, false));
             }

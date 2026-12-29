@@ -112,15 +112,14 @@ pub(crate) fn strip_option() -> &'static str {
 
 pub(crate) fn compile(
     source: String,
-    owners: Vec<Owner>,
+    stage: Stage,
     entry: &Path,
     work: &Path,
-    uses_runtime: bool,
     release: bool,
     limit: usize,
     compact: bool,
 ) -> Result<PathBuf, String> {
-    let plan = split::partition(&source, limit, &owners, compact)
+    let plan = split::partition(&source, limit, &stage.ranges, compact)
         .map_err(|e| format!("JSRN9001: crate partition: {e}"))?;
     let sqlite = source.contains("runtime::sqlite_");
     drop(source);
@@ -143,7 +142,7 @@ pub(crate) fn compile(
     let mut shared = String::from("ryu-js=\"=1.0.2\"\n");
     let mut patches = String::new();
     let mut lock_seed = Vec::new();
-    if uses_runtime {
+    if stage.uses_runtime {
         let runtime = fs::canonicalize(runtime).map_err(|e| e.to_string())?;
         let features = if sqlite {
             ", features=[\"sqlite\"]"

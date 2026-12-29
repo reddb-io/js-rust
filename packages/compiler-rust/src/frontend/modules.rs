@@ -850,9 +850,11 @@ impl ModulePlan {
                 continue;
             }
             let target = resolved_dynamic_target(file, specifier);
-            let target_path = (!target.is_nil())
-                .then(|| source_file_info(target).file_name.to_string())
-                .unwrap_or_default();
+            let target_path = if !target.is_nil() {
+                source_file_info(target).file_name.to_string()
+            } else {
+                Default::default()
+            };
             if target_path.ends_with(".json") && call.arguments().len() == 2 {
                 self.dynamic_commonjs
                     .insert(declarations::Key::of(call), target);
@@ -1094,9 +1096,11 @@ impl ModulePlan {
                     target = program::get_source_file(&path_for_frontend(&candidate));
                 }
             }
-            let target_path = (!target.is_nil())
-                .then(|| source_file_info(target).file_name.to_string())
-                .unwrap_or_default();
+            let target_path = if !target.is_nil() {
+                source_file_info(target).file_name.to_string()
+            } else {
+                Default::default()
+            };
             if !target.is_nil()
                 && target.kind() == SyntaxKind::SourceFile
                 && !is_declaration(&target_path)

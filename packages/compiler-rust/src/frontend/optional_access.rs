@@ -9,34 +9,6 @@ pub(super) fn is_access(node: Node) -> bool {
         )
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn optional_class_accessor_call_is_still_refused() {
-        std::thread::Builder::new()
-            .stack_size(32 * 1024 * 1024)
-            .spawn(|| {
-                let input = std::fs::canonicalize(
-                    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../tests/fixtures/optional-class-callback/getter.ts"),
-                )
-                .unwrap();
-                let work = tempfile::Builder::new()
-                    .prefix("js-rust-optional-getter-")
-                    .tempdir()
-                    .unwrap();
-                let error = match crate::frontend::lower(&input, work.path(), None, false) {
-                    Ok(_) => panic!("optional accessor calls need a single live getter read"),
-                    Err(error) => error,
-                };
-                assert!(error.contains("optional call onEvict requires"), "{error}");
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-}
-
 impl Lowerer<'_> {
     pub(super) fn live_member_receiver(&mut self, node: Node, value: Expr) -> Expr {
         let source_node = receivers::reference_node(node);
@@ -1574,7 +1546,7 @@ impl Lowerer<'_> {
     fn optional_member(&mut self, node: Node, receiver: Expr) -> Result<Expr, String> {
         if receiver.ty() == Type::Child && node.kind() == SyntaxKind::PropertyAccessExpression {
             let member = node.name().text();
-            let result = match member.as_ref() {
+            let result = match member {
                 "stdin" | "stdout" | "stderr" => Some(Type::Dyn),
                 "pid" => self.intern_union(vec![Type::F64, Type::Undefined]),
                 "exitCode" => self.intern_union(vec![Type::F64, Type::Null]),
@@ -1598,10 +1570,7 @@ impl Lowerer<'_> {
         };
         if matches!(receiver.ty(), Type::F64 | Type::Dyn)
             && node.kind() == SyntaxKind::PropertyAccessExpression
-            && matches!(
-                node.name().text().as_ref(),
-                "refresh" | "unref" | "ref" | "hasRef"
-            )
+            && matches!(node.name().text(), "refresh" | "unref" | "ref" | "hasRef")
             && (self.timer_callable_value(node) || self.timer_method_symbol(method_symbol))
         {
             let receiver = self.coerce(receiver, Type::F64, node)?;
@@ -1741,5 +1710,33 @@ impl Lowerer<'_> {
             r#type: result_type,
             loc: self.loc(node),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn optional_class_accessor_call_is_still_refused() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let input = std::fs::canonicalize(
+                    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../tests/fixtures/optional-class-callback/getter.ts"),
+                )
+                .unwrap();
+                let work = tempfile::Builder::new()
+                    .prefix("js-rust-optional-getter-")
+                    .tempdir()
+                    .unwrap();
+                let error = match crate::frontend::lower(&input, work.path(), None, false) {
+                    Ok(_) => panic!("optional accessor calls need a single live getter read"),
+                    Err(error) => error,
+                };
+                assert!(error.contains("optional call onEvict requires"), "{error}");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

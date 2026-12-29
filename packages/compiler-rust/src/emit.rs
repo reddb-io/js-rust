@@ -1395,10 +1395,7 @@ fn simple_await_local(function: &Function) -> Option<SimpleAwaitLocal<'_>> {
                     | "console.error.format"
                     | "console.log.spread"
                     | "console.error.spread"
-            ) && args.iter().all(|arg| collect(arg, &mut refs)) =>
-            {
-                ()
-            }
+            ) && args.iter().all(|arg| collect(arg, &mut refs)) => {}
             Stmt::Expression {
                 expr: Expr::LibCall { r#fn, args, .. },
                 ..
@@ -1412,10 +1409,7 @@ fn simple_await_local(function: &Function) -> Option<SimpleAwaitLocal<'_>> {
                 }
             }
             Stmt::RecordSet { obj, value, .. }
-                if collect(obj, &mut refs) && collect(value, &mut refs) =>
-            {
-                ()
-            }
+                if collect(obj, &mut refs) && collect(value, &mut refs) => {}
             _ => return None,
         }
     }
@@ -2020,10 +2014,11 @@ fn expr(value: &Expr, function: &Function, module: &Emission<'_>) -> String {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            let source = module.records[*shape_id]
-                .tuple
-                .then_some("source: None, ")
-                .unwrap_or("");
+            let source = if module.records[*shape_id].tuple {
+                "source: None, "
+            } else {
+                ""
+            };
             format!("runtime::Gc::new(R{shape_id} {{ {source}own_keys: vec![{keys}], {fields} }})")
         }
         Expr::RecordLit { .. } => unreachable!("IR validated"),

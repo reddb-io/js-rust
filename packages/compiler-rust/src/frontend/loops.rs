@@ -436,13 +436,13 @@ impl Lowerer<'_> {
         ) {
             return false;
         }
-        Self::contains_labeled_break(statement, &node.label().text())
+        Self::contains_labeled_break(statement, node.label().text())
     }
 
     fn contains_labeled_break(node: Node, label: &str) -> bool {
         if node.kind() == SyntaxKind::BreakStatement
             && !node.label().is_nil()
-            && &*node.label().text() == label
+            && node.label().text() == label
         {
             return true;
         }

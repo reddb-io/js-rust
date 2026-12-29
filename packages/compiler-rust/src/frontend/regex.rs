@@ -39,41 +39,6 @@ fn split_pattern_without_captures(pattern: &[u8], unicode_sets: bool) -> bool {
     !escaped && class_depth == 0 && group_depth == 0
 }
 
-#[cfg(test)]
-mod tests {
-    use super::split_pattern_without_captures;
-
-    #[test]
-    fn split_pattern_distinguishes_assertions_from_captures() {
-        for pattern in [
-            r",(?=\s*[a-zA-Z0-9_-]+=)",
-            r"(?:a|(?=b)c)",
-            r"(?<!x)(?:y)(?!z)",
-            r"[()]+\(x\)",
-        ] {
-            assert!(
-                split_pattern_without_captures(pattern.as_bytes(), false),
-                "{pattern}"
-            );
-        }
-        for pattern in [
-            r"(a)",
-            r"(?:a(b))",
-            r"(?=(a))",
-            r"(?<name>a)",
-            r"(?:a",
-            r"(?:a))",
-        ] {
-            assert!(
-                !split_pattern_without_captures(pattern.as_bytes(), false),
-                "{pattern}"
-            );
-        }
-        assert!(split_pattern_without_captures(br"[[a-z]--[()]]", true));
-        assert!(!split_pattern_without_captures(br"[[a-z]--[()]](x)", true));
-    }
-}
-
 impl Lowerer<'_> {
     // TypeScript gives split() a string[] result even for alternatives with
     // nonparticipating captures. Preserve these slots through inferred bindings.
@@ -773,4 +738,39 @@ pub(super) fn never_reassigned(declaration: Node) -> bool {
         found
     }
     !written(get_source_file_of_node(declaration), &text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_pattern_without_captures;
+
+    #[test]
+    fn split_pattern_distinguishes_assertions_from_captures() {
+        for pattern in [
+            r",(?=\s*[a-zA-Z0-9_-]+=)",
+            r"(?:a|(?=b)c)",
+            r"(?<!x)(?:y)(?!z)",
+            r"[()]+\(x\)",
+        ] {
+            assert!(
+                split_pattern_without_captures(pattern.as_bytes(), false),
+                "{pattern}"
+            );
+        }
+        for pattern in [
+            r"(a)",
+            r"(?:a(b))",
+            r"(?=(a))",
+            r"(?<name>a)",
+            r"(?:a",
+            r"(?:a))",
+        ] {
+            assert!(
+                !split_pattern_without_captures(pattern.as_bytes(), false),
+                "{pattern}"
+            );
+        }
+        assert!(split_pattern_without_captures(br"[[a-z]--[()]]", true));
+        assert!(!split_pattern_without_captures(br"[[a-z]--[()]](x)", true));
+    }
 }

@@ -246,6 +246,8 @@ struct Signature {
     return_type: Type,
 }
 
+type HelperNames = HashMap<(String, Vec<Type>, Type), String>;
+
 struct Lowerer<'a> {
     diagnostic_errors: Option<Vec<String>>,
     profile_dispatchers: HashMap<usize, u32>,
@@ -285,7 +287,7 @@ struct Lowerer<'a> {
     caught_aliases: HashMap<u32, Local>,
     lifted: Snapshot<LiftedFunctions>,
     next_closure: usize,
-    helpers: Snapshot<HashMap<(String, Vec<Type>, Type), String>>,
+    helpers: Snapshot<HelperNames>,
     /// Helpers behind `new value(...)`: their argument count, or `None` when
     /// the arguments arrive as one list.
     dynamic_constructors: Snapshot<Vec<(String, Option<usize>, Node)>>,
@@ -443,7 +445,7 @@ impl LiftedFunctions {
     fn take(&mut self) -> Vec<Function> {
         std::mem::take(&mut self.0)
             .into_iter()
-            .map(|function| std::sync::Arc::unwrap_or_clone(function))
+            .map(std::sync::Arc::unwrap_or_clone)
             .collect()
     }
 }
@@ -1248,9 +1250,7 @@ impl<'a> Lowerer<'a> {
         } else {
             None
         };
-        let Some((module, member)) = binding else {
-            return None;
-        };
+        let (module, member) = binding?;
         builtins::source(module, &member)
             .is_some_and(|api| {
                 !api.operations.is_empty()
@@ -1375,7 +1375,7 @@ impl<'a> Lowerer<'a> {
         }
         let member = call.expression();
         member.kind() == SyntaxKind::PropertyAccessExpression
-            && matches!(member.name().text().as_ref(), "pop" | "shift")
+            && matches!(member.name().text(), "pop" | "shift")
             && matches!(self.ty(member.expression()), Ok(Type::Array { .. }))
     }
 
@@ -1647,7 +1647,7 @@ impl<'a> Lowerer<'a> {
             }));
         }
         if module == "fs/promises" && api.lowering == builtins::Lowering::Special {
-            return self.fs_promise_function_value(node, &member);
+            return self.fs_promise_function_value(node, member);
         }
         if matches!(
             api.lowering,
@@ -2828,10 +2828,9 @@ impl<'a> Lowerer<'a> {
                     | "setImmediate"
                     | "clearImmediate"
             )
+            && let Some(value) = self.timer_call_named(node, member)?
         {
-            if let Some(value) = self.timer_call_named(node, member)? {
-                return Ok(value);
-            }
+            return Ok(value);
         }
         // Maintainer decision (2026-11-29): `node:http2` has no native port;
         // its calls (grpc-js's `http2.connect`) compile, evaluate their
@@ -3086,7 +3085,7 @@ impl<'a> Lowerer<'a> {
             while values.len() < 4 {
                 values.push(self.coerce(
                     Expr::UnitLit {
-                        unit: "undefined".into(),
+                        unit: "undefined",
                         r#type: Type::Undefined,
                         loc: self.loc(node),
                     },
@@ -3945,17 +3944,19 @@ impl<'a> Lowerer<'a> {
                 r#type: self.parameter_type(param, ty)?,
             });
         }
-        if !unpack_rest && !rest && parameter_abi::is_javascript(node) {
-            if let Some(hint) = &declared {
-                for index in parameters.len()..hint.params.len() {
-                    // JavaScript evaluates all supplied arguments even when the
-                    // implementation has no corresponding formal parameter.
-                    params.push(Param {
-                        local_id: format!("p{index}"),
-                        name: format!("unused_argument{index}"),
-                        r#type: Type::Dyn,
-                    });
-                }
+        if !unpack_rest
+            && !rest
+            && parameter_abi::is_javascript(node)
+            && let Some(hint) = &declared
+        {
+            for index in parameters.len()..hint.params.len() {
+                // JavaScript evaluates all supplied arguments even when the
+                // implementation has no corresponding formal parameter.
+                params.push(Param {
+                    local_id: format!("p{index}"),
+                    name: format!("unused_argument{index}"),
+                    r#type: Type::Dyn,
+                });
             }
         }
         if unpack_rest {
@@ -6146,7 +6147,7 @@ impl<'a> Lowerer<'a> {
             SyntaxKind::Identifier if commonjs::ambient(self.checker, owner) => owner.text(),
             SyntaxKind::PropertyAccessExpression
                 if owner.expression().kind() == SyntaxKind::Identifier
-                    && matches!(&*owner.expression().text(), "globalThis" | "global")
+                    && matches!(owner.expression().text(), "globalThis" | "global")
                     && commonjs::ambient(self.checker, owner.expression()) =>
             {
                 owner.name().text()
@@ -6713,10 +6714,7 @@ impl<'a> Lowerer<'a> {
                 // ported; construction throws JSR1031 when it runs.
                 let callee = node.expression();
                 if callee.kind() == SyntaxKind::Identifier
-                    && matches!(
-                        callee.text().as_ref(),
-                        "CompressionStream" | "DecompressionStream"
-                    )
+                    && matches!(callee.text(), "CompressionStream" | "DecompressionStream")
                 {
                     let symbol = self.checker.get_symbol_at_location(callee, false);
                     let ambient = symbol.0 != 0
@@ -6818,7 +6816,7 @@ impl<'a> Lowerer<'a> {
                     let symbol = self.symbol(node.expression());
                     let ambient_global = self.ambient_reference(symbol);
                     if ambient_global {
-                        if !parameter_abi::is_javascript(node) && node.arguments().len() != 0 {
+                        if !parameter_abi::is_javascript(node) && !node.arguments().is_empty() {
                             return Err(self.refuse(
                                 node,
                                 "FormData construction from a form element is not ported",
@@ -6850,7 +6848,7 @@ impl<'a> Lowerer<'a> {
                                 self.expected_expression(argument, Type::Dyn)?
                             } else {
                                 let value = Expr::UnitLit {
-                                    unit: "undefined".into(),
+                                    unit: "undefined",
                                     r#type: Type::Undefined,
                                     loc: loc.clone(),
                                 };
@@ -6885,7 +6883,7 @@ impl<'a> Lowerer<'a> {
                             .collect::<Result<Vec<_>, _>>()?;
                         if args.len() == 2 {
                             let value = Expr::UnitLit {
-                                unit: "undefined".into(),
+                                unit: "undefined",
                                 r#type: Type::Undefined,
                                 loc: loc.clone(),
                             };
@@ -6913,7 +6911,7 @@ impl<'a> Lowerer<'a> {
                         }
                         let source = if node.arguments().is_empty() {
                             let value = Expr::UnitLit {
-                                unit: "undefined".into(),
+                                unit: "undefined",
                                 r#type: Type::Undefined,
                                 loc: loc.clone(),
                             };
@@ -8016,7 +8014,7 @@ impl<'a> Lowerer<'a> {
                 // its prototype, so the check is false.
                 if ambient_global
                     && matches!(
-                        node.text().as_ref(),
+                        node.text(),
                         "CompressionStream" | "DecompressionStream" | "CryptoKey"
                     )
                 {
@@ -8611,7 +8609,7 @@ impl<'a> Lowerer<'a> {
                 // web-stream adapters throw JSR1031 when they run.
                 let callee = node.expression();
                 if callee.kind() == SyntaxKind::PropertyAccessExpression
-                    && matches!(callee.name().text().as_ref(), "fromWeb" | "toWeb")
+                    && matches!(callee.name().text(), "fromWeb" | "toWeb")
                     && callee.expression().kind() == SyntaxKind::Identifier
                 {
                     let symbol = self.native_symbol(callee.expression());
@@ -8983,7 +8981,7 @@ impl<'a> Lowerer<'a> {
                         }
                     }
                     if matches!(receiver_type, Some(Type::Dyn))
-                        && Self::supported_array_method(&member.name().text())
+                        && Self::supported_array_method(member.name().text())
                     {
                         // In unannotated JavaScript the checker can leave a
                         // fluent intermediate as `any` even though lowering
@@ -9851,6 +9849,19 @@ impl<'a> Lowerer<'a> {
     }
 }
 
+/// `["x", "y"] as const`: an array literal whose elements cannot change.
+fn const_asserted_array(initializer: Node) -> bool {
+    let mut node = initializer;
+    while !node.is_nil() && node.kind() == SyntaxKind::ParenthesizedExpression {
+        node = node.expression();
+    }
+    !node.is_nil()
+        && node.kind() == SyntaxKind::AsExpression
+        && node.type_().text() == "const"
+        && primitives::primitive_source(node.expression()).kind()
+            == SyntaxKind::ArrayLiteralExpression
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9879,17 +9890,4 @@ mod tests {
             "//server/share/entry.ts"
         );
     }
-}
-
-/// `["x", "y"] as const`: an array literal whose elements cannot change.
-fn const_asserted_array(initializer: Node) -> bool {
-    let mut node = initializer;
-    while !node.is_nil() && node.kind() == SyntaxKind::ParenthesizedExpression {
-        node = node.expression();
-    }
-    !node.is_nil()
-        && node.kind() == SyntaxKind::AsExpression
-        && node.type_().text() == "const"
-        && primitives::primitive_source(node.expression()).kind()
-            == SyntaxKind::ArrayLiteralExpression
 }

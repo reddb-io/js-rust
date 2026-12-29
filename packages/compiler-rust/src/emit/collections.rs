@@ -46,7 +46,7 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
         .unwrap();
     }
     out.push_str("_ => None } }\n");
-    write!(out, "fn native_map_cursor(owner: &NativeValue) -> Option<NativeMapCursor> {{ match owner {{ {cursors} _ => None }} }}\n").unwrap();
+    writeln!(out, "fn native_map_cursor(owner: &NativeValue) -> Option<NativeMapCursor> {{ match owner {{ {cursors} _ => None }} }}").unwrap();
     out.push_str(include_str!("collection_iterator_support.rs"));
     for ty in needed {
         let Type::Map { key, .. } = &ty else {

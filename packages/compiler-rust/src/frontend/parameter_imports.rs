@@ -152,7 +152,7 @@ pub(crate) fn parameter_import(call: Node) -> Option<ParameterImport> {
             && parameter.name().text() == name
             && parameter.dot_dot_dot_token().is_nil()
     })?;
-    if assigns(function.body(), &name) {
+    if assigns(function.body(), name) {
         return None;
     }
     Some(ParameterImport {

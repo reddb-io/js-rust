@@ -123,7 +123,7 @@ impl Lowerer<'_> {
                 return false;
             }
             let mut best = None;
-            find_local(root, root, node.text().as_ref(), node.pos(), &mut best);
+            find_local(root, root, node.text(), node.pos(), &mut best);
             declaration = best.unwrap_or(Node::NIL);
             if declaration.is_nil() {
                 return false;
@@ -1592,7 +1592,7 @@ impl Lowerer<'_> {
                     "native Number.toLocaleString requires a represented literal locale",
                 ));
             }
-            let r#fn = match locale.text().as_ref() {
+            let r#fn = match locale.text() {
                 "en-US" => "num.toLocaleStringEnUs",
                 "pt-BR" => "num.toLocaleStringPtBr",
                 _ => {

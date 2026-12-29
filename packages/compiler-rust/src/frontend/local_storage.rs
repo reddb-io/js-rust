@@ -466,23 +466,23 @@ impl Lowerer<'_> {
                 } else {
                     class.name()
                 };
-                if let Some(class_name) = self.source_class_name(binding) {
-                    if let Some(storage) = self.field_type(&class_name, node.name().text()) {
-                        let arrays = match storage {
-                            Type::Array { elem } => vec![*elem],
-                            Type::Union { union_id } => self.unions[union_id]
-                                .arms
-                                .iter()
-                                .filter_map(|arm| match arm {
-                                    Type::Array { elem } => Some((**elem).clone()),
-                                    _ => None,
-                                })
-                                .collect(),
-                            _ => Vec::new(),
-                        };
-                        if let [element] = arrays.as_slice() {
-                            return Some(element.clone());
-                        }
+                if let Some(class_name) = self.source_class_name(binding)
+                    && let Some(storage) = self.field_type(&class_name, node.name().text())
+                {
+                    let arrays = match storage {
+                        Type::Array { elem } => vec![*elem],
+                        Type::Union { union_id } => self.unions[union_id]
+                            .arms
+                            .iter()
+                            .filter_map(|arm| match arm {
+                                Type::Array { elem } => Some((**elem).clone()),
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    if let [element] = arrays.as_slice() {
+                        return Some(element.clone());
                     }
                 }
             }
@@ -899,16 +899,15 @@ impl Lowerer<'_> {
                     } else {
                         false
                     };
-                    let storage = if self.reassigned.opened.contains(&declaration) {
-                        Ok(Type::Dyn)
-                    } else if !raw_initializer.is_nil()
-                        && (self.inferred_nonnull_array_element(declaration)
-                            || self.inferred_nonnull_array_removal(declaration)
-                            || self.native_dynamic_result_call(raw_initializer)
-                            || self.intersection_receiver_call(raw_initializer)
-                            || self.native_weak_reference_constructor(raw_initializer)
-                            || self.erased_regex_exec(raw_initializer)
-                            || self.native_computed_symbol_result_call(raw_initializer))
+                    let storage = if self.reassigned.opened.contains(&declaration)
+                        || (!raw_initializer.is_nil()
+                            && (self.inferred_nonnull_array_element(declaration)
+                                || self.inferred_nonnull_array_removal(declaration)
+                                || self.native_dynamic_result_call(raw_initializer)
+                                || self.intersection_receiver_call(raw_initializer)
+                                || self.native_weak_reference_constructor(raw_initializer)
+                                || self.erased_regex_exec(raw_initializer)
+                                || self.native_computed_symbol_result_call(raw_initializer)))
                     {
                         Ok(Type::Dyn)
                     } else if let Some(symbol) = symbol_storage {

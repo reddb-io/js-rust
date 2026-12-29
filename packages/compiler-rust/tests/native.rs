@@ -555,11 +555,7 @@ fn warning_corpus_matches_node(name: &str) {
         .unwrap();
     success(&build);
     let normalize = |bytes: &[u8]| {
-        let text = String::from_utf8_lossy(bytes).replace(
-            "
-", "
-",
-        );
+        let text = String::from_utf8_lossy(bytes).replace("\r\n", "\n");
         let mut out = String::new();
         let mut rest = text.as_str();
         while let Some(start) = rest.find("(node:") {
@@ -1650,10 +1646,11 @@ fn dynamic_record_guards_observe_live_property_values() {
         assert_eq!(actual.stdout, expected.stdout, "{source}");
         assert_eq!(actual.stderr, expected.stderr, "{source}");
     }
-    for (name, diagnostic) in [(
-        "object-prototype.ts",
-        "Object.create currently requires exactly the null prototype",
-    )] {
+    {
+        let (name, diagnostic) = (
+            "object-prototype.ts",
+            "Object.create currently requires exactly the null prototype",
+        );
         let source = fixtures.join(name);
         success(&Command::new(oracle()).arg(&source).output().unwrap());
         let artifact = temp.path().join("refused.ir.json");
@@ -11936,7 +11933,8 @@ fn caught_exception_console_strings_use_the_native_value_boundary() {
 #[test]
 fn async_catch_continuations_are_shared_across_awaits_and_loops() {
     let temp = tempfile::tempdir().unwrap();
-    for case in ["5110-async-loop-catch.ts"] {
+    {
+        let case = "5110-async-loop-catch.ts";
         let input = root().join("tests/corpus").join(case);
         let target = binary(temp.path(), &format!("async-catch-{case}"));
         success(

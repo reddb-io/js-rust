@@ -74,7 +74,7 @@ impl Lowerer<'_> {
             });
             found
         }
-        !scope.is_nil() && computed_use(scope, &name.text())
+        !scope.is_nil() && computed_use(scope, name.text())
     }
 
     fn module_assignment_nodes(&mut self, node: Node, symbol: u32, out: &mut Vec<Node>) {
@@ -372,30 +372,25 @@ impl Lowerer<'_> {
                         .then(|| self.planned_argument_type(declaration.initializer()))
                         .flatten();
                         let element = name.parent();
-                        let mut storage = if self.reassigned.opened.contains(&element) {
-                            Ok(Type::Dyn)
-                        } else if self
-                            .commonjs
-                            .native_declarations
-                            .contains(&declarations::Key::of(declaration))
-                        {
-                            Ok(Type::Dyn)
-                        } else if name == declaration.name()
-                            && !declaration.initializer().is_nil()
-                            && (self.inferred_nonnull_array_element(declaration)
-                                || self.inferred_nonnull_array_removal(declaration)
-                                || self.is_proxy_new(primitives::primitive_source(
-                                    declaration.initializer(),
-                                ))
-                                || self.native_dynamic_result_call(declaration.initializer())
-                                || self.owning_function_result_call(declaration.initializer())
-                                || self.json_stringify_result(declaration.initializer())
-                                || self
-                                    .native_weak_reference_constructor(declaration.initializer())
-                                || self
-                                    .native_computed_symbol_result_call(declaration.initializer())
-                                || self.erased_regex_exec(declaration.initializer())
-                                || self.timer_optional_method_value(declaration.initializer()))
+                        let initializer = declaration.initializer();
+                        let mut storage = if self.reassigned.opened.contains(&element)
+                            || self
+                                .commonjs
+                                .native_declarations
+                                .contains(&declarations::Key::of(declaration))
+                            || (name == declaration.name()
+                                && !initializer.is_nil()
+                                && (self.inferred_nonnull_array_element(declaration)
+                                    || self.inferred_nonnull_array_removal(declaration)
+                                    || self
+                                        .is_proxy_new(primitives::primitive_source(initializer))
+                                    || self.native_dynamic_result_call(initializer)
+                                    || self.owning_function_result_call(initializer)
+                                    || self.json_stringify_result(initializer)
+                                    || self.native_weak_reference_constructor(initializer)
+                                    || self.native_computed_symbol_result_call(initializer)
+                                    || self.erased_regex_exec(initializer)
+                                    || self.timer_optional_method_value(initializer)))
                         {
                             Ok(Type::Dyn)
                         } else if let Some(symbol) = symbol_initializer {
@@ -480,7 +475,8 @@ impl Lowerer<'_> {
                                     // The table itself still has a precise native container:
                                     // retain each entry as an owning JavaScript value rather
                                     // than rejecting the whole module during pre-inventory.
-                                    let fallback = match initializer.kind() {
+
+                                    match initializer.kind() {
                                         SyntaxKind::ArrayLiteralExpression => Ok(Type::Array {
                                             elem: Box::new(Type::Dyn),
                                         }),
@@ -490,8 +486,7 @@ impl Lowerer<'_> {
                                         // dynamic object ABI.
                                         SyntaxKind::ObjectLiteralExpression => Ok(Type::Dyn),
                                         _ => Err(error),
-                                    };
-                                    fallback
+                                    }
                                 })
                             } else {
                                 storage

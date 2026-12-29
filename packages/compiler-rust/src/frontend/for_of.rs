@@ -36,22 +36,18 @@ fn loop_target(declaration: Node) -> Node {
     }
 }
 
-fn iteration_requires_close(body: &[Stmt], nested_break_targets: usize) -> bool {
+fn iteration_requires_close(body: &[Stmt]) -> bool {
     body.iter().any(|stmt| match stmt {
         // A return from any nested loop still leaves the containing function.
         Stmt::Return { .. } => true,
-        Stmt::While { body, .. } | Stmt::GeneratorForOf { body, .. } => {
-            iteration_requires_close(body, nested_break_targets + 1)
+        Stmt::While { body, .. } | Stmt::GeneratorForOf { body, .. } | Stmt::Block { body, .. } => {
+            iteration_requires_close(body)
         }
         Stmt::Switch { cases, .. } => cases
             .iter()
-            .any(|case| iteration_requires_close(&case.body, nested_break_targets + 1)),
-        Stmt::Block { body, .. } => iteration_requires_close(body, nested_break_targets),
+            .any(|case| iteration_requires_close(&case.body)),
         Stmt::If { then, else_, .. } => {
-            iteration_requires_close(then, nested_break_targets)
-                || else_
-                    .as_ref()
-                    .is_some_and(|body| iteration_requires_close(body, nested_break_targets))
+            iteration_requires_close(then) || else_.as_deref().is_some_and(iteration_requires_close)
         }
         Stmt::TryCatch {
             try_body,
@@ -59,13 +55,11 @@ fn iteration_requires_close(body: &[Stmt], nested_break_targets: usize) -> bool 
             finally_body,
             ..
         } => {
-            iteration_requires_close(try_body, nested_break_targets)
-                || catch_body
-                    .as_ref()
-                    .is_some_and(|body| iteration_requires_close(body, nested_break_targets))
+            iteration_requires_close(try_body)
+                || catch_body.as_deref().is_some_and(iteration_requires_close)
                 || finally_body
-                    .as_ref()
-                    .is_some_and(|body| iteration_requires_close(body, nested_break_targets))
+                    .as_deref()
+                    .is_some_and(iteration_requires_close)
         }
         _ => false,
     })
@@ -1181,7 +1175,7 @@ impl Lowerer<'_> {
                 loc: loc.clone(),
             });
         }
-        let returning = iteration_requires_close(&source_body, 0);
+        let returning = iteration_requires_close(&source_body);
         if returning && self.generator.is_some() {
             return Err(self.refuse(
                 node,

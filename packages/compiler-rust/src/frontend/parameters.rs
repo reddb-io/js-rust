@@ -47,37 +47,6 @@ impl Lowerer<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn generic_rest_with_unrepresentable_collection_remains_refused() {
-        std::thread::Builder::new()
-            .stack_size(32 * 1024 * 1024)
-            .spawn(|| {
-                let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/fixtures/generic-rest-pick");
-                for name in ["weak-map.ts", "set-inspection.ts"] {
-                    let input = std::fs::canonicalize(root.join(name)).unwrap();
-                    let work = tempfile::Builder::new()
-                        .prefix("js-rust-generic-rest-")
-                        .tempdir()
-                        .unwrap();
-                    let error = match crate::frontend::lower(&input, work.path(), None, false) {
-                        Ok(_) => panic!("{name}: generic rest must not silently erase collections"),
-                        Err(error) => error,
-                    };
-                    assert!(
-                        error.contains("generic source rest parameters"),
-                        "{name}: {error}"
-                    );
-                }
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-}
-
 /// Whether an identifier spells a property (`call.arguments`,
 /// `{ arguments: value }`, member and binding property names) instead of
 /// reading a binding. Shorthand `{ arguments }` reads the binding.
@@ -473,7 +442,7 @@ impl Lowerer<'_> {
         if node.kind() == SyntaxKind::CallExpression
             && node.expression().kind() == SyntaxKind::PropertyAccessExpression
             && matches!(
-                node.expression().name().text().as_ref(),
+                node.expression().name().text(),
                 "keys" | "entries" | "values"
             )
             && let Some(arg) = node.arguments().into_iter().next()
@@ -537,7 +506,7 @@ impl Lowerer<'_> {
         if node.kind() == SyntaxKind::CallExpression
             && node.expression().kind() == SyntaxKind::Identifier
             && matches!(
-                node.expression().text().as_ref(),
+                node.expression().text(),
                 "encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent"
             )
             && let Some(arg) = node.arguments().into_iter().next()
@@ -1330,5 +1299,36 @@ impl Lowerer<'_> {
                 .any(|arm| self.default_type_may_be_undefined(arm)),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn generic_rest_with_unrepresentable_collection_remains_refused() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/generic-rest-pick");
+                for name in ["weak-map.ts", "set-inspection.ts"] {
+                    let input = std::fs::canonicalize(root.join(name)).unwrap();
+                    let work = tempfile::Builder::new()
+                        .prefix("js-rust-generic-rest-")
+                        .tempdir()
+                        .unwrap();
+                    let error = match crate::frontend::lower(&input, work.path(), None, false) {
+                        Ok(_) => panic!("{name}: generic rest must not silently erase collections"),
+                        Err(error) => error,
+                    };
+                    assert!(
+                        error.contains("generic source rest parameters"),
+                        "{name}: {error}"
+                    );
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

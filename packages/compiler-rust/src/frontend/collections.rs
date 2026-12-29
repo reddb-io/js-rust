@@ -772,7 +772,7 @@ impl Lowerer<'_> {
             } else {
                 self.coerce(
                     Expr::UnitLit {
-                        unit: "undefined".into(),
+                        unit: "undefined",
                         r#type: Type::Undefined,
                         loc: self.loc(node),
                     },
@@ -785,7 +785,7 @@ impl Lowerer<'_> {
             } else {
                 self.coerce(
                     Expr::UnitLit {
-                        unit: "undefined".into(),
+                        unit: "undefined",
                         r#type: Type::Undefined,
                         loc: self.loc(node),
                     },

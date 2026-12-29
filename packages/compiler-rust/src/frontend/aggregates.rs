@@ -1049,9 +1049,7 @@ impl Lowerer<'_> {
                 result.push(arm);
                 return Some(());
             };
-            let Some(union) = this.unions.get(union_id) else {
-                return None;
-            };
+            let union = this.unions.get(union_id)?;
             if union.arms.is_empty() {
                 // A reserved recursive union is not complete enough to
                 // normalize yet. Keep its identity so the reservation can be
@@ -1092,7 +1090,7 @@ impl Lowerer<'_> {
                 })
             {
                 if **kept != **ret {
-                    *kept = Box::new(Type::Dyn);
+                    **kept = Type::Dyn;
                 }
                 continue;
             }
@@ -2992,7 +2990,7 @@ impl Lowerer<'_> {
                 .records
                 .get(source_id)
                 .zip(self.records.get(*target_id))
-                .map(|(source, target)| {
+                .and_then(|(source, target)| {
                     let mut changes = Vec::new();
                     for field in &target.fields {
                         match source.fields.iter().find(|old| old.name == field.name) {
@@ -3013,15 +3011,16 @@ impl Lowerer<'_> {
                     (!changes.is_empty())
                         .then(|| format!("; field changes: {}", changes.join(", ")))
                 })
-                .flatten()
                 .unwrap_or_default(),
             _ => String::new(),
         };
-        let identifier = (node.kind() == SyntaxKind::Identifier)
-            .then(|| format!("; identifier: {}", node.text()))
-            .unwrap_or_default();
-        let property_context = (node.kind() == SyntaxKind::PropertyAccessExpression)
-            .then(|| {
+        let identifier = if node.kind() == SyntaxKind::Identifier {
+            format!("; identifier: {}", node.text())
+        } else {
+            Default::default()
+        };
+        let property_context = if node.kind() == SyntaxKind::PropertyAccessExpression {
+            {
                 let parent = node.parent();
                 let grandparent = parent.parent();
                 let condition = (grandparent.kind() == SyntaxKind::ConditionalExpression)
@@ -3032,13 +3031,12 @@ impl Lowerer<'_> {
                         value.text().to_string(),
                         (value.kind() == SyntaxKind::PropertyAccessExpression)
                             .then(|| value.name().text().to_string()),
-                        (value.kind() == SyntaxKind::PropertyAccessExpression)
-                            .then(|| {
-                                (
-                                    value.expression().kind(),
-                                    value.expression().text().to_string(),
-                                )
-                            }),
+                        (value.kind() == SyntaxKind::PropertyAccessExpression).then(|| {
+                            (
+                                value.expression().kind(),
+                                value.expression().text().to_string(),
+                            )
+                        }),
                     )
                 });
                 format!(
@@ -3052,8 +3050,10 @@ impl Lowerer<'_> {
                         && grandparent.when_true() == parent,
                     condition_detail,
                 )
-            })
-            .unwrap_or_default();
+            }
+        } else {
+            Default::default()
+        };
         // A plain record entering a union of plain records: when exactly one
         // arm declares every source field and every other arm field accepts
         // undefined, that arm is the only representable shape. Convert through
@@ -4972,20 +4972,23 @@ impl Lowerer<'_> {
                     // a storage union of listener arities selects the arm that
                     // matches the literal's own parameter list.
                     let parameters = node.parameters().into_iter().collect::<Vec<_>>();
-                    let arity_matches = (!parameters
+                    let arity_matches = if !parameters
                         .iter()
-                        .any(|parameter| !parameter.dot_dot_dot_token().is_nil()))
-                    .then(|| {
-                        functions
-                            .iter()
-                            .filter(|function| {
-                                matches!(function, Type::Func { params, rest: false, .. }
+                        .any(|parameter| !parameter.dot_dot_dot_token().is_nil())
+                    {
+                        {
+                            functions
+                                .iter()
+                                .filter(|function| {
+                                    matches!(function, Type::Func { params, rest: false, .. }
                                     if params.len() == parameters.len())
-                            })
-                            .cloned()
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
+                                })
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        }
+                    } else {
+                        Default::default()
+                    };
                     let selected = if functions.len() == 1 {
                         functions.first().cloned()
                     } else if let [arm] = arity_matches.as_slice() {
@@ -5789,10 +5792,7 @@ impl Lowerer<'_> {
         }
         let contains_undefined = |ty: &Type| match ty {
             Type::Dyn | Type::Undefined => true,
-            Type::Union { union_id } => self.unions[*union_id]
-                .arms
-                .iter()
-                .any(|arm| *arm == Type::Undefined),
+            Type::Union { union_id } => self.unions[*union_id].arms.contains(&Type::Undefined),
             _ => false,
         };
         let mut scored = Vec::new();

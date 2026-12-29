@@ -217,32 +217,6 @@ fn implicit_type_packages(config: &Path) -> Vec<String> {
     }
 }
 
-#[cfg(test)]
-mod implicit_types_tests {
-    use super::*;
-
-    #[test]
-    fn nearest_installed_typescript_controls_ambient_discovery() {
-        let temp = tempfile::tempdir().unwrap();
-        let nested = temp.path().join("app");
-        let config = nested.join("tsconfig.json");
-        let install = |root: &Path, version: &str| {
-            let package = root.join("node_modules/typescript");
-            std::fs::create_dir_all(&package).unwrap();
-            let manifest = serde_json::json!({"version": version});
-            std::fs::write(package.join("package.json"), manifest.to_string()).unwrap();
-        };
-        install(temp.path(), "5.9.3");
-        assert_eq!(implicit_type_packages(&config), ["*"]);
-        install(&nested, "6.0.3");
-        assert!(implicit_type_packages(&config).is_empty());
-        install(&nested, "6.1.0-beta");
-        assert!(implicit_type_packages(&config).is_empty());
-        install(&nested, "invalid");
-        assert_eq!(implicit_type_packages(&config), ["*"]);
-    }
-}
-
 pub struct Loaded {
     pub options: ProgramOptions,
     pub checked: &'static source_frontend::core::GoProgram,
@@ -861,4 +835,30 @@ pub(crate) fn resolve_runtime_module(
     let runtime = manifest_runtime(&root, &subpath)?;
     let runtime = inputs::canonicalize(&runtime).unwrap_or(runtime);
     Some(path_for_frontend(&runtime))
+}
+
+#[cfg(test)]
+mod implicit_types_tests {
+    use super::*;
+
+    #[test]
+    fn nearest_installed_typescript_controls_ambient_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let nested = temp.path().join("app");
+        let config = nested.join("tsconfig.json");
+        let install = |root: &Path, version: &str| {
+            let package = root.join("node_modules/typescript");
+            std::fs::create_dir_all(&package).unwrap();
+            let manifest = serde_json::json!({"version": version});
+            std::fs::write(package.join("package.json"), manifest.to_string()).unwrap();
+        };
+        install(temp.path(), "5.9.3");
+        assert_eq!(implicit_type_packages(&config), ["*"]);
+        install(&nested, "6.0.3");
+        assert!(implicit_type_packages(&config).is_empty());
+        install(&nested, "6.1.0-beta");
+        assert!(implicit_type_packages(&config).is_empty());
+        install(&nested, "invalid");
+        assert_eq!(implicit_type_packages(&config), ["*"]);
+    }
 }

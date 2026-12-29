@@ -603,10 +603,9 @@ fn native_dynamic_iterator_{index}(sc_source: NativeValue) -> {runtime_type} {{ 
         // `new Set(options.liveWorkerIds)` over an erased Set in an
         // `Iterable<string>` slot: walk the live storage, checking each item.
         let item = checked(yield_type, "sc_value", module);
-        write!(
+        writeln!(
             definitions,
-            "fn native_set_typed_iterator_step_{index}(sc_generator: {runtime_type}, sc_set: runtime::Gc<NativeMap<NativeValue, bool>>, sc_cursor: NativeMapCursor, sc_command: runtime::GeneratorCommand<{next_runtime}, {return_runtime}>) -> runtime::GeneratorStep<{yield_runtime}, {return_runtime}> {{ match sc_command {{ runtime::GeneratorCommand::Next(_) => {{ let sc_index = sc_cursor.index.get(); let sc_value = sc_set.with(|data| data.entries.get(sc_index).map(|(value, _)| value.clone())); if let Some(sc_value) = sc_value {{ sc_cursor.index.set(sc_index + 1); let sc_item = {item}; runtime::generator_suspend(&sc_generator, move |sc_generator, sc_command| native_set_typed_iterator_step_{index}(sc_generator, sc_set, sc_cursor, sc_command)); runtime::GeneratorStep::Yielded(sc_item) }} else {{ runtime::GeneratorStep::Returned(None) }} }}, runtime::GeneratorCommand::Return(sc_value) => runtime::GeneratorStep::Returned(sc_value), runtime::GeneratorCommand::Throw(sc_reason) => runtime::rethrow_caught(sc_reason) }} }}
-"
+            "fn native_set_typed_iterator_step_{index}(sc_generator: {runtime_type}, sc_set: runtime::Gc<NativeMap<NativeValue, bool>>, sc_cursor: NativeMapCursor, sc_command: runtime::GeneratorCommand<{next_runtime}, {return_runtime}>) -> runtime::GeneratorStep<{yield_runtime}, {return_runtime}> {{ match sc_command {{ runtime::GeneratorCommand::Next(_) => {{ let sc_index = sc_cursor.index.get(); let sc_value = sc_set.with(|data| data.entries.get(sc_index).map(|(value, _)| value.clone())); if let Some(sc_value) = sc_value {{ sc_cursor.index.set(sc_index + 1); let sc_item = {item}; runtime::generator_suspend(&sc_generator, move |sc_generator, sc_command| native_set_typed_iterator_step_{index}(sc_generator, sc_set, sc_cursor, sc_command)); runtime::GeneratorStep::Yielded(sc_item) }} else {{ runtime::GeneratorStep::Returned(None) }} }}, runtime::GeneratorCommand::Return(sc_value) => runtime::GeneratorStep::Returned(sc_value), runtime::GeneratorCommand::Throw(sc_reason) => runtime::rethrow_caught(sc_reason) }} }}"
         )
         .unwrap();
         format!(
@@ -7333,108 +7332,6 @@ pub(super) fn checked_value(ty: &Type, value: &str, module: &Emission<'_>) -> St
     checked(ty, value, module)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::prune_unused_adapters;
-
-    #[test]
-    fn dispatch_ranges_cover_every_slot_once_including_the_last_partial_group() {
-        let mut calls = String::new();
-        let mut helpers = String::new();
-        let arms = (0..5)
-            .map(|i| format!("{i} => {i},/*{}*/\n", "x".repeat(50 * 1024)))
-            .collect();
-        super::dispatch_groups(
-            &mut calls,
-            &mut helpers,
-            arms,
-            "invoke",
-            "v:usize)->usize",
-            "v",
-        );
-        assert_eq!(calls.lines().count(), 3);
-        for range in ["0..=1", "2..=3", "4..=4"] {
-            assert!(calls.contains(&format!("InstanceMethod(kind @ {range}, _)")));
-        }
-        for i in 0..5 {
-            assert_eq!(helpers.matches(&format!("{i} => {i},")).count(), 1);
-        }
-        syn::parse_file(&helpers).unwrap();
-        syn::parse_str::<syn::Expr>(&format!("match callee {{ {calls} _ => 0 }}")).unwrap();
-    }
-
-    #[test]
-    fn property_groups_move_every_arm_once_and_leave_small_programs_inline() {
-        let arm = |i: usize, size: usize| {
-            let filler = "x".repeat(size);
-            (i, format!("NativeValue::V{i}(_) => {i},/*{filler}*/\n"))
-        };
-        let (mut calls, mut helpers) = (String::new(), String::new());
-        super::property_groups(
-            &mut calls,
-            &mut helpers,
-            &[arm(3, 10), arm(7, 10)],
-            "record",
-        );
-        assert!(helpers.is_empty());
-        assert_eq!(calls.lines().count(), 2);
-
-        // Type indices have gaps, and one arm alone may exceed the budget.
-        let arms = [arm(3, 60_000), arm(7, 30_000), arm(8, 200_000), arm(12, 10)];
-        calls.clear();
-        super::property_groups(&mut calls, &mut helpers, &arms, "record");
-        assert_eq!(
-            calls,
-            "NativeValue::V3(_)|NativeValue::V7(_) => native_builtin_get_record_3(value, key),\n\
-             NativeValue::V8(_) => native_builtin_get_record_8(value, key),\n\
-             NativeValue::V12(_) => native_builtin_get_record_12(value, key),\n"
-        );
-        for (_, arm) in &arms {
-            assert_eq!(helpers.matches(arm.as_str()).count(), 1);
-        }
-        syn::parse_file(&helpers).unwrap();
-    }
-
-    #[test]
-    fn record_tag_patterns_preserve_holes_and_nonzero_offsets() {
-        let tags = (127..=8385).filter(|v| v % 7 != 0).collect::<Vec<_>>();
-        let (first, words) = super::record_tag_bitmap(&tags).unwrap();
-        for tag in (0usize..=8500).chain([usize::MAX]) {
-            let present = words
-                .get((tag / 64).wrapping_sub(first))
-                .is_some_and(|word| *word & (1u64 << (tag % 64)) != 0);
-            assert_eq!(present, tags.binary_search(&tag).is_ok(), "tag {tag}");
-        }
-        assert!(super::record_tag_pattern(&tags).len() < 3500);
-        assert_eq!(super::record_tag_pattern(&[0, 64, 65]), "0 | 64 | 65");
-        let sparse = (0..128).map(|i| i * 8192).collect::<Vec<_>>();
-        assert!(super::record_tag_bitmap(&sparse).is_none());
-    }
-
-    #[test]
-    fn adapter_pruning_retains_transitive_dependencies_only() {
-        let source = concat!(
-            "fn native_box_0(value: A) -> NativeValue { native_check_1(&value) }\n",
-            "fn native_try_0(value: &NativeValue) -> Option<A> { None }\n",
-            "fn native_box_1(value: B) -> NativeValue { NativeValue::Undefined }\n",
-            "fn native_try_1(value: &NativeValue) -> Option<B> { None }\n",
-            "#[track_caller] fn native_check_1(value: &NativeValue) -> B { native_try_1(value).unwrap() }\n",
-            "fn main() { let _ = native_box_0(A); }\n",
-        )
-        .to_owned();
-        let original_bytes = source.len();
-        let (pruned, metrics) = prune_unused_adapters(source);
-        assert!(pruned.contains("fn native_box_0"));
-        assert!(pruned.contains("fn native_try_1"));
-        assert!(pruned.contains("fn native_check_1"));
-        assert!(!pruned.contains("fn native_try_0"));
-        assert!(!pruned.contains("fn native_box_1"));
-        assert_eq!(metrics.discovered, 5);
-        assert_eq!(metrics.retained, 3);
-        assert_eq!(original_bytes - pruned.len(), metrics.removed_bytes);
-    }
-}
-
 /// An erased `AsyncLocalStorage` instance keeps its context handle in the
 /// native class's hidden field; its methods run on that handle. Subclass
 /// instances keep their own method dispatch.
@@ -7458,10 +7355,13 @@ fn async_storage_definitions(module: &Emission<'_>, out: &mut String) {
 /// Symbol-keyed own properties of an array, whatever its element view.
 fn array_symbol_definitions(types: &[Type], out: &mut String) {
     let arrays = std::iter::once("NativeValue::Array(array)".to_string())
-        .chain(types.iter().enumerate().filter_map(|(index, ty)| {
-            matches!(ty, Type::Array { elem } if **elem != Type::Dyn)
-                .then(|| format!("NativeValue::V{index}(array)"))
-        }))
+        .chain(
+            types
+                .iter()
+                .enumerate()
+                .filter(|&(_index, ty)| matches!(ty, Type::Array { elem } if **elem != Type::Dyn))
+                .map(|(index, _ty)| format!("NativeValue::V{index}(array)")),
+        )
         .collect::<Vec<_>>();
     out.push_str("fn native_array_symbol_get(value: &NativeValue, key: &runtime::JsSymbol) -> Option<NativeValue> { let stored = match value { ");
     for arm in &arrays {
@@ -7842,3 +7742,105 @@ fn native_typed_array_kind_prototype(tag: &'static str) -> NativeValue {
     value
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::prune_unused_adapters;
+
+    #[test]
+    fn dispatch_ranges_cover_every_slot_once_including_the_last_partial_group() {
+        let mut calls = String::new();
+        let mut helpers = String::new();
+        let arms = (0..5)
+            .map(|i| format!("{i} => {i},/*{}*/\n", "x".repeat(50 * 1024)))
+            .collect();
+        super::dispatch_groups(
+            &mut calls,
+            &mut helpers,
+            arms,
+            "invoke",
+            "v:usize)->usize",
+            "v",
+        );
+        assert_eq!(calls.lines().count(), 3);
+        for range in ["0..=1", "2..=3", "4..=4"] {
+            assert!(calls.contains(&format!("InstanceMethod(kind @ {range}, _)")));
+        }
+        for i in 0..5 {
+            assert_eq!(helpers.matches(&format!("{i} => {i},")).count(), 1);
+        }
+        syn::parse_file(&helpers).unwrap();
+        syn::parse_str::<syn::Expr>(&format!("match callee {{ {calls} _ => 0 }}")).unwrap();
+    }
+
+    #[test]
+    fn property_groups_move_every_arm_once_and_leave_small_programs_inline() {
+        let arm = |i: usize, size: usize| {
+            let filler = "x".repeat(size);
+            (i, format!("NativeValue::V{i}(_) => {i},/*{filler}*/\n"))
+        };
+        let (mut calls, mut helpers) = (String::new(), String::new());
+        super::property_groups(
+            &mut calls,
+            &mut helpers,
+            &[arm(3, 10), arm(7, 10)],
+            "record",
+        );
+        assert!(helpers.is_empty());
+        assert_eq!(calls.lines().count(), 2);
+
+        // Type indices have gaps, and one arm alone may exceed the budget.
+        let arms = [arm(3, 60_000), arm(7, 30_000), arm(8, 200_000), arm(12, 10)];
+        calls.clear();
+        super::property_groups(&mut calls, &mut helpers, &arms, "record");
+        assert_eq!(
+            calls,
+            "NativeValue::V3(_)|NativeValue::V7(_) => native_builtin_get_record_3(value, key),\n\
+             NativeValue::V8(_) => native_builtin_get_record_8(value, key),\n\
+             NativeValue::V12(_) => native_builtin_get_record_12(value, key),\n"
+        );
+        for (_, arm) in &arms {
+            assert_eq!(helpers.matches(arm.as_str()).count(), 1);
+        }
+        syn::parse_file(&helpers).unwrap();
+    }
+
+    #[test]
+    fn record_tag_patterns_preserve_holes_and_nonzero_offsets() {
+        let tags = (127..=8385).filter(|v| v % 7 != 0).collect::<Vec<_>>();
+        let (first, words) = super::record_tag_bitmap(&tags).unwrap();
+        for tag in (0usize..=8500).chain([usize::MAX]) {
+            let present = words
+                .get((tag / 64).wrapping_sub(first))
+                .is_some_and(|word| *word & (1u64 << (tag % 64)) != 0);
+            assert_eq!(present, tags.binary_search(&tag).is_ok(), "tag {tag}");
+        }
+        assert!(super::record_tag_pattern(&tags).len() < 3500);
+        assert_eq!(super::record_tag_pattern(&[0, 64, 65]), "0 | 64 | 65");
+        let sparse = (0..128).map(|i| i * 8192).collect::<Vec<_>>();
+        assert!(super::record_tag_bitmap(&sparse).is_none());
+    }
+
+    #[test]
+    fn adapter_pruning_retains_transitive_dependencies_only() {
+        let source = concat!(
+            "fn native_box_0(value: A) -> NativeValue { native_check_1(&value) }\n",
+            "fn native_try_0(value: &NativeValue) -> Option<A> { None }\n",
+            "fn native_box_1(value: B) -> NativeValue { NativeValue::Undefined }\n",
+            "fn native_try_1(value: &NativeValue) -> Option<B> { None }\n",
+            "#[track_caller] fn native_check_1(value: &NativeValue) -> B { native_try_1(value).unwrap() }\n",
+            "fn main() { let _ = native_box_0(A); }\n",
+        )
+        .to_owned();
+        let original_bytes = source.len();
+        let (pruned, metrics) = prune_unused_adapters(source);
+        assert!(pruned.contains("fn native_box_0"));
+        assert!(pruned.contains("fn native_try_1"));
+        assert!(pruned.contains("fn native_check_1"));
+        assert!(!pruned.contains("fn native_try_0"));
+        assert!(!pruned.contains("fn native_box_1"));
+        assert_eq!(metrics.discovered, 5);
+        assert_eq!(metrics.retained, 3);
+        assert_eq!(original_bytes - pruned.len(), metrics.removed_bytes);
+    }
+}

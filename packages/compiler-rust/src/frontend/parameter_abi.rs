@@ -237,7 +237,6 @@ impl Lowerer<'_> {
             SyntaxKind::SwitchStatement => {
                 let clauses = statement.case_block().clauses().nodes();
                 let has_default = clauses
-                    .clone()
                     .into_iter()
                     .any(|clause| clause.kind() == SyntaxKind::DefaultClause);
                 if !has_default && !self.exhaustive_literal_switch(statement) {
@@ -2127,9 +2126,11 @@ impl Lowerer<'_> {
                 for (symbol, argument, checked) in &structural_edges {
                     let nominal = if let Some(argument) = argument {
                         let reference = receivers::reference_node(*argument);
-                        let source_symbol = (reference.kind() == SyntaxKind::Identifier)
-                            .then(|| self.symbol(reference))
-                            .unwrap_or(0);
+                        let source_symbol = if reference.kind() == SyntaxKind::Identifier {
+                            self.symbol(reference)
+                        } else {
+                            0
+                        };
                         let checked_source = self.checker.get_type_at_location(reference);
                         matches!(self.type_id(checked_source), Some(Type::Object { .. }))
                             || self.instance_this_argument(reference)
@@ -2602,7 +2603,7 @@ impl Lowerer<'_> {
             // binding syntax so the CommonJS module edge remains visible to
             // the closed-world ABI planner.
             self.syntax
-                .destructured(get_source_file_of_node(node), &node.text())?
+                .destructured(get_source_file_of_node(node), node.text())?
         };
         let declaration = binding.parent().parent();
         if declaration.kind() != SyntaxKind::VariableDeclaration

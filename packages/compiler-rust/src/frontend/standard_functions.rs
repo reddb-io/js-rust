@@ -280,13 +280,13 @@ impl Lowerer<'_> {
         if symbol == 0 {
             return false;
         }
-        if matches!(node.text().as_ref(), "TextEncoder" | "TextDecoder") {
+        if matches!(node.text(), "TextEncoder" | "TextDecoder") {
             return self.standard_codec_symbol(symbol).is_some();
         }
         // ES global constructors are functions in every Node realm
         // (`typeof Symbol === 'function'` feature probes in readable-stream).
         if !matches!(
-            node.text().as_ref(),
+            node.text(),
             "Function"
                 | "Map"
                 | "Set"
@@ -517,8 +517,7 @@ impl Lowerer<'_> {
     }
 
     fn standard_base64_global(&mut self, node: Node) -> bool {
-        if node.kind() != SyntaxKind::Identifier || !matches!(node.text().as_ref(), "atob" | "btoa")
-        {
+        if node.kind() != SyntaxKind::Identifier || !matches!(node.text(), "atob" | "btoa") {
             return false;
         }
         self.standard_web_function(node)
@@ -537,7 +536,7 @@ impl Lowerer<'_> {
                     *declaration,
                 ));
                 let path = &info.file_name;
-                crate::project::standard_lib_name(&path).is_some()
+                crate::project::standard_lib_name(path).is_some()
                     || path.contains("/@types/node/")
                     || path.contains("/bun-types/")
             })
@@ -852,7 +851,7 @@ impl Lowerer<'_> {
             }));
         }
         if callee.kind() == SyntaxKind::Identifier
-            && matches!(callee.text().as_ref(), "atob" | "btoa")
+            && matches!(callee.text(), "atob" | "btoa")
             && self.standard_base64_global(callee)
         {
             let arguments = node.arguments().into_iter().collect::<Vec<_>>();
@@ -879,7 +878,7 @@ impl Lowerer<'_> {
         }
         if callee.kind() == SyntaxKind::Identifier
             && matches!(
-                callee.text().as_ref(),
+                callee.text(),
                 "decodeURIComponent" | "decodeURI" | "encodeURIComponent" | "encodeURI"
             )
             && {
@@ -1692,7 +1691,7 @@ impl Lowerer<'_> {
         }
         if node.kind() == SyntaxKind::Identifier
             && matches!(
-                node.text().as_ref(),
+                node.text(),
                 "decodeURIComponent" | "decodeURI" | "encodeURIComponent" | "encodeURI"
             )
             && {

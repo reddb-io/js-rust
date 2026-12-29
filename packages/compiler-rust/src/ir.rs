@@ -2063,7 +2063,7 @@ fn validate_function(
                         r#type,
                         Type::F64 | Type::String | Type::Bool | Type::Object { .. }
                     )
-                    || !module.valid_root_type(&r#type)
+                    || !module.valid_root_type(r#type)
                 {
                     return Err("invalid caught extraction".into());
                 }
@@ -2121,9 +2121,7 @@ fn validate_function(
             }
             Expr::DynCheck { value, r#type, .. } => {
                 expr(value, locals, initialized, functions, module)?;
-                if value.ty() == Type::Dyn
-                    && *r#type != Type::Dyn
-                    && module.valid_root_type(&r#type)
+                if value.ty() == Type::Dyn && *r#type != Type::Dyn && module.valid_root_type(r#type)
                 {
                     Ok(())
                 } else {
@@ -2676,7 +2674,7 @@ fn validate_function(
                 }
             }
             Expr::BytesNew { source, r#type, .. } => {
-                if !matches!(r#type, Type::Bytes { .. }) || !module.valid_root_type(&r#type) {
+                if !matches!(r#type, Type::Bytes { .. }) || !module.valid_root_type(r#type) {
                     return Err("invalid native bytes type".into());
                 }
                 if let Some(source) = source {
@@ -3531,7 +3529,7 @@ fn validate_function(
                 let Type::Set { elem } = r#type else {
                     return Err("non-Set construction".into());
                 };
-                if !elem.set_element() || !module.valid_root_type(&r#type) {
+                if !elem.set_element() || !module.valid_root_type(r#type) {
                     return Err("invalid Set element type".into());
                 }
                 if let Some(seed) = seed {

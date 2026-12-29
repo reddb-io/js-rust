@@ -1179,25 +1179,24 @@ fn body(stmts: &mut Vec<Stmt>, locals: &mut Vec<Local>, next: &mut usize) {
             loc,
             ..
         } = &mut stmt
+            && let Some(fields) = returned_record(value)
         {
-            if let Some(fields) = returned_record(value) {
-                let last = fields
-                    .iter_mut()
-                    .rposition(|field| await_value(&mut field.value).is_some());
-                if let Some(last) = last {
-                    for field in &mut fields[..=last] {
-                        if field.absent {
-                            // See the RecordLit normalization above. Absent
-                            // layout slots do not participate in evaluation
-                            // order around suspension points.
-                            continue;
-                        }
-                        if let Some(awaited) = await_value(&mut field.value) {
-                            stmts.push(extract(awaited, loc, locals, next));
-                        }
-                        // Materialize each earlier field before the next suspension.
-                        stmts.push(extract(&mut field.value, loc, locals, next));
+            let last = fields
+                .iter_mut()
+                .rposition(|field| await_value(&mut field.value).is_some());
+            if let Some(last) = last {
+                for field in &mut fields[..=last] {
+                    if field.absent {
+                        // See the RecordLit normalization above. Absent
+                        // layout slots do not participate in evaluation
+                        // order around suspension points.
+                        continue;
                     }
+                    if let Some(awaited) = await_value(&mut field.value) {
+                        stmts.push(extract(awaited, loc, locals, next));
+                    }
+                    // Materialize each earlier field before the next suspension.
+                    stmts.push(extract(&mut field.value, loc, locals, next));
                 }
             }
         }
@@ -1206,10 +1205,9 @@ fn body(stmts: &mut Vec<Stmt>, locals: &mut Vec<Local>, next: &mut usize) {
             loc,
             ..
         } = &mut stmt
+            && let Some(first @ Expr::Await { .. }) = args.first_mut()
         {
-            if let Some(first @ Expr::Await { .. }) = args.first_mut() {
-                stmts.push(extract(first, loc, locals, next));
-            }
+            stmts.push(extract(first, loc, locals, next));
         }
         if stmts.len() != generated_start {
             // Expression normalization can expose a suspension by generating

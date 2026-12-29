@@ -1158,7 +1158,7 @@ impl Lowerer<'_> {
                 self.coerce(
                     enumerable.map_or_else(
                         || Expr::UnitLit {
-                            unit: "undefined".into(),
+                            unit: "undefined",
                             r#type: Type::Undefined,
                             loc: helper.loc(),
                         },
@@ -1174,7 +1174,7 @@ impl Lowerer<'_> {
                 self.coerce(
                     configurable.map_or_else(
                         || Expr::UnitLit {
-                            unit: "undefined".into(),
+                            unit: "undefined",
                             r#type: Type::Undefined,
                             loc: helper.loc(),
                         },
@@ -1267,9 +1267,7 @@ impl Lowerer<'_> {
                     }
                     setter = Some(property);
                 }
-                SyntaxKind::PropertyAssignment
-                    if matches!(name.as_ref(), "enumerable" | "configurable") =>
-                {
+                SyntaxKind::PropertyAssignment if matches!(name, "enumerable" | "configurable") => {
                     if !flags.insert(name.to_string())
                         || !matches!(
                             property.initializer().kind(),
@@ -1339,7 +1337,7 @@ impl Lowerer<'_> {
         let attribute = |value: Option<bool>, helper: &helpers::Helper| {
             value.map_or_else(
                 || Expr::UnitLit {
-                    unit: "undefined".into(),
+                    unit: "undefined",
                     r#type: Type::Undefined,
                     loc: helper.loc(),
                 },
@@ -1480,7 +1478,7 @@ impl Lowerer<'_> {
                     self.coerce(
                         enumerable.map_or_else(
                             || Expr::UnitLit {
-                                unit: "undefined".into(),
+                                unit: "undefined",
                                 r#type: Type::Undefined,
                                 loc: helper.loc(),
                             },
@@ -1496,7 +1494,7 @@ impl Lowerer<'_> {
                     self.coerce(
                         configurable.map_or_else(
                             || Expr::UnitLit {
-                                unit: "undefined".into(),
+                                unit: "undefined",
                                 r#type: Type::Undefined,
                                 loc: helper.loc(),
                             },

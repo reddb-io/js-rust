@@ -608,7 +608,7 @@ impl Lowerer<'_> {
         let copy = Expr::LibCall {
             r#fn: "record.setOwn".into(),
             args: vec![
-                self.construction_read(&target, property),
+                self.construction_read(target, property),
                 key_read(),
                 self.dynamic_get(property, source_read(), key_read()),
             ],
@@ -678,7 +678,7 @@ impl Lowerer<'_> {
             Stmt::Expression {
                 expr: Expr::LibCall {
                     r#fn: "dyn.copyEnumerableSymbols".into(),
-                    args: vec![self.construction_read(&target, property), source_read()],
+                    args: vec![self.construction_read(target, property), source_read()],
                     r#type: Type::Void,
                     loc: self.loc(property),
                 },

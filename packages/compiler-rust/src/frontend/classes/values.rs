@@ -2053,7 +2053,7 @@ impl Lowerer<'_> {
                         SyntaxKind::PrefixUnaryExpression
                             if value.operator() == SyntaxKind::ExclamationToken
                                 && value.operand().kind() == SyntaxKind::NumericLiteral
-                                && matches!(value.operand().text().as_ref(), "0" | "1") =>
+                                && matches!(value.operand().text(), "0" | "1") =>
                         {
                             value.operand().text() == "0"
                         }
@@ -4071,10 +4071,7 @@ impl Lowerer<'_> {
             return Ok(Some(value));
         }
         if let Type::Union { union_id } = value.ty()
-            && self.unions[union_id]
-                .arms
-                .iter()
-                .any(|arm| *arm == Type::Dyn)
+            && self.unions[union_id].arms.contains(&Type::Dyn)
         {
             let parent = node.parent();
             if parent.kind() == SyntaxKind::CallExpression && parent.expression() == node {
@@ -4166,7 +4163,7 @@ impl Lowerer<'_> {
             }
             if parent.kind() == SyntaxKind::PropertyAccessExpression
                 && parent.expression() == node
-                && matches!(parent.name().text().as_ref(), "bind" | "call" | "apply")
+                && matches!(parent.name().text(), "bind" | "call" | "apply")
             {
                 // `this.emit.bind(this, 'connection')`: the dynamic function
                 // value owns bind/call/apply (an absent slot throws there).
@@ -4479,7 +4476,7 @@ impl Lowerer<'_> {
             });
         }
         let right_name = node.right().text();
-        let typed_array = match &*right_name {
+        let typed_array = match right_name {
             "Uint8Array" => Some(("u8", "bytes.u8")),
             "Float32Array" => Some(("f32", "bytes.f32")),
             "Float64Array" => Some(("f64", "bytes.f64")),
@@ -4489,7 +4486,7 @@ impl Lowerer<'_> {
             && let Some((element, test)) = typed_array
             && {
                 let symbol = self.symbol(node.right());
-                self.primitive_symbol(symbol, &right_name, None)
+                self.primitive_symbol(symbol, right_name, None)
             }
         {
             return Ok(match value.ty() {

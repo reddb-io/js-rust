@@ -70,9 +70,11 @@ impl Lowerer<'_> {
         }
         let construct_callee = construct.expression();
         let construct_args = construct.arguments().into_iter().collect::<Vec<_>>();
-        let reflect_symbol = (construct_callee.kind() == SyntaxKind::PropertyAccessExpression)
-            .then(|| self.symbol(construct_callee.expression()))
-            .unwrap_or(0);
+        let reflect_symbol = if construct_callee.kind() == SyntaxKind::PropertyAccessExpression {
+            self.symbol(construct_callee.expression())
+        } else {
+            0
+        };
         if construct_callee.kind() != SyntaxKind::PropertyAccessExpression
             || construct_callee.name().text() != "construct"
             || construct_callee.expression().kind() != SyntaxKind::Identifier
