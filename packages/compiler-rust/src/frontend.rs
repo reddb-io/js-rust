@@ -1785,13 +1785,13 @@ impl<'a> Lowerer<'a> {
         }))
     }
 
-    // Top-level functions live in the function graph, outside the lexical
-    // storage maps. A local declaration such as function fetch() shadows
-    // its global namesake even when referenced before the declaration.
+    // Top-level functions and classes live in their own graphs, outside the
+    // lexical storage maps. They shadow globals even before initialization.
     fn ambient_reference(&self, symbol: u32) -> bool {
         !self.bindings.contains_key(&symbol)
             && !self.module_bindings.contains_key(&symbol)
             && !self.functions.contains(symbol)
+            && !self.classes.contains_source_class(symbol)
             && !self.outer.iter().any(|scope| scope.contains_key(&symbol))
     }
 

@@ -205,6 +205,18 @@ impl ClassGraph {
         self.symbols.insert(symbol, class);
     }
 
+    pub(super) fn contains_source_class(&self, symbol: u32) -> bool {
+        self.symbols.get(&symbol).is_some_and(|&index| {
+            let node = self.definitions[index].node;
+            !node.is_nil()
+                && matches!(
+                    node.kind(),
+                    SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression
+                )
+                && !node.flags().intersects(NodeFlags::AMBIENT)
+        })
+    }
+
     /// The nearest declaration of getter `name` for class `class_name`
     /// (walking its base classes), with the owning class index.
     pub(in crate::frontend) fn getter_candidate(

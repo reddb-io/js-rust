@@ -1,5 +1,5 @@
 // @ts-nocheck
 import { readFileSync } from "node:fs";
 
-const data = readFileSync("package.json");
+const data = readFileSync(import.meta.filename);
 console.log(data.length > 0);

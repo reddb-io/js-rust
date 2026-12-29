@@ -1763,26 +1763,9 @@ fn object_freeze_primitives_preserve_values_and_identity() {
 }
 
 #[test]
-fn object_freeze_array_without_integrity_preserves_existing_artifact() {
-    let fixture = root().join("tests/fixtures/object-freeze");
-    let temp = tempfile::tempdir().unwrap();
-    let target = binary(temp.path(), "freeze-object");
-    fs::write(&target, b"preserve").unwrap();
-    let built = Command::new(compiler())
-        .arg("build")
-        .arg(fixture.join("fresh-array.mjs"))
-        .arg("--project")
-        .arg(fixture.join("tsconfig.json"))
-        .args(["--no-engine", "--out"])
-        .arg(&target)
-        .output()
-        .unwrap();
-    assert!(!built.status.success());
-    assert!(
-        String::from_utf8_lossy(&built.stderr)
-            .contains("Object.freeze requires native object integrity semantics")
-    );
-    assert_eq!(fs::read(&target).unwrap(), b"preserve");
+fn object_freeze_array_enforces_integrity_like_node() {
+    let input = root().join("tests/fixtures/object-freeze/fresh-array.mjs");
+    assert_input_matches_node(&input);
 }
 
 #[test]
@@ -5356,46 +5339,17 @@ fn set_and_tuple_rest_boundaries_preserve_previous_native_artifacts() {
 
 #[test]
 fn template_boundaries_preserve_previous_native_artifacts() {
+    assert_corpus_matches_node("rust-native-boundaries/template-conversion.ts");
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("main.ts");
-    let target = binary(temp.path(), "strings");
     for source in [
-        "console.log(`${{ value: 1 }}`);",
-        "const value = { toString: () => 'effect' }; console.log(`${value}`);",
-        "console.log([{ value: 1 }].join(','));",
         "function tag(parts: TemplateStringsArray): string { return 'tag'; } console.log(tag`x`);",
         "const values = ['x']; console.log(values.join(...values));",
-        "console.log([1, , 3].join(','));",
     ] {
-        fs::write(&input, source).unwrap();
-        for path in [
-            &target,
-            &target.with_extension("ir.json"),
-            &target.with_extension("rs"),
-        ] {
-            fs::write(path, "preserve").unwrap();
-        }
-        let output = Command::new(compiler())
-            .arg("build")
-            .arg(&input)
-            .arg("--no-engine")
-            .arg("--out")
-            .arg(&target)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success() && stderr.contains("JSRN1001") && !stderr.contains("panicked"),
-            "{source}: {stderr}"
-        );
-        for path in [
-            &target,
-            &target.with_extension("ir.json"),
-            &target.with_extension("rs"),
-        ] {
-            assert_eq!(fs::read_to_string(path).unwrap(), "preserve");
-        }
+        assert_native_refusal_preserves_artifacts(&input, source);
     }
+    let target = binary(temp.path(), "strings");
+    fs::write(&target, "preserve").unwrap();
     fs::write(&input, format!("import {{ ResponseError }} from {:?}; new ResponseError<{{answer: number}}>({{url: '/'}}, {{data: 'wrong', errors: []}});", root().join("tests/corpus/rust-native-generic-errors/library.js").to_string_lossy().replace('\\', "/"))).unwrap();
     let result = Command::new(compiler())
         .arg("build")
@@ -9778,47 +9732,17 @@ fn private_method_boundaries_preserve_previous_artifacts() {
 
 #[test]
 fn private_field_boundaries_preserve_previous_artifacts() {
+    assert_corpus_matches_node("rust-native-boundaries/private-fields.ts");
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("main.ts");
-    let target = binary(temp.path(), "private-boundary");
     for source in [
         "class Box { static #value = 1; } new Box();",
-        "class Box { get #value() { return 1; } } new Box();",
         "class Box { set #value(value: number) {} } new Box();",
-        "class Box { #value = 1; update() { this.#value += 1; } } new Box().update();",
-        "class Box { #value = 1; update() { return this.#value++; } } new Box().update();",
-        "class Box { #value = 1; has(other: unknown) { return #value in other; } } new Box().has({});",
         "class Box { #value = 1; #value = 2; } new Box();",
         "class Box { declare #value: number; } new Box();",
         "class Box { #value = 1; constructor() { return {}; } } new Box();",
-        "function factory() { return class Box { #value = 1; }; } new (factory())();",
     ] {
-        fs::write(&input, format!("// @ts-nocheck\n{source}")).unwrap();
-        for artifact in [
-            &target,
-            &target.with_extension("rs"),
-            &target.with_extension("ir.json"),
-        ] {
-            fs::write(artifact, "preserve").unwrap();
-        }
-        let result = Command::new(compiler())
-            .arg("build")
-            .arg(&input)
-            .args(["--no-engine", "--out"])
-            .arg(&target)
-            .output()
-            .unwrap();
-        assert!(!result.status.success(), "{source}");
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(stderr.contains("JSRN1001"), "{source}: {stderr}");
-        assert!(!stderr.contains("panicked"), "{source}: {stderr}");
-        for artifact in [
-            &target,
-            &target.with_extension("rs"),
-            &target.with_extension("ir.json"),
-        ] {
-            assert_eq!(fs::read_to_string(artifact).unwrap(), "preserve");
-        }
+        assert_native_refusal_preserves_artifacts(&input, &format!("// @ts-nocheck\n{source}"));
     }
 }
 
@@ -10060,26 +9984,8 @@ fn default_expression_reexports_are_refused_without_publication() {
 }
 
 #[test]
-fn ordinary_property_assignment_expression_is_refused_without_publication() {
-    let temp = tempfile::tempdir().unwrap();
-    let input = temp.path().join("main.ts");
-    let output = temp.path().join("main.ir.json");
-    fs::write(&input, "function run(): void { const box = { value: 0 }; let x = 0; console.log(x = box.value = 2); } run();").unwrap();
-    let result = Command::new(compiler())
-        .arg("build")
-        .arg(&input)
-        .args(["--emit", "ir", "--out"])
-        .arg(&output)
-        .arg("--no-engine")
-        .output()
-        .unwrap();
-    assert!(!result.status.success());
-    assert!(
-        String::from_utf8_lossy(&result.stderr).contains("binary operator is not ported"),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(!output.exists());
+fn ordinary_property_assignment_expression_matches_node() {
+    assert_corpus_matches_node("rust-native-boundaries/assignment-value.ts");
 }
 
 #[test]
@@ -12066,16 +11972,12 @@ try { console.log(list); } catch (error) { console.log(error.code); }
 }
 
 #[test]
-fn dynamic_immediate_map_keys_refuses_custom_objects() {
+fn dynamic_immediate_map_keys_calls_custom_objects_like_node() {
+    let input = root().join("tests/corpus/rust-native-boundaries/custom-keys.ts");
+    let expected = Command::new(oracle()).arg(&input).output().unwrap();
+    success(&expected);
     let temp = tempfile::tempdir().unwrap();
-    metadata_project(temp.path());
-    let input = temp.path().join("main.ts");
-    let target = binary(temp.path(), "dynamic-map-keys-boundary");
-    fs::write(&input, r#"
-const object: any = { keys: () => ['custom'] };
-try { console.log([...object.keys()].length); }
-catch (error: any) { const message: string = error.message; console.log(message.includes('JSR1031')); }
-"#).unwrap();
+    let target = binary(temp.path(), "custom-keys");
     let built = Command::new(compiler())
         .arg("build")
         .arg(&input)
@@ -12088,8 +11990,9 @@ catch (error: any) { const message: string = error.message; console.log(message.
         .env("JS_RUST_RUST_HEAP_AUDIT", "1")
         .output()
         .unwrap();
-    success(&result);
-    assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "true");
+    assert_eq!(result.status.code(), expected.status.code());
+    assert_eq!(result.stdout, expected.stdout);
+    assert_eq!(result.stderr, expected.stderr);
 }
 
 #[test]
@@ -12787,42 +12690,15 @@ fn array_reduce_unimplemented_overloads_preserve_existing_artifacts() {
 
 #[test]
 fn typed_array_tuple_set_rejects_unrepresented_sources() {
+    assert_corpus_matches_node("rust-native-boundaries/tuple-set-optional.ts");
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
     let input = temp.path().join("main.ts");
-    let target = binary(temp.path(), "tuple-set-boundary");
     for source in [
-        "const source: [number?] = []; new Uint8Array(2).set(source);",
         "const source: [number, string] = [1, 'x']; new Uint8Array(2).set(source);",
         "const source: [number, number] = [1,2]; new Uint8Array(3).set(...[source, 0]);",
     ] {
-        fs::write(&input, format!("// @ts-nocheck\n{source}\n")).unwrap();
-        for artifact in [
-            &target,
-            &target.with_extension("ir.json"),
-            &target.with_extension("rs"),
-        ] {
-            fs::write(artifact, "preserve").unwrap();
-        }
-        let output = Command::new(compiler())
-            .arg("build")
-            .arg(&input)
-            .args(["--no-engine", "--out"])
-            .arg(&target)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success() && stderr.contains("JSRN1001") && !stderr.contains("panicked"),
-            "{source}: {stderr}"
-        );
-        for artifact in [
-            &target,
-            &target.with_extension("ir.json"),
-            &target.with_extension("rs"),
-        ] {
-            assert_eq!(fs::read_to_string(artifact).unwrap(), "preserve");
-        }
+        assert_native_refusal_preserves_artifacts(&input, &format!("// @ts-nocheck\n{source}\n"));
     }
 }
 
@@ -13747,48 +13623,19 @@ fn erased_rest_entry_boundaries_preserve_existing_artifacts() {
 
 #[test]
 fn string_identity_boundaries_preserve_existing_artifacts() {
+    assert_corpus_matches_node("rust-native-boundaries/string-nullable.ts");
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
     let input = temp.path().join("main.ts");
-    let target = binary(temp.path(), "string-identity-boundary");
     for source in [
         "const read = 'x'.toString; read();",
         "'x'.toString.call('y');",
         "'x'.toString.apply('y', []);",
-        "function f(value: string | null): string { return value.toString(); } f(null);",
         "'x'.toString(...[1]);",
         "'x'.valueOf(...[1]);",
         "new String('x').toString();",
-        "export {}; declare global { interface String { toString(): string; } } 'x'.toString();",
-        "export {}; declare global { interface String { valueOf(): string; } } 'x'.valueOf();",
     ] {
-        fs::write(&input, format!("// @ts-nocheck\n{source}")).unwrap();
-        let artifacts = [
-            target.clone(),
-            target.with_extension("ir.json"),
-            target.with_extension("rs"),
-        ];
-        for artifact in &artifacts {
-            fs::write(artifact, "preserve").unwrap();
-        }
-        let output = Command::new(compiler())
-            .arg("build")
-            .arg(&input)
-            .args(["--no-engine", "--out"])
-            .arg(&target)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success()
-                && stderr.contains("JSRN1001")
-                && !stderr.contains("JSRN9001")
-                && !stderr.contains("panicked"),
-            "{source}: {stderr}"
-        );
-        for artifact in artifacts {
-            assert_eq!(fs::read_to_string(artifact).unwrap(), "preserve");
-        }
+        assert_native_refusal_preserves_artifacts(&input, &format!("// @ts-nocheck\n{source}\n"));
     }
 }
 
@@ -15092,6 +14939,7 @@ fn async_module_entry_rejects_unsupported_dependency_and_nested_suspensions() {
 
 #[test]
 fn async_module_entry_preserves_exit_code_and_rejects() {
+    assert_corpus_matches_node("rust-native-async-entry/for-await.ts");
     let temp = tempfile::tempdir().unwrap();
     for (case, expected) in [("exit.ts", 7), ("reject.ts", 1)] {
         let source = root()
@@ -16997,15 +16845,13 @@ fn mutable_static_constructor_requires_dynamic_identity() {
 
 #[test]
 fn unsupported_static_initialization_receivers_are_refused() {
+    assert_corpus_matches_node("rust-native-boundaries/static-initialization.ts");
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
     for (index, (source, reason)) in [
         ("// @ts-nocheck\nclass A { static first = A.later; static later = 1 } console.log(A.first);", "static field read before initialization needs an undefined-aware contract"),
         ("// @ts-nocheck\nclass A { static first = this.later; static later = 1 } console.log(A.first);", "static field read before initialization needs an undefined-aware contract"),
-        ("// @ts-nocheck\nclass A { static value = async function() { return this } } console.log(A);", "async function this requires a deferred receiver contract"),
         ("// @ts-nocheck\nclass A { static value() { return 1 } static value = 2 } console.log(A.value);", "static field and method shadowing requires shared class descriptors"),
-        ("class A { static fn = () => 1; static method() {} } const f = A.fn; console.log(typeof f);", "callable or unknown static fields need shared class descriptors"),
-        ("class A { static value = 1; static method() {} } const erased: any = A; console.log(typeof erased);", "erasing class static methods requires a native descriptor contract"),
         ("// @ts-nocheck\nclass B { static n = 1 } class A extends B { static value = (super.n = 2) } console.log(A.value);", "class static/computed members"),
         ("// @ts-nocheck\nclass B {} class A extends B { static value = super.missing } console.log(A.value);", "static super property needs a represented base data field"),
     ].into_iter().enumerate() {
@@ -17014,7 +16860,7 @@ fn unsupported_static_initialization_receivers_are_refused() {
         fs::write(&input, source).unwrap();
         let output = Command::new(compiler()).arg("build").arg(&input).args(["--no-engine", "--out"]).arg(&target).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success() && stderr.contains(reason) && !stderr.contains("panicked"), "{stderr}");
+        assert!(!output.status.success() && stderr.contains("JSRN1001") && stderr.contains(reason) && !stderr.contains("panicked"), "{source}: {stderr}");
         assert!(!target.exists());
     }
 }

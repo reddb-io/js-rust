@@ -930,16 +930,19 @@ fn lower_internal(
                 args.len() == 1
                     && primitives::primitive_source(args[0]).kind() == SyntaxKind::AwaitExpression
             });
-        // An entry may await several effects in order, including before an
-        // empty export that only marks the file as a module. Exclude nested
-        // awaits, for-await, await-using and asynchronous dependencies.
+        // Direct await statements and for-await loops can share the entry's
+        // continuation. Exclude nested suspensions, await using and async imports.
+        let direct_await = |statement: Node| {
+            statement.kind() == SyntaxKind::ExpressionStatement
+                && statement.expression().kind() == SyntaxKind::AwaitExpression
+        };
+        let direct_for_await = |statement: Node| {
+            statement.kind() == SyntaxKind::ForOfStatement && !statement.await_modifier().is_nil()
+        };
         let direct_awaits = file
             .statements()
             .into_iter()
-            .filter(|statement| {
-                statement.kind() == SyntaxKind::ExpressionStatement
-                    && statement.expression().kind() == SyntaxKind::AwaitExpression
-            })
+            .filter(|statement| direct_await(*statement) || direct_for_await(*statement))
             .count();
         let all_direct =
             direct_awaits > 0 && direct_awaits == module_graph::top_level_await_sites(file).len();
@@ -991,18 +994,23 @@ fn lower_internal(
                     .iter()
                     .take(statements.len() - usize::from(terminal.is_some()))
                 {
-                    if *module == file
-                        && only_entry_suspends
-                        && all_direct
-                        && statement.kind() == SyntaxKind::ExpressionStatement
-                        && statement.expression().kind() == SyntaxKind::AwaitExpression
-                    {
-                        body.push(Stmt::Expression {
-                            expr: lowerer.terminal_await(statement.expression(), &Type::Void)?,
-                            loc: lowerer.loc(*statement),
-                        });
-                        async_entry = true;
-                        continue;
+                    if *module == file && only_entry_suspends && all_direct {
+                        if direct_await(*statement) {
+                            body.push(Stmt::Expression {
+                                expr: lowerer
+                                    .terminal_await(statement.expression(), &Type::Void)?,
+                                loc: lowerer.loc(*statement),
+                            });
+                            async_entry = true;
+                            continue;
+                        }
+                        if direct_for_await(*statement) {
+                            lowerer.is_async_function = true;
+                            body.extend(lowerer.statement(*statement)?);
+                            lowerer.is_async_function = false;
+                            async_entry = true;
+                            continue;
+                        }
                     }
                     body.extend(lowerer.statement(*statement)?);
                 }
