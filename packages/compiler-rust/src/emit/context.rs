@@ -31,6 +31,7 @@ pub(super) struct Emission<'a> {
     pub(super) node_modules: std::collections::BTreeSet<String>,
     pub(super) generated: generated_functions::Catalog,
     sources: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<SourceText>>>>,
+    pub(super) function_source_range: std::cell::OnceCell<std::ops::Range<usize>>,
     functions_by_name: HashMap<&'a str, usize>,
     classes_by_name: HashMap<&'a str, usize>,
     captures: std::sync::OnceLock<(Vec<String>, HashMap<String, usize>)>,
@@ -153,6 +154,7 @@ impl<'a> Emission<'a> {
                 Default::default()
             },
             sources: Default::default(),
+            function_source_range: Default::default(),
             functions_by_name: module
                 .functions
                 .iter()
@@ -185,7 +187,17 @@ impl<'a> Emission<'a> {
     /// cross-function optimization, include its dependencies here too.
     pub(super) fn body_abi(&self, prefix: &str) -> String {
         let mut hash = blake3::Hasher::new();
-        hash.update(blake3::hash(prefix.as_bytes()).as_bytes());
+        // Function.prototype.toString reads the freshly emitted table by
+        // index. Bodies do not embed its text or byte offsets.
+        let text = self
+            .function_source_range
+            .get()
+            .cloned()
+            .unwrap_or_default();
+        let mut preamble = blake3::Hasher::new();
+        preamble.update(&prefix.as_bytes()[..text.start]);
+        preamble.update(&prefix.as_bytes()[text.end..]);
+        hash.update(preamble.finalize().as_bytes());
         serde_json::to_writer(
             &mut hash,
             &(

@@ -130,7 +130,12 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
         .map(|(index, (start, end))| format!("({index}, {start}, {end})"))
         .collect::<Vec<_>>()
         .join(", ");
+    let source_start = output.len();
     writeln!(output, "fn native_function_source(index: usize) -> Option<&'static str> {{ static TEXT: &str = {text:?}; static RANGES: &[(u32, u32, u32)] = &[{ranges}]; let at = RANGES.binary_search_by_key(&index, |entry| entry.0 as usize).ok()?; let (_, start, end) = RANGES[at]; Some(&TEXT[start as usize..end as usize]) }}").unwrap();
+    module
+        .function_source_range
+        .set(source_start..output.len())
+        .expect("one function source table per emission");
     let class = if module.classes.is_empty() {
         "None".into()
     } else {

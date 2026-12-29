@@ -172,7 +172,7 @@ fn translation_cache_reuses_bodies_only_on_a_matching_abi() {
     };
     fs::write(&entry, source(1, "")).unwrap();
     expect(build(), "analysis=miss rust=miss");
-    let original = fs::read(&output).unwrap();
+    let original = fs::read_to_string(&output).unwrap();
     fs::write(&entry, source(2, "")).unwrap();
     let result = build();
     success(&result);
@@ -187,7 +187,12 @@ fn translation_cache_reuses_bodies_only_on_a_matching_abi() {
         reused.parse::<usize>().unwrap() > 0 && emitted.parse::<usize>().unwrap() > 0,
         "{log}"
     );
-    assert_ne!(original, fs::read(&output).unwrap());
+    let updated = fs::read_to_string(&output).unwrap();
+    assert_ne!(original, updated);
+    // Reusing a sibling body must still refresh Function.prototype.toString.
+    assert!(original.contains("function first(x: number) { return x + 1; }"));
+    assert!(updated.contains("function first(x: number) { return x + 2; }"));
+    assert!(!updated.contains("function first(x: number) { return x + 1; }"));
     compare();
     expect(build(), "analysis=hit rust=hit");
     fs::write(
