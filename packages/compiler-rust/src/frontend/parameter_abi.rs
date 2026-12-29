@@ -2518,6 +2518,68 @@ impl Lowerer<'_> {
             }
         }
         drop(candidates);
+        // A mutable binding has no single call target. Every replacement
+        // closure still needs to accept missing arguments at its call sites.
+        // Add only absence edges, without specializing the callee.
+        let mut assigned_callbacks = HashMap::<u32, Vec<(usize, u32)>>::new();
+        for assignment in &assignments {
+            let function = receivers::reference_node(assignment.right());
+            if !matches!(
+                function.kind(),
+                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+            ) || !is_javascript(function)
+            {
+                continue;
+            }
+            let binding = self.symbol(assignment.left());
+            if binding == 0 {
+                continue;
+            }
+            let owner = self.checker.sym(SymbolId(binding)).value_declaration;
+            if owner.is_nil()
+                || owner.kind() != SyntaxKind::VariableDeclaration
+                || owner.parent().flags().intersects(NodeFlags::CONST)
+                || self.declared(owner).is_some()
+            {
+                continue;
+            }
+            for (index, param) in receivers::parameters(function).into_iter().enumerate() {
+                if param.name().kind() != SyntaxKind::Identifier
+                    || !param.dot_dot_dot_token().is_nil()
+                {
+                    continue;
+                }
+                let symbol = self.parameter_symbol(param);
+                if symbol != 0 {
+                    assigned_callbacks
+                        .entry(binding)
+                        .or_default()
+                        .push((index, symbol));
+                }
+            }
+        }
+        if !assigned_callbacks.is_empty() {
+            for call in &calls {
+                let callee = receivers::reference_node(call.expression());
+                if callee.kind() != SyntaxKind::Identifier {
+                    continue;
+                }
+                let Some(params) = assigned_callbacks.get(&self.symbol(callee)) else {
+                    continue;
+                };
+                let args = call.arguments().into_iter().collect::<Vec<_>>();
+                if !args
+                    .iter()
+                    .any(|arg| arg.kind() == SyntaxKind::SpreadElement)
+                {
+                    edges.extend(
+                        params
+                            .iter()
+                            .map(|&(index, symbol)| (symbol, args.get(index).copied())),
+                    );
+                }
+            }
+        }
         // Monotone union of every call demand, including chains of parameters.
         // No generated function can freeze its slots from the first call site.
         loop {
