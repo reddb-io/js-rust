@@ -639,6 +639,25 @@ impl Lowerer<'_> {
                     && !matches!(projected, Type::Null | Type::Undefined | Type::Void)
                     && self.unions[*union_id].arms.contains(&projected)
                 {
+                    // TypeScript infers number for arithmetic on two erased
+                    // operands. That declaration is not a flow guard: the
+                    // computed value can be a BigInt when both inputs are.
+                    if projected == Type::F64
+                        && self.unions[*union_id].arms.contains(&Type::Bigint)
+                        && symbol != 0
+                    {
+                        let declared = self
+                            .checker
+                            .get_type_of_symbol(source_frontend::prelude::SymbolId(symbol));
+                        if self
+                            .checker
+                            .ty(declared)
+                            .flags
+                            .intersects(TypeFlags::NUMBER_LIKE)
+                        {
+                            return Some(ty);
+                        }
+                    }
                     // Planning runs before statement lowering, so it has no
                     // `var_defined` facts yet. The checker still exposes a
                     // point-in-time guard such as `if (value === undefined)

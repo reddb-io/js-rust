@@ -35,7 +35,10 @@ function bestSquare(value) {
   let best = Infinity;
   const square = value * value;
   if (square < best) best = square;
-  console.log('widened-local', typeof best);
+  console.log('widened-local', typeof best, String(best));
+  let guarded = 0;
+  if (typeof square === 'number') guarded = square;
+  console.log('guarded-local', typeof guarded, guarded);
   return best;
 }
 bestSquare(2);

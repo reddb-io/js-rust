@@ -76,7 +76,10 @@ impl Lowerer<'_> {
                 });
             }
             if (op == "&&" && value) || (op == "||" && !value) {
-                return self.expression(node.right());
+                // Folding the condition still selects a JavaScript value.
+                // A void call must run once and yield undefined here too.
+                let right = self.expression(node.right())?;
+                return Ok(self.logical_value(right, node.right()));
             }
         }
         let before = self.var_defined.clone();
