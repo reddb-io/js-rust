@@ -962,10 +962,23 @@ fn expression(
     }
 }
 
+// The CFG planner inlines blocks and stops at the first return or throw.
+// A folded constant branch can hide that exit inside one or more blocks.
+fn exits_inline(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Return { .. } | Stmt::Throw { .. } => true,
+        Stmt::Block { body, .. } => body.last().is_some_and(exits_inline),
+        _ => false,
+    }
+}
+
 fn body(stmts: &mut Vec<Stmt>, locals: &mut Vec<Local>, next: &mut usize) {
     let original = std::mem::take(stmts);
     let mut remaining = original.into_iter();
     while let Some(mut stmt) = remaining.next() {
+        if stmts.last().is_some_and(exits_inline) {
+            break;
+        }
         // Logical and comma expressions are represented as a Sequence. Expose
         // its result before checking for a conditional suspension so forms
         // such as `value ?? await fallback()` become an explicit branch. If

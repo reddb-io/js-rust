@@ -1062,12 +1062,19 @@ impl Lowerer<'_> {
                 .into_iter()
                 .any(|arg| arg.kind() == SyntaxKind::SpreadElement)
         {
-            // Evaluate all arguments before any of their string conversions.
             let receiver = represented_receiver
                 .take()
                 .map(Ok)
                 .unwrap_or_else(|| self.primitive_operand(member.expression()))?;
             let receiver = self.live_member_receiver(member.expression(), receiver);
+            if parameter_abi::is_javascript(member)
+                && primitive_source(member.expression()).kind() == SyntaxKind::Identifier
+                && (receiver.ty() == Type::Dyn
+                    || matches!(&receiver, Expr::DynCheck { value, .. } if value.ty() == Type::Dyn))
+            {
+                return self.erased_concat_call(node, member, receiver).map(Some);
+            }
+            // Evaluate all arguments before any of their string conversions.
             let mut result = self.string_method_receiver(member, receiver)?;
             let mut stmts = vec![];
             result = self.update_temp(result, &mut stmts, member.expression());

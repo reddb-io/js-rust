@@ -335,28 +335,33 @@ fn assigned_and_captured_error_stacks_match_node() {
 
 #[test]
 fn builtin_import_member_without_native_value_rejects() {
-    // A destructured builtin import member with no native value form rejects
-    // the awaited import with JSR1031 instead of failing a type check.
     let temp = tempfile::tempdir().unwrap();
+    let input = root().join("tests/corpus/rust-native-promise-all-builtin-imports/main.ts");
     let target = binary(temp.path(), "promise-all-builtin-imports");
     let build = Command::new(compiler())
         .arg("build")
-        .arg(root().join("tests/corpus/rust-native-promise-all-builtin-imports/main.ts"))
+        .arg(&input)
         .args(["--no-engine", "--out"])
         .arg(&target)
         .output()
         .unwrap();
     success(&build);
+    let expected = Command::new(oracle()).arg(&input).output().unwrap();
+    success(&expected);
+    assert!(expected.stdout.ends_with(b"functionfunctionx\n"));
+    let actual = Command::new(&target).output().unwrap();
+    assert_eq!(actual.status.code(), expected.status.code());
+    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(actual.stderr, expected.stderr);
+
     let run = Command::new(&target).arg("unported").output().unwrap();
     assert_eq!(run.status.code(), Some(0));
-    assert!(
-        String::from_utf8_lossy(&run.stdout).ends_with(
-            "rejected JSR1031 js-rust: fs.createWriteStream as an imported value is not ported
-"
-        ),
-        "{}",
-        String::from_utf8_lossy(&run.stdout)
+    assert_eq!(run.stderr, expected.stderr);
+    let mut stdout = expected.stdout;
+    stdout.extend_from_slice(
+        b"rejected JSR1031 js-rust: fs.watch as an imported value is not ported\n",
     );
+    assert_eq!(run.stdout, stdout);
 }
 
 #[test]
@@ -1236,19 +1241,16 @@ fn better_sqlite3_native_port_matches_recorded_addon() {
     };
     let expected = fs::read_to_string(fixture.join("expected.stdout"))
         .unwrap()
-        .replace(
-            "
-", "
-",
-        );
+        .replace("\r\n", "\n");
     assert_eq!(build("main"), expected);
     // Unported documented members refuse explicitly; closed handles throw the
     // addon's own TypeError.
     assert_eq!(
         build("refusal"),
-        "JSR1031 js-rust: better-sqlite3 Database.prototype.function is not ported
-         TypeError The database connection is not open
-"
+        concat!(
+            "JSR1031 js-rust: better-sqlite3 Database.prototype.function is not ported\n",
+            "TypeError The database connection is not open\n",
+        )
     );
 }
 
@@ -2817,6 +2819,27 @@ fn binary(dir: &Path, name: &str) -> PathBuf {
 fn oracle() -> String {
     std::env::var("JS_RUST_NODE_ORACLE").unwrap_or_else(|_| "node".into())
 }
+
+fn assert_corpus_matches_node(case: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let input = root().join("tests/corpus").join(case);
+    let target = binary(temp.path(), "program");
+    let expected = Command::new(oracle()).arg(&input).output().unwrap();
+    success(&expected);
+    let build = Command::new(compiler())
+        .arg("build")
+        .arg(&input)
+        .args(["--no-engine", "--out"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    success(&build);
+    let actual = Command::new(target).output().unwrap();
+    assert_eq!(actual.status.code(), expected.status.code(), "{case}");
+    assert_eq!(actual.stdout, expected.stdout, "{case}");
+    assert_eq!(actual.stderr, expected.stderr, "{case}");
+}
+
 fn process_environment(case: &str, building: bool) -> Vec<(&'static str, &'static str)> {
     if case.starts_with("rust-native-conditional-require/") {
         return vec![(
@@ -5508,7 +5531,6 @@ fn buffer_byte_length_boundaries_preserve_artifacts() {
     let input = temp.path().join("main.mts");
     let target = binary(temp.path(), "buffer-byte-length-boundary");
     for source in [
-        "Buffer.byteLength(new Uint8Array([1]));",
         "Buffer.byteLength(42);",
         "Buffer.byteLength();",
         "Buffer.byteLength(...['x']);",
@@ -10037,7 +10059,6 @@ fn accessor_boundaries_preserve_previous_artifacts() {
         "class Box { set value(value: number) {} } console.log(new Box().value);",
         "class Box { get value() { return 1; } set value(value: number) {} } new Box().value += 2;",
         "class Box { get value() { return 1; } set value(value: number) {} } console.log(new Box().value++);",
-        "class Box { get value() { return 1; } } console.log(new Box()['value']);",
         "class Box { get ['value']() { return 1; } } new Box();",
         "class Base { get value(): number { return 1; } set value(n: number) {} } class Child extends Base { get value(): number { return 2; } } const box: Base = new Child(); box.value = 3;",
         "class Base { get value(): number { return 1; } set value(n: number) {} } class Child extends Base { set value(n: number) {} } const box: Base = new Child(); console.log(box.value);",
@@ -11377,14 +11398,69 @@ fn symbol_boundaries_preserve_previous_artifacts() {
 
 #[test]
 fn atomics_fresh_rejects_shared_or_unbounded_waits() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("main.ts");
     let target = binary(temp.path(), "atomics-boundary");
+    // Timeout validation is performed at runtime, including for literal
+    // timeouts. Never send the infinite wait to the Node oracle.
+    fs::write(
+        &input,
+        r#"
+        try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Infinity); }
+        catch (error) { console.log((error as Error).name, (error as Error).message); }
+        try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60001); }
+        catch (error) { console.log((error as Error).name, (error as Error).message); }
+        // Outside the fresh private wait, the native host has no shared memory.
+        try {
+            const shared = new Int32Array(new SharedArrayBuffer(4));
+            Atomics.wait(shared, 0, 0, 1);
+        } catch (error) { console.log((error as Error).name, (error as Error).message); }
+        const view = new Int32Array(1);
+        try { Atomics.wait(view, 0, 0, 1); }
+        catch (error) { console.log((error as { code?: string }).code, (error as Error).message); }
+        "#,
+    )
+    .unwrap();
+    let build = Command::new(compiler())
+        .arg("build")
+        .arg(&input)
+        .args(["--no-engine", "--out"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    success(&build);
+    let mut child = Command::new(&target)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("unbounded Atomics.wait did not reject promptly");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let run = child.wait_with_output().unwrap();
+    success(&run);
+    assert!(run.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(run.stdout).unwrap(),
+        concat!(
+            "RangeError js-rust: native Atomics.wait timeout must be finite and between 0 and 60000 ms\n",
+            "RangeError js-rust: native Atomics.wait timeout must be finite and between 0 and 60000 ms\n",
+            "ReferenceError SharedArrayBuffer is not defined\n",
+            "JSR1031 js-rust: Atomics.wait on memory shared with another thread is not ported\n",
+        )
+    );
     for source in [
-        "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Infinity);",
-        "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60001);",
+        "Atomics.wait(new Int32Array(new SharedArrayBuffer(8)), 0, 0, 1);",
         "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 1, 0, 1);",
-        "const view = new Int32Array(new SharedArrayBuffer(4)); Atomics.wait(view, 0, 0, 1);",
     ] {
         fs::write(&input, source).unwrap();
         fs::write(&target, "preserve").unwrap();
@@ -11465,6 +11541,7 @@ fn nullable_class_callable_value_does_not_publish() {
 
 #[test]
 fn codec_boundaries_preserve_artifacts() {
+    assert_corpus_matches_node("rust-native-codecs/encoder-and-views.ts");
     let temp = tempfile::tempdir().unwrap();
     fs::copy(
         root().join("tests/corpus/rust-native-codecs/tsconfig.json"),
@@ -11474,16 +11551,8 @@ fn codec_boundaries_preserve_artifacts() {
     let input = temp.path().join("main.ts");
     let target = binary(temp.path(), "boundary");
     for source in [
-        "const codec = new TextDecoder('utf-16le');",
-        "const codec = new TextDecoder('utf-8', { fatal: true });",
-        "const codec = new TextDecoder(); codec.decode(new Uint8Array(), { stream: true });",
-        "const codec = new TextEncoder(); codec.encodeInto('x', new Uint8Array(1));",
         "const codec = new TextEncoder(); const encode = codec.encode;",
-        "const codec = new TextEncoder(); codec.encode(undefined);",
         "class Custom extends TextEncoder {}",
-        "const bytes = new Uint8Array(1); console.log(bytes[99]);",
-        "const bytes = new Uint8Array(1); bytes[0] = 2;",
-        "const bytes = new Uint8Array(new ArrayBuffer(2));",
     ] {
         fs::write(&input, source).unwrap();
         fs::write(&target, "preserve").unwrap();
@@ -12057,21 +12126,13 @@ fn async_synchronous_branches_emit_the_shared_tail_once() {
 
 #[test]
 fn async_suspension_boundaries_preserve_existing_artifacts() {
+    assert_corpus_matches_node("rust-native-promises/continuation-exits.ts");
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("main.ts");
     let target = binary(temp.path(), "async-boundary");
     for source in [
-        "async function f(): Promise<number> { return Math.max(await Promise.resolve(1), 1); } f();",
-        "async function f(): Promise<number> { try { return await Promise.resolve(1); } finally { console.log('cleanup'); } } f();",
         "function identity(value: number): number { return value; } async function f(): Promise<number> { try { return identity(await Promise.resolve(1)); } finally { console.log('cleanup'); } } f();",
         "async function f(): Promise<string> { try { return (await Promise.resolve(' A ')).trim(); } finally { console.log('cleanup'); } } f();",
-        "async function f(): Promise<number> { try { const value = await Promise.resolve(1); if (value) return value; return 0; } catch { return 7; } } f();",
-        "async function f(): Promise<number> { try { const value = await Promise.resolve(1); return await Promise.resolve(value); } catch (error) { return 7; } } f();",
-        "async function f(): Promise<number> { try { const value = await Promise.resolve(1); return await Promise.resolve(value); } catch { return 7; } finally { console.log('cleanup'); } } f();",
-        "async function f(): Promise<number> { if (true) return 2; return await Promise.resolve(1); } f();",
-        "async function f(object: { value: number }): Promise<number> { const value = await Promise.resolve(1); object['value'] = value; return value; } f({ value: 2 });",
-        "const f = async (): Promise<number> => (await Promise.resolve(1)) + 1; f();",
-        "async function f(): Promise<number> { return Promise.resolve(1); } f();",
     ] {
         fs::write(&input, source).unwrap();
         for artifact in [
@@ -12530,6 +12591,7 @@ fn descriptor_boundaries_preserve_existing_artifacts() {
 
 #[test]
 fn buffer_boundaries_preserve_existing_artifacts() {
+    assert_corpus_matches_node("rust-native-buffer-byte-length/allocation-views.ts");
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
     let input = temp.path().join("main.ts");
@@ -12550,12 +12612,8 @@ fn buffer_boundaries_preserve_existing_artifacts() {
     for (source, expected) in [
         ("Buffer.alloc();", "Buffer factory overload is not ported"),
         (
-            "Buffer.alloc(2, 7);",
-            "Buffer factory overload is not ported",
-        ),
-        (
             "Buffer.allocUnsafe('2');",
-            "Buffer allocation requires a represented numeric size",
+            "native representation coercion is not ported: String -> F64",
         ),
         (
             "Buffer.allocUnsafe(2, 1);",
@@ -12565,15 +12623,6 @@ fn buffer_boundaries_preserve_existing_artifacts() {
             "Buffer.from(...['a']);",
             "Buffer.from iterable argument spreads are not ported",
         ),
-        ("Buffer.allocUnsafeSlow(1);", "Buffer static is not ported"),
-        (
-            "const alloc = Buffer.allocUnsafe; alloc(1);",
-            "Uint8Array property or extracted method is not ported",
-        ),
-        (
-            "Buffer.alloc(1).buffer;",
-            "Uint8Array property or extracted method is not ported",
-        ),
         (
             "Buffer.allocUnsafe(1).byteOffset;",
             "Buffer pool and byteOffset observations are not ported",
@@ -12582,15 +12631,7 @@ fn buffer_boundaries_preserve_existing_artifacts() {
             "Buffer.alloc(1).toString('utf8', 0, 1, 2);",
             "Buffer.toString start/end overloads are not ported",
         ),
-        (
-            "Buffer.alloc(1).readUInt8(0);",
-            "Uint8Array method/arity is not ported",
-        ),
-        (
-            "const value = Buffer.alloc(1); value[0] = 4;",
-            "indexed writes need a native dictionary",
-        ),
-        ("new Buffer(1);", "native subset only, no fallback"),
+        ("new Buffer(1);", "dynamic construction is not ported"),
         (
             "const sizes = [2]; Buffer.alloc(...sizes);",
             "Buffer factory overload is not ported",
@@ -12841,6 +12882,7 @@ fn read_file_boundaries_preserve_existing_artifacts() {
 
 #[test]
 fn array_spread_boundaries_preserve_existing_artifacts() {
+    assert_corpus_matches_node("rust-native-array-spread/sparse-and-iterable.ts");
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
     let input = temp.path().join("main.ts");
@@ -12856,15 +12898,7 @@ fn array_spread_boundaries_preserve_existing_artifacts() {
             .unwrap(),
     );
     for source in [
-        "const input:any=[1,2]; const copy=[...input]; console.log(copy.length);",
-        "const input='ab'; const copy=[...input]; console.log(copy.length);",
-        "const input=new Set([1]); const copy=[...input]; console.log(copy.length);",
         "const input={0:1,length:1}; const copy=[...input]; console.log(copy.length);",
-        "const input:number[]|undefined=undefined; const copy=[...input]; console.log(copy.length);",
-        "const copy=[1,,...[2]]; console.log(copy.length);",
-        "const input=[1,,2]; const copy=[...input]; console.log(copy.length);",
-        "const input:readonly [number,...number[]]=[1,2]; const copy=[...input]; console.log(copy.length);",
-        "const copy:[number,number]=[...[1,2]]; console.log(copy.length);",
         "const cb=()=>1; const input=[cb]; const seen=new Set([cb,...input]); console.log(seen.size);",
     ] {
         fs::write(&input, format!("// @ts-nocheck\n{source}\n")).unwrap();
@@ -13035,8 +13069,7 @@ fn array_reduce_unimplemented_overloads_preserve_existing_artifacts() {
     let input = temp.path().join("main.ts");
     let target = binary(temp.path(), "reduce-boundary");
     for source in [
-        "[1,2].reduce((a,b) => a+String(b), '');",
-        "['a','b'].reduce((a,b) => a+b);",
+        "[1,2].reduce(...[(a,b) => a+b]);",
         "[1,2].reduce(...[(a,b) => a+b, 0]);",
     ] {
         fs::write(&input, format!("// @ts-nocheck\n{source}\n")).unwrap();
@@ -15208,6 +15241,7 @@ fn public_declaration_constructor_boundaries_preserve_artifacts() {
 
 #[test]
 fn array_sequence_boundaries_preserve_existing_artifacts() {
+    assert_corpus_matches_node("rust-native-array-methods/overloads.ts");
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
     let input = temp.path().join("main.ts");
@@ -15220,9 +15254,6 @@ fn array_sequence_boundaries_preserve_existing_artifacts() {
         "[1].every(1);",
         "[1].every(...[() => true]);",
         "[1].slice({ valueOf() { return 0; } });",
-        "function f(value: number[] | undefined) { return value!.slice(); } f(undefined);",
-        "function f(value: number[] | undefined) { return value!.some(() => true); } f(undefined);",
-        "function f(value: number[] | undefined) { return value!.every(() => true); } f(undefined);",
     ] {
         fs::write(&input, format!("// @ts-nocheck\n{source}\n")).unwrap();
         let artifacts = [
@@ -17011,8 +17042,7 @@ fn array_sort_boundaries_preserve_existing_artifacts() {
     let input = temp.path().join("main.mts");
     let target = binary(temp.path(), "array-sort-boundary");
     for source in [
-        "const values = ['b', 'a']; values.sort((a, b) => a.localeCompare(b));",
-        "const values = [3, 1]; values.sort();",
+        "const values = ['b', 'a']; values.sort(...[undefined]);",
         "const values = ['b', 'a']; values.sort(undefined);",
     ] {
         fs::write(&input, format!("// @ts-nocheck\n{source}\n")).unwrap();
@@ -17381,17 +17411,14 @@ fn array_find_boundaries_preserve_existing_artifacts() {
 
 #[test]
 fn array_rest_boundaries_preserve_existing_artifacts() {
+    assert_corpus_matches_node("rust-native-array-rest/iterable-bindings.mts");
     let temp = tempfile::tempdir().unwrap();
     metadata_project(temp.path());
     let input = temp.path().join("main.mts");
     let target = binary(temp.path(), "array-rest-boundary");
     for source in [
-        "function run() { const [...rest] = 'abc'; console.log(rest); } run();",
-        "function run(value: any) { const [...rest] = value; console.log(rest); } run([1]);",
-        "function run() { const [...rest] = new Set([1]); console.log(rest); } run();",
-        "const [...rest] = [1, 2]; console.log(rest);",
-        "function run() { const [x = 1, ...rest] = [2]; console.log(x, rest); } run();",
-        "function run() { const [[x], ...rest] = [[2]]; console.log(x, rest); } run();",
+        "const source = { *[Symbol.iterator]() { yield 1; } }; const [...rest] = source; console.log(rest);",
+        "function run() { const [...rest] = { *[Symbol.iterator]() { yield 1; } }; console.log(rest); } run();",
     ] {
         fs::write(&input, format!("// @ts-nocheck\n{source}\n")).unwrap();
         let artifacts = [

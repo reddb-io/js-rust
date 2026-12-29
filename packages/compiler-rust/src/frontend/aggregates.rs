@@ -6012,6 +6012,23 @@ impl Lowerer<'_> {
                         ))
             })
         {
+            // A dynamic literal cannot turn a missing element into a required
+            // number. Planned optional fields can keep the actual value.
+            for &property in &properties {
+                if property.kind() == SyntaxKind::PropertyAssignment
+                    && self.asserted_bytes_index_misses(property.initializer())
+                    && let Some(name) = self.data_property_name(property.name())
+                    && self.records[shape_id]
+                        .fields
+                        .iter()
+                        .any(|field| field.name == name && field.r#type == Type::F64)
+                {
+                    return Err(self.refuse(
+                        property,
+                        "native representation coercion is not ported: undefined typed array element to number",
+                    ));
+                }
+            }
             // A checker-refined branch can read a live field whose value is
             // outside its declared type. Build the owning object before
             // installing the contextual record view, so the guard and later

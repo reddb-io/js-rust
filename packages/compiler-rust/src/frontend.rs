@@ -1262,6 +1262,30 @@ impl<'a> Lowerer<'a> {
             .then_some((module, member))
     }
 
+    fn erased_concat_call(
+        &mut self,
+        node: Node,
+        member: Node,
+        receiver: Expr,
+    ) -> Result<Expr, String> {
+        // An unchecked JSDoc string view may be an Array at runtime.
+        // Dispatch on the original erased value.
+        let owner = if let Expr::DynCheck { value, .. } = receiver {
+            *value
+        } else {
+            self.coerce(receiver, Type::Dyn, member.expression())?
+        };
+        Ok(Expr::DynInvoke {
+            recv: Box::new(owner),
+            callee_name: "concat".into(),
+            method: "concat".into(),
+            args: self.dynamic_call_arguments(node)?,
+            optional: false,
+            r#type: Type::Dyn,
+            loc: self.loc(node),
+        })
+    }
+
     fn dynamic_call_arguments(&mut self, call: Node) -> Result<Vec<Expr>, String> {
         let mut args = Vec::new();
         for argument in call.arguments() {
@@ -8911,23 +8935,8 @@ impl<'a> Lowerer<'a> {
                         && member.name().text() == "concat"
                         && checked_receiver == Some(Type::String)
                     {
-                        // An unchecked JSDoc string view may be an Array at
-                        // runtime. Dispatch on the original erased value.
                         let owner = self.expression(member.expression())?;
-                        let owner = if let Expr::DynCheck { value, .. } = owner {
-                            *value
-                        } else {
-                            self.coerce(owner, Type::Dyn, member.expression())?
-                        };
-                        return Ok(Expr::DynInvoke {
-                            recv: Box::new(owner),
-                            callee_name: "concat".into(),
-                            method: "concat".into(),
-                            args: self.dynamic_call_arguments(node)?,
-                            optional: false,
-                            r#type: Type::Dyn,
-                            loc: self.loc(node),
-                        });
+                        return self.erased_concat_call(node, member, owner);
                     }
                     if !erased_local
                         && checked_receiver

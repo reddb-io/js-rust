@@ -20,6 +20,7 @@ class Fault extends Error { get field(): number { return 1; } }
 console.log("error accessor", new Fault("message").field);
 class Box { get value() { return 1; } }
 console.log("getter only", new Box().value);
+console.log("indexed getter", new Box()['value']);
 class Optional {
   stored: number | undefined;
   get value(): number | undefined { return this.stored; }

@@ -741,9 +741,66 @@ impl Lowerer<'_> {
             loc: self.loc(node),
         }))
     }
+    /// A fixed-length view created with a literal size cannot grow. A
+    /// non-null assertion on a known miss still produces undefined.
+    pub(super) fn asserted_bytes_index_misses(&mut self, node: Node) -> bool {
+        let assertion = receivers::reference_node(node);
+        if assertion.kind() != SyntaxKind::NonNullExpression {
+            return false;
+        }
+        let access = primitives::primitive_source(assertion);
+        if access.kind() != SyntaxKind::ElementAccessExpression {
+            return false;
+        }
+        let index = primitives::primitive_source(access.argument_expression());
+        if index.kind() != SyntaxKind::NumericLiteral {
+            return false;
+        }
+        let mut source = primitives::primitive_source(access.expression());
+        if source.kind() == SyntaxKind::Identifier {
+            let symbol = self.symbol(source);
+            let Some(initializer) = self.const_initializer(symbol) else {
+                return false;
+            };
+            source = initializer;
+        }
+        if source.kind() != SyntaxKind::NewExpression {
+            return false;
+        }
+        let constructor = self.symbol(source.expression());
+        if self.standard_name(constructor, TYPED_ARRAYS).is_none() {
+            return false;
+        }
+        let number =
+            |n: Node| source_frontend::jsnum::from_string(&n.text().replace('_', "")).value();
+        let args = source.arguments().into_iter().collect::<Vec<_>>();
+        match args.as_slice() {
+            [] => true,
+            [size] if size.kind() == SyntaxKind::NumericLiteral => number(index) >= number(*size),
+            _ => false,
+        }
+    }
+
     // The portable byte get traps by design. Source indexing must guard it
     // and retain undefined rather than fabricate a byte or trust checker bounds.
     pub(super) fn bytes_index(&mut self, node: Node, receiver: Expr) -> Result<Expr, String> {
+        let assertion = node.parent();
+        if assertion.kind() == SyntaxKind::NonNullExpression
+            && assertion.parent().kind() == SyntaxKind::VariableDeclaration
+            && self.asserted_bytes_index_misses(assertion)
+        {
+            let symbol = self.symbol(assertion.parent().name());
+            if self
+                .module_bindings
+                .get(&symbol)
+                .is_some_and(|binding| binding.r#type == Type::F64)
+            {
+                return Err(self.refuse(
+                    assertion,
+                    "module binding layout differs from the undefined typed array element",
+                ));
+            }
+        }
         let index = self.expression(node.argument_expression())?;
         self.bytes_index_value(node, receiver, index)
     }

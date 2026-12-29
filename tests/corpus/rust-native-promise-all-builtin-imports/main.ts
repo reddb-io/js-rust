@@ -15,13 +15,18 @@ class Saver {
     const [{ createWriteStream }, { format }] = await Promise.all([import('node:fs'), import('node:util')]);
     return typeof createWriteStream + typeof format + path;
   }
+  async watch(): Promise<string> {
+    const [{ watch }, { format }] = await Promise.all([import('node:fs'), import('node:util')]);
+    return typeof watch + typeof format;
+  }
 }
 async function main(): Promise<void> {
   const saver = new Saver();
   console.log(await saver.write('/tmp/report.json'));
   console.log(await saver.write('notes.txt'));
+  console.log(await saver.stream('x'));
   if (process.argv[2] === 'unported') {
-    await saver.stream('x').then(
+    await saver.watch().then(
       (value) => console.log(value),
       (error: unknown) => console.log('rejected', (error as { code?: string }).code, error instanceof Error ? error.message : typeof error),
     );

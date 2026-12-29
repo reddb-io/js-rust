@@ -43,6 +43,28 @@ impl Lowerer<'_> {
             );
         }
         let owners = self.container_owners(files);
+        // A function taking an array element can cache its record layout on
+        // the first parameter pass. Reserve missing typed-array elements
+        // before that happens. The normal fixpoint still joins all owners.
+        for owner in &owners {
+            if owner.records.iter().any(|record| {
+                record.properties().into_iter().any(|property| {
+                    if property.kind() != SyntaxKind::PropertyAssignment
+                        || property.initializer().kind() != SyntaxKind::NonNullExpression
+                    {
+                        return false;
+                    }
+                    let read = primitives::primitive_source(property.initializer());
+                    if read.kind() != SyntaxKind::ElementAccessExpression {
+                        return false;
+                    }
+                    let source = self.checker.get_type_at_location(read.expression());
+                    self.standard_byte_type(source).is_some()
+                })
+            }) {
+                self.solve_container_abi(std::slice::from_ref(owner));
+            }
+        }
         if trace {
             eprintln!(
                 "js-rust: value layouts: {} container owners ({} ms)",

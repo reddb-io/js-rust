@@ -1164,7 +1164,7 @@ impl Lowerer<'_> {
         unique.then_some(tag)
     }
 
-    fn const_initializer(&self, symbol: u32) -> Option<Node> {
+    pub(super) fn const_initializer(&self, symbol: u32) -> Option<Node> {
         if symbol == 0 {
             return None;
         }
