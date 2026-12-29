@@ -26433,8 +26433,8 @@
      "message": "Cannot assign to '[Symbol.toStringTag]' because it is a read-only property.",
      "loc": {
       "file": "<repo>/tests/corpus/rust-native-ordinary-emitter-refusals/main.cjs",
-      "start": 951,
-      "end": 969
+      "start": 1013,
+      "end": 1031
      }
     }
    ]
