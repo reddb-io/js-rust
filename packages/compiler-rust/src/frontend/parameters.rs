@@ -974,6 +974,21 @@ impl Lowerer<'_> {
         ty: Type,
         preserve_value: bool,
     ) -> Result<Expr, String> {
+        // A JavaScript implementation may accept an unknown value where its
+        // declaration names an imported namespace. Pass the shared export
+        // snapshot, which also checks that the bindings are stable.
+        if ty == Type::Dyn
+            && argument.kind() == SyntaxKind::Identifier
+            && self.module_namespace(argument)
+            && self.native_namespace_binding(argument).is_none()
+        {
+            let source = self.checker.get_type_at_location(argument);
+            if let Some(namespace) = self.namespace_value_type(source)
+                && let Some(value) = self.namespace_erased_value(namespace, argument)?
+            {
+                return Ok(value);
+            }
+        }
         if preserve_value
             && ty == Type::Dyn
             && matches!(
