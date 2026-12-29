@@ -559,6 +559,7 @@ impl Lowerer<'_> {
         if self.standard_form_data_type(id)
             || self.standard_constructor_value_type(id)
             || self.standard_require_type(id)
+            || self.standard_fs_callback_type(id)
         {
             return Some(Type::Dyn);
         }

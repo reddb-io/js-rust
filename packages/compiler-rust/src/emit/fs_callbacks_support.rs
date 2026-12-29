@@ -131,13 +131,14 @@ fn native_fs_operation(operation: &str, args: &[NativeValue]) -> Vec<NativeValue
         "writev" => {
             let fd = native_fs_number(args.first(), "fd");
             let buffers = args.get(1).cloned().unwrap_or(NativeValue::Undefined);
-            let views = match &buffers {
-                NativeValue::Array(views) => runtime::array_values(views)
+            // Read both specialized Buffer[] and erased arrays through the
+            // same view. The callback receives the original array below.
+            let views = native_array_to_dynamic(&buffers).and_then(|views| {
+                runtime::array_values(&views)
                     .into_iter()
                     .map(native_file_handle_bytes)
-                    .collect::<Option<Vec<_>>>(),
-                _ => None,
-            };
+                    .collect::<Option<Vec<_>>>()
+            });
             let Some(views) = views else {
                 native_fs_invalid("buffers", "an instance of ArrayBufferView[]", &buffers);
             };

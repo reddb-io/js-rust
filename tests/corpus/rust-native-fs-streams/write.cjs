@@ -72,6 +72,8 @@ const steps = [
       write(fd, buffer, offset, length, position, done) { calls.push(`write ${buffer} ${offset} ${length} ${position}`); fs.write(fd, buffer, offset, Math.min(2, length), position, done); },
       close(fd, done) { calls.push('close'); fs.close(fd, done); },
     };
+    const callbacks = { read: fs.read, write: fs.write };
+    console.log('fs callbacks', own.open === fs.open, callbacks.read === fs.read, callbacks.write === fs.write);
     const stream = events(fs.createWriteStream(file, { fs: own, start: 0 }), 'own fs', () => { console.log(calls, text()); next(); });
     stream.write('abcde');
     stream.end('fg');
@@ -96,8 +98,9 @@ const steps = [
       fs.read(fd, { buffer, position: 0, length: 2 }, (error, count) => {
         console.log(error, count, String(buffer));
         console.log(fs.writeSync(fd, 'zz', 2), fs.writeSync(fd, Buffer.from('ABCDEF'), 2, 3, 6));
-        fs.writev(fd, [Buffer.from('<'), Buffer.from('>')], 0, (error, count) => {
-          console.log(error, count, text());
+        const vectors = [Buffer.from('<'), Buffer.from('>')];
+        fs.writev(fd, vectors, 0, (error, count, same) => {
+          console.log(error, count, text(), same === vectors);
           fs.closeSync(fd);
           next();
         });

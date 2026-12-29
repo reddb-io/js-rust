@@ -2,6 +2,28 @@
 use super::*;
 
 impl Lowerer<'_> {
+    // @types/node merges callback functions such as fs.open with a namespace
+    // for __promisify__. The native module exports a single host function.
+    // Keep its identity when it is stored in a custom stream's fs options.
+    pub(super) fn standard_fs_callback_type(&self, id: TypeId) -> bool {
+        let symbol = self.checker.ty(id).symbol();
+        if symbol.0 == 0 {
+            return false;
+        }
+        let info = self.checker.sym(symbol);
+        info.flags
+            .intersects(SymbolFlags::VALUE_MODULE | SymbolFlags::NAMESPACE_MODULE)
+            && builtins::fs_function(&info.name)
+            && info.declarations.iter().any(|declaration| {
+                !declaration.is_nil()
+                    && declaration.kind() == SyntaxKind::FunctionDeclaration
+                    && source_file_info(get_source_file_of_node(*declaration))
+                        .file_name
+                        .replace('\\', "/")
+                        .ends_with("/@types/node/fs.d.ts")
+            })
+    }
+
     pub(super) fn async_numeric_open_call(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let source = node.arguments().into_iter().collect::<Vec<_>>();
         if source.len() < 2 || self.ty(source[1]).ok() != Some(Type::F64) {
