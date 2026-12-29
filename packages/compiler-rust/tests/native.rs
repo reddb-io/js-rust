@@ -996,6 +996,16 @@ fn class_mixins_match_node_and_refuse_ambiguous_parents() {
             .output()
             .unwrap();
         success(&built);
+        // One property lookup body must serve every constructor variant.
+        // Duplicating it per class can exhaust rustc on large bundles.
+        let source = fs::read_to_string(target.with_extension("rs")).unwrap();
+        assert_eq!(
+            source
+                .matches("native_class_value_get(class, &key, &value)")
+                .count(),
+            1,
+            "{name}: duplicated constructor property dispatch"
+        );
         let expected = Command::new(oracle())
             .arg(&input)
             .arg("apply")
@@ -2596,9 +2606,15 @@ fn fixed_callbacks_accept_contextual_rest_arguments() {
 fn indexed_class_data_slots_preserve_values_and_property_order() {
     let fixtures = root().join("tests/fixtures/class-indexed-slots");
     let temp = tempfile::tempdir().unwrap();
-    for (index, source) in ["main.ts", "keys.ts", "order-main.ts", "inheritance.ts"]
-        .iter()
-        .enumerate()
+    for (index, source) in [
+        "main.ts",
+        "keys.ts",
+        "order-main.ts",
+        "inheritance.ts",
+        "method.ts",
+    ]
+    .iter()
+    .enumerate()
     {
         let input = fixtures.join(source);
         let target = binary(temp.path(), &format!("indexed-class-{index}"));
@@ -2612,11 +2628,13 @@ fn indexed_class_data_slots_preserve_values_and_property_order() {
         success(&built);
         let node = Command::new(oracle()).arg(&input).output().unwrap();
         let native = Command::new(&target).output().unwrap();
+        success(&node);
+        success(&native);
         assert_eq!(native.status.code(), node.status.code(), "{source}");
         assert_eq!(native.stdout, node.stdout, "{source}");
         assert_eq!(native.stderr, node.stderr, "{source}");
     }
-    for source in ["accessor.ts", "method.ts", "dynamic-key.ts"] {
+    for source in ["accessor.ts", "dynamic-key.ts"] {
         let output = temp.path().join("refused.ir.json");
         let result = Command::new(compiler())
             .arg("build")
