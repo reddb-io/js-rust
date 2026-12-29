@@ -2,55 +2,6 @@
 //! The portable object ABI is a private zero-field capsule, never an export snapshot.
 use super::*;
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn namespace_snapshots_keep_unsupported_erased_payloads_refused() {
-        std::thread::Builder::new()
-            .stack_size(32 * 1024 * 1024)
-            .spawn(|| {
-                let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/fixtures/namespace-symbol-default");
-                let lower = |name: &str| {
-                    let input = root.join(name).canonicalize().unwrap();
-                    let work = tempfile::Builder::new()
-                        .prefix("js-rust-namespace-erasure-")
-                        .tempdir()
-                        .unwrap();
-                    crate::frontend::lower(&input, work.path(), None, false)
-                };
-
-                // Both the owner and its WeakMap survive erasure as native handles.
-                let module = lower("weak-map-main.mts").unwrap_or_else(|error| panic!("{error}"));
-                assert!(module.classes.iter().any(|class| {
-                    class.name == "native_builtin_WeakMap"
-                        && ["get", "set"]
-                            .iter()
-                            .all(|name| class.method_names.iter().any(|method| method == *name))
-                }));
-                let rust = crate::emit::rust(&module).unwrap_or_else(|error| panic!("{error}"));
-                assert!(!rust.contains("erasing WeakMap"));
-
-                // Materializing the snapshot demands the payload's symbol descriptor.
-                // A generic method must be refused at its declaration.
-                let Err(error) = lower("generic-symbol-main.mts") else {
-                    panic!("generic symbol method was accepted through an erased namespace");
-                };
-                assert!(
-                    error.starts_with("JSRN1001:")
-                        && error.contains("generic-symbol.mts:")
-                        && error.contains(
-                            "demanded generic or overloaded symbol methods are not ported"
-                        ),
-                    "{error}"
-                );
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-}
-
 #[derive(Clone, Default)]
 pub(super) struct NamespaceValues {
     pub(super) static_copies: HashMap<declarations::Key, HashSet<u32>>,
@@ -560,6 +511,7 @@ impl Lowerer<'_> {
             methods: vec![],
             symbol_methods: vec![],
             symbol_brand: None,
+            static_names: vec![],
             method_names: vec![],
             loc: loc.clone(),
         });
@@ -719,14 +671,18 @@ impl Lowerer<'_> {
         let arms = &self.unions[union_id].arms;
         (self.namespace_values.non_thenable.contains(&ty)
             && arms.contains(&ty)
-            && arms.iter().all(|arm| arm == &ty || matches!(arm, Type::Null | Type::Undefined)))
-            .then_some(Type::Promise { inner: Box::new(ty) })
+            && arms
+                .iter()
+                .all(|arm| arm == &ty || matches!(arm, Type::Null | Type::Undefined)))
+        .then_some(Type::Promise {
+            inner: Box::new(ty),
+        })
     }
 
     pub(super) fn namespace_reference(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if node.kind() != SyntaxKind::Identifier
             || !self.module_namespace(node)
-            || self.native_namespace(node).is_some()
+            || self.native_namespace_binding(node).is_some()
         {
             return Ok(None);
         }
@@ -914,7 +870,7 @@ impl Lowerer<'_> {
         let receiver = self.expected_expression(receiver_node, Type::Bool)?;
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
         let name = member.name().text();
-        let (operation, mut args, result) = match name.as_ref() {
+        let (operation, mut args, result) = match name {
             "join" | "resolve" => {
                 let operation = if name == "join" {
                     "path.selectedJoin"
@@ -936,7 +892,7 @@ impl Lowerer<'_> {
                         self.refuse(node, &format!("path strategy {name} expects one argument"))
                     );
                 }
-                let operation = match name.as_ref() {
+                let operation = match name {
                     "normalize" => "path.selectedNormalize",
                     "dirname" => "path.selectedDirname",
                     "extname" => "path.selectedExtname",
@@ -1012,7 +968,7 @@ impl Lowerer<'_> {
         if !self.standard_path_namespace_type(receiver_type) {
             return Ok(None);
         }
-        let operation = match node.name().text().as_ref() {
+        let operation = match node.name().text() {
             "sep" => "path.selectedSep",
             "delimiter" => "path.selectedDelimiter",
             _ => return Ok(None),
@@ -1135,5 +1091,54 @@ impl Lowerer<'_> {
                 }
             }))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn namespace_snapshots_keep_unsupported_erased_payloads_refused() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/namespace-symbol-default");
+                let lower = |name: &str| {
+                    let input = root.join(name).canonicalize().unwrap();
+                    let work = tempfile::Builder::new()
+                        .prefix("js-rust-namespace-erasure-")
+                        .tempdir()
+                        .unwrap();
+                    crate::frontend::lower(&input, work.path(), None, false)
+                };
+
+                // Both the owner and its WeakMap survive erasure as native handles.
+                let module = lower("weak-map-main.mts").unwrap_or_else(|error| panic!("{error}"));
+                assert!(module.classes.iter().any(|class| {
+                    class.name == "native_builtin_WeakMap"
+                        && ["get", "set"]
+                            .iter()
+                            .all(|name| class.method_names.iter().any(|method| method == *name))
+                }));
+                let rust = crate::emit::rust(&module).unwrap_or_else(|error| panic!("{error}"));
+                assert!(!rust.contains("erasing WeakMap"));
+
+                // Materializing the snapshot demands the payload's symbol descriptor.
+                // A generic method must be refused at its declaration.
+                let Err(error) = lower("generic-symbol-main.mts") else {
+                    panic!("generic symbol method was accepted through an erased namespace");
+                };
+                assert!(
+                    error.starts_with("JSRN1001:")
+                        && error.contains("generic-symbol.mts:")
+                        && error.contains(
+                            "demanded generic or overloaded symbol methods are not ported"
+                        ),
+                    "{error}"
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

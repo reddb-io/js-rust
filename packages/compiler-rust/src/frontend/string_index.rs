@@ -31,6 +31,8 @@ impl Lowerer<'_> {
             let symbol = self.symbol(member.expression());
             if symbol != 0
                 && !self.nested_assignment_symbols.contains(&symbol)
+                && (!self.js_absence_parameters.contains(&symbol)
+                    || !self.string_view(&receiver.ty()))
                 && self.ty(member.expression()).ok() == Some(Type::String)
             {
                 // A read-only captured cell can retain its broad owning ABI

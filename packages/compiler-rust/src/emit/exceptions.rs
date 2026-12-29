@@ -10,6 +10,7 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
     output.push_str("value @ (NativeValue::Undefined | NativeValue::Null | NativeValue::BigInt(_) | NativeValue::Number(_) | NativeValue::Boolean(_) | NativeValue::String(_)) => native_value_string(value), _ => runtime::JsString::from(\"[object Object]\"), } }\n");
     output.push_str("fn native_exception_string(caught: &runtime::Caught) -> runtime::JsString { if runtime::caught_is::<NativeValue>(caught) { let value = runtime::caught_narrow::<NativeValue>(caught); return native_exception_value_string(&value); } runtime::caught_to_string(caught) }\n");
     if module.classes.iter().any(|c| c.name == "%Error") {
+        output.push_str(include_str!("system_errors_support.rs"));
         output.push_str("fn native_caught(caught: runtime::Caught) -> NativeValue { if runtime::caught_is::<NativeValue>(&caught) { return runtime::caught_narrow::<NativeValue>(&caught); } if runtime::caught_is::<f64>(&caught) { return NativeValue::Number(runtime::caught_narrow::<f64>(&caught)); } if runtime::caught_is::<bool>(&caught) { return NativeValue::Boolean(runtime::caught_narrow::<bool>(&caught)); } if runtime::caught_is::<runtime::JsString>(&caught) { return NativeValue::String(runtime::caught_narrow::<runtime::JsString>(&caught)); } if runtime::caught_is_error(&caught) { let error = runtime::caught_error_value(&caught); let name = runtime::error_name(&error); let message = runtime::error_message(&error); let code = runtime::error_code(&error); let object = match name.well_formed_utf8().unwrap_or(\"\") {\n");
         for (index, class) in module.classes.iter().enumerate().filter(|(_, c)| c.runtime) {
             writeln!(
@@ -24,7 +25,7 @@ pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
             .iter()
             .position(|c| c.name == "%Error")
             .unwrap();
-        writeln!(output, "_ => instance_allocate_{root}(NativeClass({root})), }}; object.with_mut(|object| {{ let error = object.error.as_mut().expect(\"validated Error receiver\"); error.name = NativeValue::String(name); error.message = NativeValue::String(message); if let Some(code) = code {{ error.own.push((runtime::JsString::from(\"code\"), NativeValue::String(code))); }} }}); return NativeValue::Instance(object); }} runtime::throw_type_error(\"js-rust: unknown native exception payload\".into()) }}").unwrap();
+        writeln!(output, "_ => instance_allocate_{root}(NativeClass({root})), }}; object.with_mut(|object| {{ let error = object.error.as_mut().expect(\"validated Error receiver\"); error.name = NativeValue::String(name); if let Some(code) = code {{ error.own.extend(native_system_error_fields(&code, &message)); }} error.message = NativeValue::String(message); }}); return NativeValue::Instance(object); }} runtime::throw_type_error(\"js-rust: unknown native exception payload\".into()) }}").unwrap();
     } else {
         output.push_str("fn native_caught(caught: runtime::Caught) -> NativeValue { if runtime::caught_is::<NativeValue>(&caught) { return runtime::caught_narrow::<NativeValue>(&caught); } runtime::throw_type_error(\"js-rust: native exception conversion requires Error classes\".into()) }\n");
     }
@@ -48,6 +49,34 @@ pub(super) fn region(
     }
     writeln!(output, "runtime::Completion::<{}>::Normal\n}})) {{ Ok(completion) => completion, Err(payload) => runtime::Completion::Throw(runtime::caught_from_panic(payload)), }}", rust_type(function.return_type.clone(), module)).unwrap();
 }
+
+/// The loops that the code written since `start` leaves or continues, as
+/// `(break, continue)`. A `break` that never happens must not get an arm: it
+/// would give an endless loop a value.
+pub(super) fn taken_jumps<'a>(
+    output: &str,
+    start: usize,
+    targets: &'a [JumpTarget],
+) -> Vec<(usize, &'a JumpTarget, (bool, bool))> {
+    let code = &output[start..];
+    let taken =
+        |kind: &str, id: usize| code.contains(&format!("return runtime::Completion::{kind}({id})"));
+    targets
+        .iter()
+        .enumerate()
+        .map(|(id, target)| {
+            (
+                id,
+                target,
+                (
+                    taken("Break", id),
+                    target.allows_continue && taken("Continue", id),
+                ),
+            )
+        })
+        .collect()
+}
+
 pub(super) fn statement(
     stmt: &Stmt,
     function: &Function,
@@ -97,6 +126,7 @@ fn statement_with_return(
     else {
         unreachable!()
     };
+    let start = output.len();
     output.push_str("{ let pending = ");
     region(try_body, function, module, output, flow);
     output.push_str(";\n");
@@ -143,15 +173,17 @@ fn statement_with_return(
         "{returned} }}, runtime::Completion::Throw(caught) => runtime::rethrow_caught(caught),"
     )
     .unwrap();
-    for (id, target) in flow.targets.iter().enumerate() {
-        writeln!(output, "runtime::Completion::Break({id}) => {{").unwrap();
-        iterator_closes(output, &flow.targets, flow.region, id);
-        if target.region == flow.region {
-            writeln!(output, "break 'native_loop_{id}; }},").unwrap();
-        } else {
-            writeln!(output, "return runtime::Completion::Break({id}); }},").unwrap();
+    for (id, target, jumps) in taken_jumps(output, start, &flow.targets) {
+        if jumps.0 {
+            writeln!(output, "runtime::Completion::Break({id}) => {{").unwrap();
+            iterator_closes(output, &flow.targets, flow.region, id);
+            if target.region == flow.region {
+                writeln!(output, "break 'native_loop_{id}; }},").unwrap();
+            } else {
+                writeln!(output, "return runtime::Completion::Break({id}); }},").unwrap();
+            }
         }
-        if target.allows_continue {
+        if jumps.1 {
             writeln!(output, "runtime::Completion::Continue({id}) => {{").unwrap();
             iterator_closes(output, &flow.targets, flow.region, id + 1);
             if target.region == flow.region {

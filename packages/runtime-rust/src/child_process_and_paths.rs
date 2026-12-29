@@ -1,4 +1,5 @@
 struct SyncChildOutput {
+    pid: u32,
     status: std::process::ExitStatus,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
@@ -99,6 +100,7 @@ fn run_sync_child(
         )
     };
     Ok(SyncChildOutput {
+        pid: child.id(),
         status,
         stdout: join_reader(stdout_reader)?,
         stderr: join_reader(stderr_reader)?,
@@ -304,6 +306,7 @@ pub fn child_exec_capture(
         });
     }
     Gc::new(SpawnResultData {
+        pid: f64::from(output.pid),
         status: Some(0.0),
         signal: None,
         stdout: JsString::from(String::from_utf8_lossy(&output.stdout).as_ref()),
@@ -315,6 +318,8 @@ pub fn child_exec_capture(
 }
 
 pub struct SpawnResultData {
+    /// Zero when the command did not start.
+    pid: f64,
     status: Option<f64>,
     signal: Option<JsString>,
     stdout: JsString,
@@ -415,6 +420,7 @@ fn child_spawn_sync_core(
         Err(error) => {
             let code = fs_error_code(&error);
             Gc::new(SpawnResultData {
+                pid: 0.0,
                 status: None,
                 signal: None,
                 stdout: string(""),
@@ -442,6 +448,7 @@ fn child_spawn_sync_core(
                 child_exit_signal(&output.status)
             };
             Gc::new(SpawnResultData {
+                pid: f64::from(output.pid),
                 status: if output.timed_out || output.max_buffer_exceeded {
                     None
                 } else {
@@ -594,6 +601,10 @@ pub fn spawn_result_status(result: &JsSpawnResult) -> Option<f64> {
     result.with(|result| result.status)
 }
 
+pub fn spawn_result_pid(result: &JsSpawnResult) -> f64 {
+    result.with(|result| result.pid)
+}
+
 pub fn spawn_result_signal(result: &JsSpawnResult) -> Option<JsString> {
     result.with(|result| result.signal.clone())
 }
@@ -632,6 +643,9 @@ pub struct StatsData {
     atime_ms: f64,
     mtime_ms: f64,
     identity: Option<(f64, f64)>,
+    // Node creates each Date on first read and keeps returning that object.
+    atime_date: std::cell::OnceCell<JsDate>,
+    mtime_date: std::cell::OnceCell<JsDate>,
 }
 
 impl Trace for StatsData {
@@ -834,6 +848,8 @@ fn stats_from_metadata(
         atime_ms: system_time_ms(metadata.accessed()),
         mtime_ms: system_time_ms(metadata.modified()),
         identity,
+        atime_date: std::cell::OnceCell::new(),
+        mtime_date: std::cell::OnceCell::new(),
     })
 }
 
@@ -931,6 +947,22 @@ pub fn stats_atime_ms(stats: &JsStats) -> f64 {
 }
 pub fn stats_mtime_ms(stats: &JsStats) -> f64 {
     stats.with(|stats| stats.mtime_ms)
+}
+pub fn stats_atime_date(stats: &JsStats) -> JsDate {
+    stats.with(|stats| {
+        stats
+            .atime_date
+            .get_or_init(|| date_value_new(math_round(stats.atime_ms)))
+            .clone()
+    })
+}
+pub fn stats_mtime_date(stats: &JsStats) -> JsDate {
+    stats.with(|stats| {
+        stats
+            .mtime_date
+            .get_or_init(|| date_value_new(math_round(stats.mtime_ms)))
+            .clone()
+    })
 }
 
 fn normalize_posix(path: &str) -> String {

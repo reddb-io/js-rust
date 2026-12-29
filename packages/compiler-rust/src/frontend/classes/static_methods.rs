@@ -42,11 +42,177 @@ pub(super) fn reads_super(node: Node) -> bool {
     visit(node, true)
 }
 
+/// A static method or getter that an untyped class value can answer by name.
+/// Static blocks run inline where the class is created. A `var` declaration
+/// would need a variable scope of its own there.
+pub(super) fn declares_hoisted_names(node: Node) -> bool {
+    match node.kind() {
+        SyntaxKind::ClassDeclaration => return true,
+        SyntaxKind::FunctionDeclaration
+        | SyntaxKind::FunctionExpression
+        | SyntaxKind::ArrowFunction
+        | SyntaxKind::ClassExpression
+        | SyntaxKind::MethodDeclaration
+        | SyntaxKind::GetAccessor
+        | SyntaxKind::SetAccessor => return false,
+        SyntaxKind::VariableDeclarationList
+            if !node.flags().intersects(NodeFlags::CONST | NodeFlags::LET) =>
+        {
+            return true;
+        }
+        _ => {}
+    }
+    let mut found = false;
+    node.for_each_child(&mut |child| {
+        found |= declares_hoisted_names(child);
+        found
+    });
+    found
+}
+
+pub(super) fn named_static(member: Node) -> bool {
+    matches!(
+        member.kind(),
+        SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+    ) && member.modifier_flags().intersects(ModifierFlags::STATIC)
+        && matches!(
+            member.name().kind(),
+            SyntaxKind::Identifier | SyntaxKind::StringLiteral
+        )
+}
+
+fn own_class_param(class_name: String) -> Param {
+    Param {
+        local_id: "own_class".into(),
+        name: "own class".into(),
+        r#type: Type::Classval { class_name },
+    }
+}
+
 impl Lowerer<'_> {
-    fn static_method_reads_own_class(&self, method: Node, class: Node) -> bool {
+    /// Demands the function value of a static member that an untyped class
+    /// value can read. Its receiver is the call's own `this`; the class's own
+    /// name reads the class value that produced the function.
+    pub(in crate::frontend) fn request_static_value(
+        &mut self,
+        owner: usize,
+        name: &str,
+        member: Node,
+    ) -> Result<(), String> {
+        if !member.type_parameters().is_empty()
+            || member.body().is_nil()
+            || reads_super(member)
+            || !self.self_contained_static(member, true)
+        {
+            return Err(self.refuse(
+                member,
+                "this static member is not ported through an untyped class value",
+            ));
+        }
+        self.resolve_class(owner)?;
+        let definition = self.classes.definitions[owner].clone();
+        let file = std::mem::replace(&mut self.file, definition.file.clone());
+        let signature = self.function_signature(member, owner);
+        let loc = self.loc(member);
+        self.file = file;
+        let mut signature = signature?;
+        let kind = match member.kind() {
+            SyntaxKind::GetAccessor => "getter",
+            SyntaxKind::SetAccessor => "setter",
+            _ => "value",
+        };
+        signature.name = if kind == "setter" {
+            format!("%{}.static.{name}$write", definition.name)
+        } else {
+            format!("%{}.static.{name}$body", definition.name)
+        };
+        if let Some(metadata) = function_properties::metadata(member) {
+            self.function_names.insert(signature.name.clone(), metadata);
+        }
+        let own_class = own_class_param(definition.name.clone());
+        let ty = Type::Func {
+            rest: signature.rest,
+            params: signature
+                .params
+                .iter()
+                .map(|param| param.r#type.clone())
+                .collect(),
+            ret: Box::new(signature.return_type.clone()),
+        };
+        self.lifted.push(Function {
+            is_async: false,
+            generator: None,
+            adopts: None,
+            rest: false,
+            name: format!("%{}.static.{name}${kind}", definition.name),
+            params: vec![own_class.clone()],
+            captures: None,
+            return_type: Type::Dyn,
+            locals: vec![Local {
+                id: own_class.local_id.clone(),
+                name: own_class.name.clone(),
+                r#type: own_class.r#type.clone(),
+                mutable: false,
+                boxed: true,
+            }],
+            body: vec![Stmt::Return {
+                value: Some(Expr::DynFrom {
+                    value: Box::new(Expr::Closure {
+                        fn_name: signature.name.clone(),
+                        captures: vec![own_class.local_id],
+                        r#type: ty,
+                        loc: loc.clone(),
+                    }),
+                    r#type: Type::Dyn,
+                    loc: loc.clone(),
+                }),
+                loc: loc.clone(),
+            }],
+            loc,
+        });
+        self.classes
+            .static_values
+            .insert(signature.name.clone(), owner);
+        self.classes.method_queue.push_back(signature);
+        Ok(())
+    }
+
+    /// Binds the class a static value belongs to before its body is lowered.
+    /// Returns the capture that carries it.
+    pub(in crate::frontend) fn bind_static_value_class(&mut self, name: &str) -> Option<Param> {
+        self.classes.own_class_symbol = None;
+        let owner = *self.classes.static_values.get(name)?;
+        let definition = self.classes.definitions[owner].clone();
+        let param = own_class_param(definition.name.clone());
+        let local = Local {
+            id: param.local_id.clone(),
+            name: param.name.clone(),
+            r#type: param.r#type.clone(),
+            mutable: false,
+            boxed: true,
+        };
+        self.locals.push(local.clone());
+        if !definition.node.name().is_nil() {
+            let symbol = self.symbol(definition.node.name());
+            if symbol != 0 {
+                self.bindings.insert(symbol, local);
+                self.classes.own_class_symbol = Some(symbol);
+            }
+        }
+        Some(param)
+    }
+
+    fn static_method_reads_own_class(&mut self, method: Node, owner: usize) -> bool {
+        let class = self.classes.definitions[owner].node;
         let name = class.name();
         if name.is_nil() {
             return false;
+        }
+        if self.receiver_names_class(owner) {
+            let symbol = self.symbol(name);
+            if symbol != 0 && self.nested_function_names(method, symbol, false) {
+                return true;
+            }
         }
         let class_name = name.text().to_string();
         fn visit(node: Node, root: Node, class_name: &str) -> bool {
@@ -105,9 +271,16 @@ impl Lowerer<'_> {
             return Ok(None);
         };
         let definition = self.classes.definitions[index].clone();
-        if definition.node.is_nil()
-            || definition.token.is_none()
-            || self.symbol(receiver) != self.symbol(definition.node.name())
+        if definition.node.is_nil() {
+            return Ok(None);
+        }
+        let expression_binding = parameter_abi::is_javascript(receiver)
+            && definition.node.kind() == SyntaxKind::ClassExpression
+            && definition.node.parent().kind() == SyntaxKind::VariableDeclaration
+            && self.symbol(receiver) == self.symbol(definition.node.parent().name());
+        if !expression_binding
+            && (definition.token.is_none()
+                || self.symbol(receiver) != self.symbol(definition.node.name()))
         {
             return Ok(None);
         }
@@ -137,10 +310,17 @@ impl Lowerer<'_> {
         let Some((owner, method)) = found else {
             return Ok(None);
         };
+        if self.replaced_static(owner, &name) {
+            return Err(self.refuse(site, "a replaced static method has no static value"));
+        }
         let result = self.static_closure(index, owner, method, name, site)?;
         Ok(Some(Expr::Sequence {
             stmts: vec![Stmt::Expression {
-                expr: self.read_class_token(definition.token.as_ref().unwrap(), receiver),
+                expr: if expression_binding {
+                    self.expression(receiver)?
+                } else {
+                    self.read_class_token(definition.token.as_ref().unwrap(), receiver)
+                },
                 loc: self.loc(receiver),
             }],
             r#type: result.ty(),
@@ -164,8 +344,8 @@ impl Lowerer<'_> {
         // hidden class receiver. An extracted method has no such argument.
         // Keep their signatures separate so whichever form is lowered first
         // cannot change the other's argument count.
-        let separate_extracted = owner == index
-            && self.static_method_reads_own_class(method, self.classes.definitions[owner].node);
+        let separate_extracted =
+            owner == index && self.static_method_reads_own_class(method, owner);
         let key = (owner, index, name.clone());
         let cached = if separate_extracted {
             self.classes.static_extracted_methods.get(&key)
@@ -237,6 +417,103 @@ impl Lowerer<'_> {
         else {
             return Ok(Vec::new());
         };
+        self.install_static_methods(index, node, Some(&names), None)
+    }
+
+    /// Whether a static method lowers as a standalone function: it reads no
+    /// `this` or `super`, and every binding it uses is its own or the module's.
+    /// A value body (`own_class`) also has its receiver and its class's name.
+    pub(super) fn self_contained_static(&mut self, method: Node, own_class: bool) -> bool {
+        fn own_or_module(declaration: Node, method: Node) -> bool {
+            let mut owner = declaration.parent();
+            while !owner.is_nil() && owner.kind() != SyntaxKind::SourceFile {
+                if owner == method {
+                    return true;
+                }
+                if matches!(
+                    owner.kind(),
+                    SyntaxKind::FunctionDeclaration
+                        | SyntaxKind::FunctionExpression
+                        | SyntaxKind::ArrowFunction
+                        | SyntaxKind::MethodDeclaration
+                        | SyntaxKind::Constructor
+                        | SyntaxKind::ClassExpression
+                ) && !method_descendant(owner, method)
+                {
+                    return false;
+                }
+                owner = owner.parent();
+            }
+            declaration.kind() != SyntaxKind::ClassExpression
+        }
+        fn method_descendant(node: Node, method: Node) -> bool {
+            let mut current = node.parent();
+            while !current.is_nil() {
+                if current == method {
+                    return true;
+                }
+                current = current.parent();
+            }
+            false
+        }
+        // The class carries the enclosing function's variables that its
+        // static members use.
+        let captures = own_class
+            .then(|| self.classes.lexical_method_captures(method))
+            .flatten()
+            .map(|(_, captures)| captures.into_iter().map(|(symbol, ..)| symbol).collect())
+            .unwrap_or_default();
+        fn visit(
+            lowerer: &mut Lowerer<'_>,
+            node: Node,
+            method: Node,
+            own_class: bool,
+            captures: &HashSet<u32>,
+        ) -> bool {
+            if node.kind() == SyntaxKind::SuperKeyword {
+                return false;
+            }
+            let parent = node.parent();
+            let property_name = matches!(
+                parent.kind(),
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::PropertyAssignment
+            ) && parent.name() == node;
+            if node.kind() == SyntaxKind::Identifier && !property_name {
+                let symbol = lowerer.symbol(node);
+                if symbol != 0 {
+                    let declaration = lowerer
+                        .checker
+                        .sym(source_frontend::prelude::SymbolId(symbol))
+                        .value_declaration;
+                    if !declaration.is_nil()
+                        && !(own_class && declaration == method.parent())
+                        && !captures.contains(&symbol)
+                        && !own_or_module(declaration, method)
+                    {
+                        return false;
+                    }
+                }
+            }
+            let mut contained = true;
+            node.for_each_child(&mut |child| {
+                contained = contained && visit(lowerer, child, method, own_class, captures);
+                !contained
+            });
+            contained
+        }
+        (own_class || !receivers::reads_this(method))
+            && visit(self, method.body(), method, own_class, &captures)
+    }
+
+    /// Defines static methods as class properties for dynamic reads. `names`
+    /// limits the methods, `receiver` is a runtime class identity.
+    pub(super) fn install_static_methods(
+        &mut self,
+        index: usize,
+        node: Node,
+        names: Option<&HashSet<String>>,
+        receiver: Option<Expr>,
+    ) -> Result<Vec<Stmt>, String> {
         let mut body = Vec::new();
         for method in node.members() {
             if method.kind() != SyntaxKind::MethodDeclaration
@@ -245,14 +522,19 @@ impl Lowerer<'_> {
                     method.name().kind(),
                     SyntaxKind::Identifier | SyntaxKind::StringLiteral
                 )
-                || !names.contains(method.name().text())
+                || names.is_some_and(|names| !names.contains(method.name().text()))
                 || method.body().is_nil()
+                // Without a demanded name, install only what lowers alone.
+                || (names.is_none() && !self.self_contained_static(method, false))
             {
                 continue;
             }
             let name = method.name().text().to_string();
             let loc = self.loc(method);
-            let class = self.class_ref(index, method, None)?;
+            let class = match &receiver {
+                Some(receiver) => receiver.clone(),
+                None => self.class_ref(index, method, None)?,
+            };
             let callable = self.static_closure(index, index, method, name.clone(), method)?;
             let text = |value: String| Expr::StrLit {
                 value,
@@ -415,6 +697,69 @@ impl Lowerer<'_> {
         }))
     }
 
+    /// Whether a static method uses a binding its class captured. It reads
+    /// one through its receiver.
+    fn reads_class_capture(&mut self, method: Node) -> bool {
+        fn visit(lowerer: &mut Lowerer<'_>, node: Node, captures: &HashSet<u32>) -> bool {
+            if node.kind() == SyntaxKind::Identifier && captures.contains(&lowerer.symbol(node)) {
+                return true;
+            }
+            let mut found = false;
+            node.for_each_child(&mut |child| {
+                found = found || visit(lowerer, child, captures);
+                found
+            });
+            found
+        }
+        let Some((_, captures)) = self.classes.lexical_method_captures(method) else {
+            return false;
+        };
+        let captures = captures
+            .into_iter()
+            .map(|(symbol, ..)| symbol)
+            .collect::<HashSet<_>>();
+        !captures.is_empty() && !method.body().is_nil() && visit(self, method.body(), &captures)
+    }
+
+    /// `Class.method = value` in JavaScript: the declaration no longer says
+    /// what a call reaches.
+    fn replaced_static(&mut self, owner: usize, name: &str) -> bool {
+        let key = (owner, name.to_string());
+        if let Some(replaced) = self.classes.replaced_statics.get(&key) {
+            return *replaced;
+        }
+        let node = self.classes.definitions[owner].node;
+        let writes = parameter_abi::is_javascript(node)
+            .then(|| {
+                self.syntax
+                    .member_writes(get_source_file_of_node(node))
+                    .get(name)
+                    .cloned()
+            })
+            .flatten()
+            .unwrap_or_default();
+        let replaced = writes.into_iter().any(|target| {
+            let ty = self.checker.get_type_at_location(target.expression());
+            if self
+                .checker
+                .get_signatures_of_type(ty, SignatureKind::CONSTRUCT)
+                .is_empty()
+            {
+                return false;
+            }
+            let mut class = self.class_symbol(target.expression());
+            while let Some(index) = class {
+                if index == owner {
+                    return true;
+                }
+                class = self.classes.definitions[index].base;
+            }
+            false
+        });
+        self.classes.replaced_statics.insert(key, replaced);
+        replaced
+    }
+
     pub(in crate::frontend) fn class_static_call(
         &mut self,
         call: Node,
@@ -424,6 +769,11 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let receiver = member.expression();
+        // A new expression produces an instance even when there is also
+        // a static method with the same name as the instance method.
+        if receiver.kind() == SyntaxKind::NewExpression {
+            return Ok(None);
+        }
         let Some(index) = self.class_symbol(receiver) else {
             return Ok(None);
         };
@@ -452,9 +802,12 @@ impl Lowerer<'_> {
         let Some((owner, node)) = found else {
             return Ok(None);
         };
+        if self.replaced_static(owner, &name) {
+            return Err(self.refuse(call, "a replaced static method has no static target"));
+        }
         let has_receiver = receivers::reads_this(node)
-            || (owner == index
-                && self.static_method_reads_own_class(node, self.classes.definitions[owner].node));
+            || self.reads_class_capture(node)
+            || (owner == index && self.static_method_reads_own_class(node, owner));
         let statements = if node.body().is_nil() {
             Vec::new()
         } else {

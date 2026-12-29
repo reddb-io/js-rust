@@ -43,15 +43,14 @@ impl JsonSourceLocations {
         Self { units, boundaries }
     }
 
+    /// The UTF-16 offset of a byte of the normalized text.
+    fn unit(&self, byte: usize) -> usize {
+        let next = self.boundaries.partition_point(|&(start, _)| start <= byte);
+        self.boundaries[next - 1].1
+    }
+
     fn extract(&self, start: usize, end: usize) -> JsString {
-        let unit = |byte| {
-            self.boundaries[self
-                .boundaries
-                .binary_search_by_key(&byte, |&(byte, _)| byte)
-                .expect("JSON token boundary")]
-            .1
-        };
-        JsString::from_utf16(&self.units[unit(start)..unit(end)])
+        JsString::from_utf16(&self.units[self.unit(start)..self.unit(end)])
     }
 }
 
@@ -60,6 +59,8 @@ pub fn json_parse_with_source(text: &JsString) -> Result<(JsonNode, JsonSourceTr
     let normalized = json_source_utf8(text);
     let mut parser = JsonParser::new(&normalized);
     parser.source_locations = Some(JsonSourceLocations::new(text));
-    let node = parser.parse_value()?;
+    let node = parser
+        .parse_value()
+        .map_err(|error| error.message(text, &normalized))?;
     Ok((node, parser.last_source.expect("JSON root source")))
 }

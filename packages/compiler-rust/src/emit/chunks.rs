@@ -552,6 +552,7 @@ mod tests {
         let a = loc("a.ts");
         let b = loc("b.ts");
         let module = Module {
+            lookup: Default::default(),
             ir_version: crate::ir::VERSION,
             source_file: a.file.clone(),
             source_modules: vec![
@@ -574,6 +575,7 @@ mod tests {
                 Function {
                     is_async: false,
                     generator: None,
+                    adopts: None,
                     rest: false,
                     name: "fa".into(),
                     params: vec![],
@@ -609,6 +611,7 @@ mod tests {
                 Function {
                     is_async: false,
                     generator: None,
+                    adopts: None,
                     rest: false,
                     name: "fb".into(),
                     params: vec![],

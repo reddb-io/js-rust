@@ -1,11 +1,15 @@
-//! Ambient console members keep one stable native text-sink identity per member.
+//! Ambient console members keep one stable native sink identity per member.
 use super::*;
 use source_frontend::prelude::{SymbolId, get_source_file_of_node};
 
-pub(super) fn text_sink_type() -> Type {
+/// A console function read as a value takes any number of values of any type,
+/// exactly like a direct call.
+pub(super) fn sink_type() -> Type {
     Type::Func {
-        rest: false,
-        params: vec![Type::String],
+        rest: true,
+        params: vec![Type::Array {
+            elem: Box::new(Type::Dyn),
+        }],
         ret: Box::new(Type::Void),
     }
 }
@@ -98,24 +102,66 @@ impl Lowerer<'_> {
     fn console_sink_value(&mut self, name: &str, node: Node) -> Result<Expr, String> {
         let mut helper = helpers::Helper::new(
             &format!("console_{name}"),
-            vec![Type::String],
+            vec![Type::Array {
+                elem: Box::new(Type::Dyn),
+            }],
             Type::Void,
             self.loc(node),
         );
-        helper.function.body.push(Stmt::Expression {
-            expr: Expr::Intrinsic {
-                name: output_intrinsic(name).into(),
-                args: vec![helper.read(&helper.param(0))],
+        helper.function.rest = true;
+        let list = helper.param(0);
+        let output = if name == "dir" {
+            // A value and its options; the list is this call's own, so an
+            // absent one reads an `undefined` appended to it.
+            let mut args = Vec::new();
+            for (index, name) in ["value index", "options index"].into_iter().enumerate() {
+                let missing = self.undefined_value(node)?;
+                helper.function.body.push(Stmt::Expression {
+                    expr: Expr::ArrayIntrinsic {
+                        method: "push".into(),
+                        receiver: Box::new(helper.read(&list)),
+                        args: vec![missing],
+                        r#type: Type::F64,
+                        loc: helper.loc(),
+                    },
+                    loc: helper.loc(),
+                });
+                let position = helper.local(name, Type::F64, false);
+                helper.declare(&position, helper.number(index as f64));
+                args.push(helper.get(&list, &position, Type::Dyn));
+            }
+            Expr::Intrinsic {
+                name: "console.dir".into(),
+                args,
                 r#type: Type::Void,
                 loc: helper.loc(),
-            },
+            }
+        } else {
+            Expr::Intrinsic {
+                name: format!("{}.spread", output_intrinsic(name)),
+                args: vec![helper.read(&list)],
+                r#type: Type::Void,
+                loc: helper.loc(),
+            }
+        };
+        helper.function.body.push(Stmt::Expression {
+            expr: output,
             loc: helper.loc(),
         });
         let fn_name = self.install_helper(helper.function);
+        self.function_names.insert(
+            fn_name.clone(),
+            ir::FunctionMetadata {
+                name: name.into(),
+                length: 0,
+                ordinary_prototype: false,
+                source: "function () { [native code] }".into(),
+            },
+        );
         Ok(Expr::Closure {
             fn_name,
             captures: vec![],
-            r#type: text_sink_type(),
+            r#type: sink_type(),
             loc: self.loc(node),
         })
     }
@@ -223,6 +269,22 @@ impl Lowerer<'_> {
         }
         Some(name)
     }
+
+    // A callback can change a captured binding after the checker narrowed
+    // it. Console formatting observes the live tag of the stored value.
+    fn console_operand(&mut self, node: Node) -> Result<Expr, String> {
+        let operand = self.expression(node)?;
+        Ok(match operand {
+            Expr::DynCheck {
+                value,
+                r#type:
+                    Type::F64 | Type::String | Type::Bool | Type::Bigint | Type::Null | Type::Undefined,
+                ..
+            } if matches!(value.as_ref(), Expr::VarRef { .. }) => *value,
+            value => value,
+        })
+    }
+
     pub(super) fn console_call(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let Some(name) = self
             .ambient_console_member(node.expression())
@@ -238,36 +300,31 @@ impl Lowerer<'_> {
             {
                 return Err(self.refuse(node, "console.dir argument spreads are not ported"));
             }
-            let first = if let Some(argument) = arguments.first().copied() {
-                self.expected_expression(argument, Type::Dyn)?
-            } else {
-                self.coerce(
-                    Expr::UnitLit {
-                        unit: "undefined",
-                        r#type: Type::Undefined,
-                        loc: self.loc(node),
-                    },
-                    Type::Dyn,
-                    node,
-                )?
-            };
-            let value = self.construction_local(Type::Dyn, false);
-            let mut stmts = vec![Stmt::VarDecl {
-                local_id: value.id.clone(),
-                init: first,
-                loc: self.loc(node),
-            }];
-            for argument in arguments.into_iter().skip(1) {
-                stmts.push(Stmt::Expression {
-                    expr: self.expected_expression(argument, Type::Dyn)?,
-                    loc: self.loc(argument),
+            let mut stmts = Vec::new();
+            let mut values = Vec::new();
+            for index in 0..arguments.len().max(2) {
+                let argument = match arguments.get(index).copied() {
+                    Some(argument) => {
+                        let value = self.console_operand(argument)?;
+                        self.console_value_argument(value, argument)?
+                    }
+                    None => self.undefined_value(node)?,
+                };
+                let value = self.construction_local(Type::Dyn, false);
+                stmts.push(Stmt::VarDecl {
+                    local_id: value.id.clone(),
+                    init: argument,
+                    loc: self.loc(node),
                 });
+                if index < 2 {
+                    values.push(self.construction_read(&value, node));
+                }
             }
             return Ok(Some(Expr::Sequence {
                 stmts,
                 result: Box::new(Expr::Intrinsic {
                     name: "console.dir".into(),
-                    args: vec![self.construction_read(&value, node)],
+                    args: values,
                     r#type: Type::Void,
                     loc: self.loc(node),
                 }),
@@ -281,18 +338,7 @@ impl Lowerer<'_> {
             .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
         {
             // A rest/spread console call has a runtime-sized argument list.
-            // Materialize it with the ordinary iterable spread path so each
-            // source is consumed in JavaScript evaluation order. The emitter
-            // retains the NativeValue list long enough to decide whether the
-            // first runtime value is a string and therefore uses util.format
-            // semantics, before inspecting the values for output.
-            let values = self.array_spread_elements(
-                node,
-                source_arguments,
-                Type::Array {
-                    elem: Box::new(Type::Dyn),
-                },
-            )?;
+            let values = self.console_values(node)?;
             return Ok(Some(Expr::Intrinsic {
                 name: format!("{}.spread", output_intrinsic(name)),
                 args: vec![values],
@@ -302,15 +348,28 @@ impl Lowerer<'_> {
         }
         let mut args = Vec::new();
         for arg in source_arguments {
-            args.push(self.expression(arg)?);
+            args.push(self.console_operand(arg)?);
         }
+        // The first value can hold placeholders for the ones after it, which
+        // then need their JavaScript types.
         let formatted = args.len() > 1
-            && (args[0].ty() == Type::String
-                || matches!(args[0].ty(), Type::Union { union_id } if self.unions[union_id].arms.contains(&Type::String)))
-            && !matches!(&args[0], Expr::StrLit { value, .. } if !value.contains('%'));
+            && match args[0].ty() {
+                Type::String => {
+                    !matches!(&args[0], Expr::StrLit { value, .. } if !value.contains('%'))
+                }
+                Type::Dyn => true,
+                Type::Union { union_id } => self.unions[union_id].arms.contains(&Type::String),
+                _ => false,
+            };
         let args = args
             .into_iter()
-            .map(|value| self.console_argument(value, node))
+            .map(|value| {
+                if formatted {
+                    self.console_value_argument(value, node)
+                } else {
+                    self.console_argument(value, node)
+                }
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Some(Expr::Intrinsic {
             name: if formatted {
@@ -324,32 +383,67 @@ impl Lowerer<'_> {
         }))
     }
 
-    /// A typed aggregate console argument: evaluate it, then throw JSR1031
-    /// (Node's util.inspect object formatting has no native port).
-    fn unported_console_aggregate(&mut self, value: Expr, node: Node) -> Expr {
-        let loc = self.loc(node);
-        Expr::Sequence {
-            stmts: vec![Stmt::Expression {
-                expr: value,
-                loc: loc.clone(),
-            }],
-            result: Box::new(Expr::LibCall {
-                r#fn: "dyn.unportedConstruct".into(),
-                args: vec![Expr::DynFrom {
-                    value: Box::new(Expr::StrLit {
-                        value: "console formatting of object values".into(),
-                        r#type: Type::String,
-                        loc: loc.clone(),
-                    }),
-                    r#type: Type::Dyn,
-                    loc: loc.clone(),
-                }],
-                r#type: Type::Dyn,
-                loc: loc.clone(),
-            }),
-            r#type: Type::Dyn,
-            loc,
+    /// The arguments of a call as one list, in evaluation order.
+    pub(super) fn console_values(&mut self, node: Node) -> Result<Expr, String> {
+        let arguments = node.arguments().into_iter().collect::<Vec<_>>();
+        let list = Type::Array {
+            elem: Box::new(Type::Dyn),
+        };
+        if arguments
+            .iter()
+            .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
+        {
+            return self.array_spread_elements(node, arguments, list);
         }
+        let mut elems = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            let value = self.console_operand(argument)?;
+            elems.push(self.console_value_argument(value, argument)?);
+        }
+        Ok(Expr::ArrayLit {
+            elems,
+            r#type: list,
+            loc: self.loc(node),
+        })
+    }
+
+    /// A value the inspector reads. It can call symbol methods of a class that
+    /// the program never calls itself.
+    fn console_value_argument(&mut self, value: Expr, node: Node) -> Result<Expr, String> {
+        let ty = value.ty();
+        // The storage of a typed iterator does not tell which collection it
+        // came from.
+        let source = self.checker.get_type_at_location(node);
+        if ty != Type::Dyn
+            && self.standard_iterator_type(source)
+            && self
+                .checker
+                .sym(self.checker.ty(source).symbol())
+                .name
+                .strip_suffix("Iterator")
+                .is_some_and(|kind| !kind.is_empty())
+        {
+            return Err(self.refuse(
+                node,
+                "inspecting an iterator of a typed collection is not ported",
+            ));
+        }
+        if !matches!(ty, Type::Void | Type::Caught | Type::Dyn)
+            && !classes::weak_sets::instance(&ty)
+            && self.dynamic_erasure_reason(&ty).is_some()
+        {
+            return Err(self.refuse(node, "inspecting this console argument is not ported"));
+        }
+        // Printing a weak collection reads none of its descriptors.
+        if classes::weak_sets::instance(&ty) {
+            return Ok(Expr::DynFrom {
+                value: Box::new(value),
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            });
+        }
+        self.materialize_erased_symbol_methods(&ty)?;
+        self.coerce(value, Type::Dyn, node)
     }
 
     fn console_argument(&mut self, value: Expr, node: Node) -> Result<Expr, String> {
@@ -376,80 +470,32 @@ impl Lowerer<'_> {
             };
             return self.console_argument(*value, node);
         }
-        if value.ty() == Type::Void {
-            // A void-valued call still runs and supplies JavaScript undefined.
-            return self.coerce(value, Type::Dyn, node);
-        }
-        if matches!(value.ty(), Type::F64 | Type::String | Type::Bool) {
-            return Ok(value);
-        }
-        if value.ty() == Type::Dyn {
-            // Catch aliases and erased dependency values already own a
-            // NativeValue. Keep that value intact until the console boundary,
-            // where the Rust inspector formats its live runtime brand.
+        if matches!(
+            value.ty(),
+            Type::F64 | Type::String | Type::Bool | Type::Dyn
+        ) {
             return Ok(value);
         }
         if value.ty() == Type::Bigint {
             return Ok(self.bigint_operation("bigint.inspect", vec![value], node));
         }
-        if value.ty() == Type::Caught {
-            return Ok(Expr::Intrinsic {
-                name: "caught.toString".into(),
-                args: vec![value],
-                r#type: Type::String,
-                loc: self.loc(node),
-            });
-        }
-        let arms = match value.ty() {
-            Type::Union { union_id } => self.unions[union_id].arms.clone(),
-            Type::Null => {
+        let (union_id, arms) = match value.ty() {
+            Type::Union { union_id } if self.unions[union_id].arms.iter().all(primitive) => {
+                (union_id, self.unions[union_id].arms.clone())
+            }
+            Type::Null | Type::Undefined => {
+                let text = if value.ty() == Type::Null {
+                    "null"
+                } else {
+                    "undefined"
+                };
                 return Ok(Expr::StrLit {
-                    value: "null".into(),
+                    value: text.into(),
                     r#type: Type::String,
                     loc: self.loc(node),
                 });
             }
-            Type::Undefined => {
-                return Ok(Expr::StrLit {
-                    value: "undefined".into(),
-                    r#type: Type::String,
-                    loc: self.loc(node),
-                });
-            }
-            // `console.log('[TIMING] Stored for x:', timings)` (Recker's
-            // timing connector): Node's util.inspect object formatting is not
-            // ported, so the call evaluates its value and throws JSR1031.
-            _ if self.dynamic_erasure_reason(&value.ty()).is_none() => {
-                return Ok(self.unported_console_aggregate(value, node));
-            }
-            _ => {
-                return Err(
-                    self.refuse(node, "non-primitive console argument values are not ported")
-                );
-            }
-        };
-        if !arms.iter().all(primitive) {
-            if self.dynamic_erasure_reason(&value.ty()).is_some() {
-                return Err(
-                    self.refuse(node, "non-primitive console argument values are not ported")
-                );
-            }
-            // A primitive read can retain its aggregate union after a guard.
-            // Only reject object formatting if that tag is selected.
-            if !arms.iter().any(primitive)
-                || arms.iter().any(|arm| {
-                    !primitive(arm)
-                        && !matches!(
-                            arm,
-                            Type::Record { .. } | Type::Array { .. } | Type::Map { .. }
-                        )
-                })
-            {
-                return Ok(self.unported_console_aggregate(value, node));
-            }
-        }
-        let Type::Union { union_id } = value.ty() else {
-            unreachable!()
+            _ => return self.console_value_argument(value, node),
         };
         let mut helper = helpers::Helper::new(
             "console_primitive",
@@ -479,11 +525,6 @@ impl Lowerer<'_> {
                 },
                 Type::String => read,
                 Type::Bigint => self.bigint_operation("bigint.inspect", vec![read], node),
-                Type::Record { .. } | Type::Array { .. } | Type::Map { .. } => Expr::DynCheck {
-                    value: Box::new(self.unported_console_aggregate(read, node)),
-                    r#type: Type::String,
-                    loc: helper.loc(),
-                },
                 Type::F64 => {
                     // Console displays -0; String(-0) deliberately does not.
                     let zero = Expr::Bin {

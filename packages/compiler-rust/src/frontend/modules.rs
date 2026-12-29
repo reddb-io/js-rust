@@ -502,7 +502,29 @@ impl ModulePlan {
             let owner = source_frontend::prelude::get_source_file_of_node(call);
             let owner = scheduled[&source_file_info(owner).file_name.to_string()];
             let dependency = plan.schedule(checker, target, &mut scheduled);
-            plan.graph.add_dynamic_dependency(owner, dependency);
+            // A require at the very start of a CommonJS entry is unconditional.
+            // Its synchronous ESM dependencies must participate in evaluation.
+            let first = entry.statements().into_iter().next();
+            if owner == root
+                && first.is_some_and(|s| {
+                    s.kind() == SyntaxKind::VariableStatement
+                        && s.declaration_list()
+                            .declarations()
+                            .nodes()
+                            .into_iter()
+                            .next()
+                            .is_some_and(|d| d.initializer() == call)
+                })
+                && plan
+                    .graph
+                    .evaluation_order(dependency)
+                    .into_iter()
+                    .all(|i| module_graph::top_level_await_sites(plan.graph_files[i]).is_empty())
+            {
+                plan.graph.add_dependency(owner, dependency);
+            } else {
+                plan.graph.add_dynamic_dependency(owner, dependency);
+            }
         }
         plan.execution_order = plan
             .graph
@@ -828,9 +850,11 @@ impl ModulePlan {
                 continue;
             }
             let target = resolved_dynamic_target(file, specifier);
-            let target_path = (!target.is_nil())
-                .then(|| source_file_info(target).file_name.to_string())
-                .unwrap_or_default();
+            let target_path = if !target.is_nil() {
+                source_file_info(target).file_name.to_string()
+            } else {
+                Default::default()
+            };
             if target_path.ends_with(".json") && call.arguments().len() == 2 {
                 self.dynamic_commonjs
                     .insert(declarations::Key::of(call), target);
@@ -885,7 +909,8 @@ impl ModulePlan {
                 && !simple_lazy_module(target, false)
             {
                 // Defer the refusal until all static imports are known.
-                self.deferred_imports.push((declarations::Key::of(call), target));
+                self.deferred_imports
+                    .push((declarations::Key::of(call), target));
                 continue;
             }
             self.visit(checker, target, active, visited, allow_unsupported_lazy)?;
@@ -1071,9 +1096,11 @@ impl ModulePlan {
                     target = program::get_source_file(&path_for_frontend(&candidate));
                 }
             }
-            let target_path = (!target.is_nil())
-                .then(|| source_file_info(target).file_name.to_string())
-                .unwrap_or_default();
+            let target_path = if !target.is_nil() {
+                source_file_info(target).file_name.to_string()
+            } else {
+                Default::default()
+            };
             if !target.is_nil()
                 && target.kind() == SyntaxKind::SourceFile
                 && !is_declaration(&target_path)

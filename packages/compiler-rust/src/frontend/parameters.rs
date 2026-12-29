@@ -47,35 +47,27 @@ impl Lowerer<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn generic_rest_with_unrepresentable_collection_remains_refused() {
-        std::thread::Builder::new()
-            .stack_size(32 * 1024 * 1024)
-            .spawn(|| {
-                let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/fixtures/generic-rest-pick");
-                for name in ["weak-map.ts", "set-inspection.ts"] {
-                    let input = std::fs::canonicalize(root.join(name)).unwrap();
-                    let work = tempfile::Builder::new()
-                        .prefix("js-rust-generic-rest-")
-                        .tempdir()
-                        .unwrap();
-                    let error = match crate::frontend::lower(&input, work.path(), None, false) {
-                        Ok(_) => panic!("{name}: generic rest must not silently erase collections"),
-                        Err(error) => error,
-                    };
-                    assert!(
-                        error.contains("generic source rest parameters"),
-                        "{name}: {error}"
-                    );
-                }
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
+/// Whether an identifier spells a property (`call.arguments`,
+/// `{ arguments: value }`, member and binding property names) instead of
+/// reading a binding. Shorthand `{ arguments }` reads the binding.
+pub(super) fn is_property_name(node: Node) -> bool {
+    let parent = node.parent();
+    node.kind() == SyntaxKind::Identifier
+        && !parent.is_nil()
+        && match parent.kind() {
+            SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::PropertyAssignment
+            | SyntaxKind::PropertyDeclaration
+            | SyntaxKind::PropertySignature
+            | SyntaxKind::MethodDeclaration
+            | SyntaxKind::MethodSignature
+            | SyntaxKind::GetAccessor
+            | SyntaxKind::SetAccessor
+            | SyntaxKind::EnumMember => parent.name() == node,
+            SyntaxKind::BindingElement => parent.property_name() == node,
+            SyntaxKind::QualifiedName => parent.right() == node,
+            _ => false,
+        }
 }
 
 pub(super) fn arguments_reference(function: Node) -> Option<Node> {
@@ -89,28 +81,9 @@ pub(super) fn arguments_reference_except(function: Node, skip: Node) -> Option<N
             return;
         }
         node.for_each_child(&mut |child: Node| {
-            // Property names spelled `arguments` (`call.arguments`,
-            // `{ arguments: value }`, member and binding property names) are
-            // not references to the function's arguments object. Shorthand
-            // `{ arguments }` still reads the binding and keeps counting.
-            let property_name = child.kind() == SyntaxKind::Identifier
-                && match node.kind() {
-                    SyntaxKind::PropertyAccessExpression
-                    | SyntaxKind::PropertyAssignment
-                    | SyntaxKind::PropertyDeclaration
-                    | SyntaxKind::PropertySignature
-                    | SyntaxKind::MethodDeclaration
-                    | SyntaxKind::MethodSignature
-                    | SyntaxKind::GetAccessor
-                    | SyntaxKind::SetAccessor
-                    | SyntaxKind::EnumMember => node.name() == child,
-                    SyntaxKind::BindingElement => node.property_name() == child,
-                    SyntaxKind::QualifiedName => node.right() == child,
-                    _ => false,
-                };
             if child.kind() == SyntaxKind::Identifier
                 && child.text() == "arguments"
-                && !property_name
+                && !is_property_name(child)
                 && child != skip
             {
                 *found = Some(child);
@@ -271,8 +244,28 @@ impl Lowerer<'_> {
         Ok(body)
     }
 
+    pub(super) fn javascript_flag_parameter(&self, node: Node, ty: &Type) -> bool {
+        // JavaScript callers can interchange optional numeric masks and
+        // boolean flags regardless of a JSDoc annotation. Keep the original
+        // value for equality, typeof and forwarding to other functions.
+        parameter_abi::is_javascript(node)
+            && node.initializer().is_nil()
+            && node.dot_dot_dot_token().is_nil()
+            && ((*ty == Type::Bool && !node.type_().is_nil())
+                || matches!(*ty, Type::Union { union_id } if self.unions[union_id].arms.len() == 2
+                    && self.unions[union_id].arms.iter().any(|arm| matches!(arm, Type::Bool | Type::F64))
+                    && self.unions[union_id].arms.contains(&Type::Undefined)))
+    }
+
     pub(super) fn parameter_type(&mut self, node: Node, ty: Type) -> Result<Type, String> {
         let symbol = self.parameter_symbol(node);
+        if self.reassigned.opened.contains(&node) || self.reassigned.cleared.contains_key(&node) {
+            return Ok(Type::Dyn);
+        }
+        if self.javascript_flag_parameter(node, &ty) {
+            self.flag_parameters.insert(symbol);
+            return Ok(Type::Dyn);
+        }
         // A JS callback that destructures an object or enumerates its own
         // keys can receive a class instance. Projecting it to a record at
         // entry loses prototype getters and can reject the instance outright.
@@ -284,6 +277,32 @@ impl Lowerer<'_> {
         {
             return Ok(Type::Dyn);
         }
+        // `function f([a, b])` takes any iterable: the pattern only suggests
+        // an array type. A callback keeps the element type its caller has.
+        if parameter_abi::is_javascript(node)
+            && node.type_().is_nil()
+            && node.dot_dot_dot_token().is_nil()
+            && node.name().kind() == SyntaxKind::ArrayBindingPattern
+            && (matches!(&ty, Type::Array { elem } if **elem == Type::Dyn)
+                || matches!(ty, Type::Generator { .. })
+                || !matches!(
+                    node.parent().kind(),
+                    SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+                ))
+        {
+            return Ok(Type::Dyn);
+        }
+        // `{ replacer = null } = {}` declares no null-only field: like a null
+        // parameter default, it accepts whatever the caller passes.
+        if parameter_abi::is_javascript(node)
+            && node.name().kind() == SyntaxKind::ObjectBindingPattern
+            && node.name().elements().into_iter().any(|element| {
+                !element.initializer().is_nil()
+                    && element.initializer().kind() == SyntaxKind::NullKeyword
+            })
+        {
+            return Ok(Type::Dyn);
+        }
         // A JS call through an erased function can supply only the required
         // arguments. A later scalar flag may explicitly compare against
         // false, which is observably different from an omitted argument.
@@ -291,7 +310,8 @@ impl Lowerer<'_> {
             && parameter_abi::is_javascript(node)
             && node.initializer().is_nil()
             && node.dot_dot_dot_token().is_nil()
-            && receivers::parameters(node.parent()).into_iter()
+            && receivers::parameters(node.parent())
+                .into_iter()
                 .take_while(|earlier| *earlier != node)
                 .any(|earlier| !earlier.initializer().is_nil())
         {
@@ -303,10 +323,12 @@ impl Lowerer<'_> {
         // JSDoc can describe a string where the implementation calls RegExp
         // methods. Keep the live argument in both the signature and its
         // callable view so method dispatch observes the actual object.
-        if ty == Type::String && parameter_abi::is_javascript(node)
+        if ty == Type::String
+            && parameter_abi::is_javascript(node)
             && node.name().kind() == SyntaxKind::Identifier
             && symbol != 0
-            && ((node.type_().is_nil() && self.parameter_calls_regex_method(node.parent().body(), symbol))
+            && ((node.type_().is_nil()
+                && self.parameter_calls_regex_method(node.parent().body(), symbol))
                 || self.parameter_needs_js_coercion(node.parent().body(), symbol)
                 || self.parameter_forwarded_to_predicate(node.parent().body(), symbol))
         {
@@ -419,7 +441,10 @@ impl Lowerer<'_> {
         }
         if node.kind() == SyntaxKind::CallExpression
             && node.expression().kind() == SyntaxKind::PropertyAccessExpression
-            && matches!(node.expression().name().text().as_ref(), "keys" | "entries" | "values")
+            && matches!(
+                node.expression().name().text(),
+                "keys" | "entries" | "values"
+            )
             && let Some(arg) = node.arguments().into_iter().next()
             && arg.kind() == SyntaxKind::Identifier
             && self.symbol(arg) == symbol
@@ -440,20 +465,32 @@ impl Lowerer<'_> {
     // before the predicates could classify them.
     fn parameter_forwarded_to_predicate(&mut self, body: Node, symbol: u32) -> bool {
         fn forwarded(lowerer: &mut Lowerer<'_>, expr: Node, symbol: u32) -> bool {
-            if expr.is_nil() { return false; }
+            if expr.is_nil() {
+                return false;
+            }
             let expr = receivers::reference_node(expr);
             match expr.kind() {
-                SyntaxKind::BinaryExpression if matches!(expr.operator_token().kind(),
-                    SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken) =>
-                    forwarded(lowerer, expr.left(), symbol) || forwarded(lowerer, expr.right(), symbol),
-                SyntaxKind::CallExpression => expr.arguments().into_iter().any(|arg|
-                    arg.kind() == SyntaxKind::Identifier && lowerer.symbol(arg) == symbol),
+                SyntaxKind::BinaryExpression
+                    if matches!(
+                        expr.operator_token().kind(),
+                        SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken
+                    ) =>
+                {
+                    forwarded(lowerer, expr.left(), symbol)
+                        || forwarded(lowerer, expr.right(), symbol)
+                }
+                SyntaxKind::CallExpression => expr.arguments().into_iter().any(|arg| {
+                    arg.kind() == SyntaxKind::Identifier && lowerer.symbol(arg) == symbol
+                }),
                 _ => false,
             }
         }
-        if body.is_nil() || body.kind() != SyntaxKind::Block { return false; }
+        if body.is_nil() || body.kind() != SyntaxKind::Block {
+            return false;
+        }
         body.statements().into_iter().any(|stmt| {
-            stmt.kind() == SyntaxKind::ReturnStatement && !stmt.expression().is_nil()
+            stmt.kind() == SyntaxKind::ReturnStatement
+                && !stmt.expression().is_nil()
                 && stmt.expression().kind() == SyntaxKind::BinaryExpression
                 && forwarded(self, stmt.expression(), symbol)
         })
@@ -463,13 +500,18 @@ impl Lowerer<'_> {
     // Preserve it until the operator applies ToBoolean or the URI builtin
     // applies ToString. Entry checks would reject it before coercion.
     pub(super) fn parameter_needs_js_coercion(&mut self, node: Node, symbol: u32) -> bool {
-        if node.is_nil() { return false; }
+        if node.is_nil() {
+            return false;
+        }
         if node.kind() == SyntaxKind::CallExpression
             && node.expression().kind() == SyntaxKind::Identifier
-            && matches!(node.expression().text().as_ref(),
-                "encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent")
+            && matches!(
+                node.expression().text(),
+                "encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent"
+            )
             && let Some(arg) = node.arguments().into_iter().next()
-            && arg.kind() == SyntaxKind::Identifier && self.symbol(arg) == symbol
+            && arg.kind() == SyntaxKind::Identifier
+            && self.symbol(arg) == symbol
         {
             let callee = self.symbol(node.expression());
             if self.primitive_symbol(callee, node.expression().text().as_ref(), None) {
@@ -478,10 +520,15 @@ impl Lowerer<'_> {
         }
         let condition = match node.kind() {
             SyntaxKind::ConditionalExpression => node.condition(),
-            SyntaxKind::PrefixUnaryExpression if node.operator() == SyntaxKind::ExclamationToken => node.operand(),
+            SyntaxKind::PrefixUnaryExpression
+                if node.operator() == SyntaxKind::ExclamationToken =>
+            {
+                node.operand()
+            }
             _ => Node::NIL,
         };
-        if !condition.is_nil() && condition.kind() == SyntaxKind::Identifier
+        if !condition.is_nil()
+            && condition.kind() == SyntaxKind::Identifier
             && self.checker.get_symbol_at_location(condition, false).0 == symbol
         {
             return true;
@@ -499,18 +546,29 @@ impl Lowerer<'_> {
             let node = receivers::reference_node(node);
             match node.kind() {
                 SyntaxKind::Identifier => lowerer.symbol(node) == symbol,
-                SyntaxKind::PrefixUnaryExpression if node.operator() == SyntaxKind::ExclamationToken =>
-                    condition(lowerer, node.operand(), symbol),
-                SyntaxKind::BinaryExpression if matches!(node.operator_token().kind(),
-                    SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken) =>
-                    condition(lowerer, node.left(), symbol) || condition(lowerer, node.right(), symbol),
+                SyntaxKind::PrefixUnaryExpression
+                    if node.operator() == SyntaxKind::ExclamationToken =>
+                {
+                    condition(lowerer, node.operand(), symbol)
+                }
+                SyntaxKind::BinaryExpression
+                    if matches!(
+                        node.operator_token().kind(),
+                        SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken
+                    ) =>
+                {
+                    condition(lowerer, node.left(), symbol)
+                        || condition(lowerer, node.right(), symbol)
+                }
                 _ => false,
             }
         }
         let body = parameter.parent().body();
-        !body.is_nil() && body.kind() == SyntaxKind::Block
-            && body.statements().into_iter().any(|stmt| stmt.kind() == SyntaxKind::IfStatement
-                && condition(self, stmt.expression(), symbol))
+        !body.is_nil()
+            && body.kind() == SyntaxKind::Block
+            && body.statements().into_iter().any(|stmt| {
+                stmt.kind() == SyntaxKind::IfStatement && condition(self, stmt.expression(), symbol)
+            })
     }
 
     fn has_record_presence_guard(&mut self, parameter: Node, symbol: u32) -> bool {
@@ -736,21 +794,19 @@ impl Lowerer<'_> {
                 {
                     let source = self.expression(arguments[0].expression())?;
                     if matches!(&source.ty(), Type::Array { elem } if **elem == Type::Dyn) {
+                        // A list shorter than the parameters leaves the rest
+                        // undefined, as any missing argument is.
+                        let source = self.coerce(source, Type::Dyn, node)?;
                         return types
                             .iter()
                             .enumerate()
                             .map(|(position, ty)| {
-                                let value = Expr::ArrayGet {
-                                    arr: Box::new(source.clone()),
-                                    index: Box::new(Expr::NumLit {
-                                        value: position as f64,
-                                        spelling: None,
-                                        r#type: Type::F64,
-                                        loc: self.loc(node),
-                                    }),
-                                    r#type: Type::Dyn,
+                                let key = Expr::StrLit {
+                                    value: position.to_string(),
+                                    r#type: Type::String,
                                     loc: self.loc(node),
                                 };
+                                let value = self.dynamic_get(node, source.clone(), key);
                                 self.coerce(value, ty.clone(), node)
                             })
                             .collect();
@@ -918,6 +974,21 @@ impl Lowerer<'_> {
         ty: Type,
         preserve_value: bool,
     ) -> Result<Expr, String> {
+        // A JavaScript implementation may accept an unknown value where its
+        // declaration names an imported namespace. Pass the shared export
+        // snapshot, which also checks that the bindings are stable.
+        if ty == Type::Dyn
+            && argument.kind() == SyntaxKind::Identifier
+            && self.module_namespace(argument)
+            && self.native_namespace_binding(argument).is_none()
+        {
+            let source = self.checker.get_type_at_location(argument);
+            if let Some(namespace) = self.namespace_value_type(source)
+                && let Some(value) = self.namespace_erased_value(namespace, argument)?
+            {
+                return Ok(value);
+            }
+        }
         if preserve_value
             && ty == Type::Dyn
             && matches!(
@@ -940,7 +1011,9 @@ impl Lowerer<'_> {
         if let Some(node) = node
             && node.name().kind() == SyntaxKind::ArrayBindingPattern
         {
-            self.validate_array_parameter(node)?;
+            if !node.initializer().is_nil() || self.validate_array_pattern(node.name()).is_err() {
+                return self.destructuring_parameter(node, param);
+            }
             let mut body = self.bind_parameter(None, param)?;
             let incoming = self.locals.last().unwrap().clone();
             body.extend(self.bind_sequence_pattern(
@@ -948,7 +1021,6 @@ impl Lowerer<'_> {
                 self.construction_read(&incoming, node),
                 true,
                 false,
-                None,
             )?);
             return Ok(body);
         }
@@ -1242,5 +1314,36 @@ impl Lowerer<'_> {
                 .any(|arm| self.default_type_may_be_undefined(arm)),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn generic_rest_with_unrepresentable_collection_remains_refused() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/generic-rest-pick");
+                for name in ["weak-map.ts", "set-inspection.ts"] {
+                    let input = std::fs::canonicalize(root.join(name)).unwrap();
+                    let work = tempfile::Builder::new()
+                        .prefix("js-rust-generic-rest-")
+                        .tempdir()
+                        .unwrap();
+                    let error = match crate::frontend::lower(&input, work.path(), None, false) {
+                        Ok(_) => panic!("{name}: generic rest must not silently erase collections"),
+                        Err(error) => error,
+                    };
+                    assert!(
+                        error.contains("generic source rest parameters"),
+                        "{name}: {error}"
+                    );
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

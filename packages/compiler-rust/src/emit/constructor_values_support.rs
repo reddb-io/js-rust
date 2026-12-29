@@ -125,35 +125,38 @@ fn native_builtin_static(kind: u8, key: &runtime::JsString) -> NativeValue {
     }
 }
 fn native_uint8_from(args: Vec<NativeValue>) -> NativeValue {
-    let source = args.first().cloned().unwrap_or(NativeValue::Undefined);
-    let map = args.get(1).cloned().unwrap_or(NativeValue::Undefined);
+    let argument = |index: usize| args.get(index).cloned().unwrap_or(NativeValue::Undefined);
+    let items = native_typed_from_items(argument(0), argument(1), argument(2));
+    let bytes = runtime::bytes_alloc::<u8>(items.len() as f64);
+    for (i, item) in items.into_iter().enumerate() {
+        runtime::bytes_set(&bytes, i as f64, native_compare_number(&item));
+    }
+    native_box_web_bytes(bytes)
+}
+fn native_typed_array_items(source: NativeValue, map: NativeValue, this_arg: NativeValue) -> NativeValue {
+    NativeValue::Array(runtime::array_new(native_typed_from_items(source, map, this_arg)))
+}
+/// The mapped items of `%TypedArray%.from`, before numeric conversion.
+fn native_typed_from_items(source: NativeValue, map: NativeValue, this_arg: NativeValue) -> Vec<NativeValue> {
     if !matches!(map, NativeValue::Undefined) && !native_value_is_function(&map) {
         runtime::throw_type_error("Uint8Array.from mapping function is not callable".into());
     }
-    let this_arg = args.get(2).cloned().unwrap_or(NativeValue::Undefined);
-    let items = if let NativeValue::String(text) = &source {
-        runtime::string_code_point_strings(text)
-            .into_iter()
-            .map(NativeValue::String)
-            .collect()
-    } else {
-        native_value_apply_arguments(&source)
-    };
-    let bytes = runtime::bytes_alloc::<u8>(items.len() as f64);
-    for (i, item) in items.into_iter().enumerate() {
-        let next = if matches!(map, NativeValue::Undefined) {
-            item
-        } else {
+    let items = runtime::array_values(&native_array_from_dynamic(source));
+    if matches!(map, NativeValue::Undefined) {
+        return items;
+    }
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| {
             native_value_call_with_this(
                 map.clone(),
                 this_arg.clone(),
                 vec![item, NativeValue::Number(i as f64)],
                 "mapFn",
             )
-        };
-        runtime::bytes_set(&bytes, i as f64, native_compare_number(&next));
-    }
-    native_box_web_bytes(bytes)
+        })
+        .collect()
 }
 
 // Function values and bound callbacks use the same queues as direct calls.

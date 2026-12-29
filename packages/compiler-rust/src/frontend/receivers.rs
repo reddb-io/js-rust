@@ -50,7 +50,15 @@ pub(super) fn parameters(node: Node) -> Vec<Node> {
 pub(super) fn reads_this(node: Node) -> bool {
     fn visit(node: Node, root: bool) -> bool {
         // `super.m()` in an arrow reads the enclosing method's receiver too.
-        if matches!(node.kind(), SyntaxKind::ThisKeyword | SyntaxKind::SuperKeyword) {
+        if matches!(
+            node.kind(),
+            SyntaxKind::ThisKeyword | SyntaxKind::SuperKeyword
+        ) {
+            return true;
+        }
+        // `new.target` is read from the instance under construction.
+        if node.kind() == SyntaxKind::MetaProperty && node.keyword_token() == SyntaxKind::NewKeyword
+        {
             return true;
         }
         if !root
@@ -168,9 +176,11 @@ pub(super) fn package_type_module(path: &std::path::Path) -> bool {
                 if !crate::incremental::inputs::is_file(&package) {
                     return None;
                 }
-                let value = crate::incremental::inputs::read(package).ok().and_then(|contents| {
-                    serde_json::from_slice::<serde_json::Value>(&contents).ok()
-                });
+                let value = crate::incremental::inputs::read(package)
+                    .ok()
+                    .and_then(|contents| {
+                        serde_json::from_slice::<serde_json::Value>(&contents).ok()
+                    });
                 Some(
                     value
                         .and_then(|value| {
@@ -333,13 +343,28 @@ impl Lowerer<'_> {
                     }
                     && matches!(
                         method.name().text(),
-                        "slice" | "indexOf" | "join" | "concat" | "map" | "filter"
-                            | "forEach" | "some" | "every" | "reduce" | "includes"
+                        "slice"
+                            | "indexOf"
+                            | "join"
+                            | "concat"
+                            | "map"
+                            | "filter"
+                            | "forEach"
+                            | "some"
+                            | "every"
+                            | "reduce"
+                            | "includes"
                     )
             }
-            && let Some((target, rest)) = node.arguments().into_iter().collect::<Vec<_>>().split_first()
+            && let Some((target, rest)) = node
+                .arguments()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .split_first()
             && target.kind() != SyntaxKind::SpreadElement
-            && rest.iter().all(|argument| argument.kind() != SyntaxKind::SpreadElement)
+            && rest
+                .iter()
+                .all(|argument| argument.kind() != SyntaxKind::SpreadElement)
         {
             let method = member.expression().name().text().to_string();
             let receiver = self.expression(*target)?;
@@ -348,9 +373,20 @@ impl Lowerer<'_> {
                 .iter()
                 .map(|argument| self.expected_expression(*argument, Type::Dyn))
                 .collect::<Result<Vec<_>, _>>()?;
+            // The receiver need not be an array: the standard method itself is
+            // called on whatever `arguments`, string or array-like it is given.
+            let prototype = Expr::LibCall {
+                r#fn: "dyn.arrayPrototype".into(),
+                args: vec![],
+                r#type: Type::Dyn,
+                loc: self.loc(member.expression()),
+            };
+            let key = self.string_literal(&method, member.expression());
+            let function = self.dynamic_get(member.expression(), prototype, key);
+            let args = std::iter::once(receiver).chain(args).collect();
             let value = Expr::DynInvoke {
-                recv: Box::new(receiver),
-                method: method.clone(),
+                recv: Box::new(function),
+                method: "call".into(),
                 callee_name: format!("Array.prototype.{method}"),
                 optional: false,
                 args,
@@ -408,7 +444,9 @@ impl Lowerer<'_> {
         if member.name().text() == "call"
             && arguments.len() > 1
             && arguments[0].kind() != SyntaxKind::SpreadElement
-            && arguments[1..].iter().any(|arg| arg.kind() == SyntaxKind::SpreadElement)
+            && arguments[1..]
+                .iter()
+                .any(|arg| arg.kind() == SyntaxKind::SpreadElement)
         {
             let this_arg = self.expected_expression(arguments[0], Type::Dyn)?;
             let rest = self.array_spread_elements(
@@ -460,7 +498,7 @@ impl Lowerer<'_> {
         // tracing enabled, report every affected call in this traversal.
         let trace = std::env::var("JS_RUST_TRACE_PHASES").is_ok_and(|v| v == "1");
         let mut failure = None;
-        for PendingCall { ty, loc, boundary } in &self.receiver_calls {
+        for PendingCall { ty, loc, boundary } in self.receiver_calls.iter() {
             if targets.contains(ty) || (*ty == Type::Dyn && !targets.is_empty()) {
                 let message = format!(
                     "JSRN1001: {}:{}..{}: {}; native subset only, no fallback",

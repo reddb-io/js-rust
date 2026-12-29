@@ -66,7 +66,7 @@ impl Lowerer<'_> {
             return Err(self.refuse(node, "native Sign methods do not accept spread arguments"));
         }
         let sign = self.expected_expression(member.expression(), Type::CryptoSign)?;
-        match member.name().text().as_ref() {
+        match member.name().text() {
             "update" if args.len() == 1 => {
                 let bytes = matches!(self.ty(args[0]), Ok(Type::Bytes { .. }));
                 let data = self.expected_expression(
@@ -168,29 +168,27 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
+        if arguments.is_empty() && member.name().text() == "copy" {
+            let hash = self.expected_expression(member.expression(), Type::CryptoHash)?;
+            return Ok(Some(Expr::LibCall {
+                r#fn: "crypto.hashCopy".into(),
+                args: vec![hash],
+                r#type: Type::CryptoHash,
+                loc: self.loc(node),
+            }));
+        }
         if !matches!(arguments.as_slice(), [argument] if argument.kind() != SyntaxKind::SpreadElement)
         {
             return Err(self.refuse(node, "native hash methods require exactly one argument"));
         }
         let hash = self.expected_expression(member.expression(), Type::CryptoHash)?;
-        match member.name().text().as_ref() {
+        match member.name().text() {
             "update" => {
-                let bytes = matches!(self.ty(arguments[0]), Ok(Type::Bytes { .. }));
-                let data = self.expected_expression(
-                    arguments[0],
-                    if bytes { Type::bytes() } else { Type::String },
-                )?;
-                Ok(Some(Expr::LibCall {
-                    r#fn: if bytes {
-                        "crypto.hashUpdateBytes"
-                    } else {
-                        "crypto.hashUpdateString"
-                    }
-                    .into(),
-                    args: vec![hash, data],
-                    r#type: Type::CryptoHash,
-                    loc: self.loc(node),
-                }))
+                let mut hash = self.crypto_hash_update(hash, arguments[0])?;
+                if let Expr::LibCall { loc, .. } = &mut hash {
+                    *loc = self.loc(node);
+                }
+                Ok(Some(hash))
             }
             "digest" => {
                 let encoding = self.expected_expression(arguments[0], Type::String)?;
@@ -385,20 +383,26 @@ impl Lowerer<'_> {
         }
         let bytes = Type::bytes();
         let hmac = match operation {
-            "importKey" => arguments.len() == 5
-                && receivers::reference_node(arguments[0]).kind() == SyntaxKind::StringLiteral
-                && receivers::reference_node(arguments[0]).text() == "raw",
+            "importKey" => {
+                arguments.len() == 5
+                    && receivers::reference_node(arguments[0]).kind() == SyntaxKind::StringLiteral
+                    && receivers::reference_node(arguments[0]).text() == "raw"
+            }
             "sign" => arguments.len() == 3 && self.ty(arguments[1]).ok() != Some(bytes.clone()),
             "verify" => arguments.len() == 4,
             _ => false,
         };
         if hmac {
-            let args = arguments.iter().map(|arg| self.expected_expression(*arg, Type::Dyn))
+            let args = arguments
+                .iter()
+                .map(|arg| self.expected_expression(*arg, Type::Dyn))
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(Some(Expr::Intrinsic {
                 name: format!("crypto.subtle.{operation}"),
                 args,
-                r#type: Type::Promise { inner: Box::new(Type::Dyn) },
+                r#type: Type::Promise {
+                    inner: Box::new(Type::Dyn),
+                },
                 loc: self.loc(node),
             }));
         }
@@ -602,6 +606,24 @@ impl Lowerer<'_> {
         }
     }
 
+    /// Adds one update to a hash. An erased value is read by its live kind.
+    fn crypto_hash_update(&mut self, hash: Expr, update: Node) -> Result<Expr, String> {
+        let (operation, data) = if self.ty(update).ok() == Some(Type::String) {
+            (
+                "crypto.hashUpdateString",
+                self.expected_expression(update, Type::String)?,
+            )
+        } else {
+            ("crypto.hashUpdateBytes", self.crypto_input_bytes(update)?)
+        };
+        Ok(Expr::LibCall {
+            r#fn: operation.into(),
+            args: vec![hash, data],
+            r#type: Type::CryptoHash,
+            loc: self.loc(update),
+        })
+    }
+
     fn crypto_utf8_bytes(&self, text: Expr, node: Node) -> Expr {
         Expr::BytesNew {
             source: Some(Box::new(Expr::LibCall {
@@ -642,7 +664,10 @@ impl Lowerer<'_> {
             let explicit_utf8 = update_args.len() == 2
                 && parameter_abi::is_javascript(create_call)
                 && update_args[1].kind() == SyntaxKind::StringLiteral
-                && matches!(update_args[1].text().to_ascii_lowercase().as_str(), "utf8" | "utf-8");
+                && matches!(
+                    update_args[1].text().to_ascii_lowercase().as_str(),
+                    "utf8" | "utf-8"
+                );
             if (update_args.len() != 1 && !explicit_utf8)
                 || update_args[0].kind() == SyntaxKind::SpreadElement
             {
@@ -802,20 +827,7 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             };
             for update in &update_nodes {
-                let (operation, data) = if self.ty(*update).ok() == Some(Type::String) {
-                    (
-                        "crypto.hashUpdateString",
-                        self.expected_expression(*update, Type::String)?,
-                    )
-                } else {
-                    ("crypto.hashUpdateBytes", self.crypto_input_bytes(*update)?)
-                };
-                hash = Expr::LibCall {
-                    r#fn: operation.into(),
-                    args: vec![hash, data],
-                    r#type: Type::CryptoHash,
-                    loc: self.loc(*update),
-                };
+                hash = self.crypto_hash_update(hash, *update)?;
             }
             return Ok(Some(Expr::LibCall {
                 r#fn: "crypto.hashDigestBuffer".into(),
@@ -844,7 +856,9 @@ impl Lowerer<'_> {
                 "crypto.hashBytes",
                 self.expected_expression(update_nodes[0], Type::bytes())?,
             )
-        } else if update_nodes.len() <= 1 {
+        } else if update_nodes.is_empty()
+            || (update_nodes.len() == 1 && self.ty(update_nodes[0]).ok() == Some(Type::String))
+        {
             let update = update_nodes.first().copied();
             let data = if let Some(update) = update {
                 self.expected_expression(update, Type::String)?
@@ -859,7 +873,7 @@ impl Lowerer<'_> {
         } else {
             if update_nodes
                 .iter()
-                .any(|update| matches!(self.ty(*update), Ok(Type::Bytes { .. })))
+                .any(|update| self.ty(*update).ok() != Some(Type::String))
             {
                 let mut hash = Expr::LibCall {
                     r#fn: "crypto.hashNew".into(),
@@ -868,22 +882,7 @@ impl Lowerer<'_> {
                     loc: self.loc(node),
                 };
                 for update in &update_nodes {
-                    let bytes = matches!(self.ty(*update), Ok(Type::Bytes { .. }));
-                    let data = self.expected_expression(
-                        *update,
-                        if bytes { Type::bytes() } else { Type::String },
-                    )?;
-                    hash = Expr::LibCall {
-                        r#fn: if bytes {
-                            "crypto.hashUpdateBytes"
-                        } else {
-                            "crypto.hashUpdateString"
-                        }
-                        .into(),
-                        args: vec![hash, data],
-                        r#type: Type::CryptoHash,
-                        loc: self.loc(*update),
-                    };
+                    hash = self.crypto_hash_update(hash, *update)?;
                 }
                 let encoding = self.expected_expression(digest_args[0], Type::String)?;
                 return Ok(Some(Expr::LibCall {

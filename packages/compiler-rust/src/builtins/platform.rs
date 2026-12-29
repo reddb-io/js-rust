@@ -2,6 +2,7 @@ use super::*;
 pub(super) fn apis() -> Vec<Api> {
     let mut entries = vec![
         call!("os.homedir", [], String, "os_homedir"),
+        call!("os.release", [], String, "os_release"),
         call!("os.tmpdir", [], String, "os_tmpdir"),
         call!("os.hostname", [], String, "os_hostname"),
         call!("os.totalmem", [], Type::F64, "os_totalmem"),
@@ -12,6 +13,7 @@ pub(super) fn apis() -> Vec<Api> {
     .map(|op| {
         let name = match op.ir {
             "os.homedir" => "homedir",
+            "os.release" => "release",
             "os.tmpdir" => "tmpdir",
             "os.hostname" => "hostname",
             "os.totalmem" => "totalmem",

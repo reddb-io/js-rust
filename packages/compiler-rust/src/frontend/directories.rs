@@ -159,6 +159,13 @@ impl Lowerer<'_> {
                         }
                     }
                 }
+            } else if matches!(self.ty(options), Ok(Type::Record { .. })) {
+                // A non-literal options object may have changed since its
+                // initializer. It cannot use the numeric mode overload.
+                return Err(self.refuse(
+                    options,
+                    "mkdirSync supports numeric modes or literal options only",
+                ));
             } else {
                 mode = Some(self.directory_argument(options, Type::F64, &mut stmts)?);
             }

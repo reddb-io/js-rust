@@ -37,7 +37,8 @@ impl Lowerer<'_> {
             // reproduced exactly (multi-line indentation folding is not).
             let file = source_frontend::prelude::get_source_file_of_node(node);
             let text = source_frontend::prelude::source_file_text(file);
-            let start = source_frontend::prelude::get_token_pos_of_node(node, file, false).max(0) as usize;
+            let start =
+                source_frontend::prelude::get_token_pos_of_node(node, file, false).max(0) as usize;
             let end = node.end().max(0) as usize;
             let value = match text.get(start..end) {
                 Some(code) if !code.contains('\n') => {

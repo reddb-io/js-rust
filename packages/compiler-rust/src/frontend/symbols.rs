@@ -6,7 +6,41 @@ impl Lowerer<'_> {
         if node.kind() != SyntaxKind::PropertyAccessExpression || node.name().text() != "custom" {
             return false;
         }
-        let inspect = node.expression();
+        let mut inspect = primitives::primitive_source(node.expression());
+        let mut visited = HashSet::new();
+        // `util.inspect`, a name that destructuring or an import gave it, or a
+        // constant that holds it.
+        while inspect.kind() == SyntaxKind::Identifier {
+            let native = self.native_symbol(inspect);
+            if let Some((module, member)) = self.native_functions.get(&native) {
+                return *module == "util" && member == "inspect";
+            }
+            let symbol = self.symbol(inspect);
+            if symbol == 0 || !visited.insert(symbol) {
+                return false;
+            }
+            let declarations = self.checker.sym(SymbolId(symbol)).declarations.clone();
+            if declarations.len() != 1 {
+                return false;
+            }
+            let declaration = declarations[0];
+            if declaration.kind() == SyntaxKind::BindingElement
+                && declaration.parent().kind() == SyntaxKind::ObjectBindingPattern
+                && declaration.parent().parent().kind() == SyntaxKind::VariableDeclaration
+            {
+                // `const { inspect } = util`
+                return declaration.property_name_or_name().text() == "inspect"
+                    && self.native_namespace(declaration.parent().parent().initializer())
+                        == Some("util");
+            }
+            if declaration.kind() != SyntaxKind::VariableDeclaration
+                || !declaration.parent().flags().intersects(NodeFlags::CONST)
+                || declaration.initializer().is_nil()
+            {
+                return false;
+            }
+            inspect = primitives::primitive_source(declaration.initializer());
+        }
         inspect.kind() == SyntaxKind::PropertyAccessExpression
             && inspect.name().text() == "inspect"
             && self.native_namespace(inspect.expression()) == Some("util")
@@ -163,6 +197,16 @@ impl Lowerer<'_> {
             let operation = format!("sym.{}", node.name().text());
             if ir::well_known_symbol(&operation).is_some() {
                 return Ok(Some(self.symbol_operation(&operation, vec![], node)));
+            }
+            // Read as values: `typeof Symbol.for === "function"` detection.
+            if matches!(node.name().text(), "prototype" | "for" | "keyFor") {
+                let owner = self.expression(node.expression())?;
+                let key = Expr::StrLit {
+                    value: node.name().text().into(),
+                    r#type: Type::String,
+                    loc: self.loc(node),
+                };
+                return Ok(Some(self.dynamic_get(node, owner, key)));
             }
             if node.name().text() == "metadata" {
                 // TypeScript's decorator lib declares `Symbol.metadata`, but

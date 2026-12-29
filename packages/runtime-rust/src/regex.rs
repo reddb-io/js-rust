@@ -3,10 +3,14 @@ pub struct RegexData {
     source: JsString,
     flags: JsString,
     unicode: bool,
+    ascii_fast_path: bool,
     global: bool,
     sticky: bool,
     named_groups: Vec<(JsString, usize)>,
     last_index: Cell<f64>,
+    // Generated binaries own their concrete property value type. Keep
+    // per-instance properties off the shared compiled pattern.
+    properties: std::cell::OnceCell<Box<dyn std::any::Any>>,
 }
 
 fn regex_named_capture_groups(pattern: &str) -> Vec<(JsString, usize)> {
@@ -53,6 +57,14 @@ fn regex_named_capture_groups(pattern: &str) -> Vec<(JsString, usize)> {
 
 pub type JsRegex = Rc<RegexData>;
 
+pub fn regex_properties<T: 'static>(regex: &JsRegex, init: impl FnOnce() -> T) -> &T {
+    regex
+        .properties
+        .get_or_init(|| Box::new(init()))
+        .downcast_ref()
+        .expect("one native property type per regex")
+}
+
 fn validate_regex_flags(flags: &str) -> String {
     let mut seen = 0u8;
     for flag in flags.chars() {
@@ -96,6 +108,7 @@ struct CachedRegex {
     source: JsString,
     flags: JsString,
     compiled: Rc<regress::Regex>,
+    ascii_fast_path: bool,
     named_groups: Vec<(JsString, usize)>,
 }
 thread_local! {
@@ -110,10 +123,12 @@ impl CachedRegex {
             source: self.source.clone(),
             flags: self.flags.clone(),
             unicode: self.flags.contains('u') || self.flags.contains('v'),
+            ascii_fast_path: self.ascii_fast_path,
             global: self.flags.contains('g'),
             sticky: self.flags.contains('y'),
             named_groups: self.named_groups.clone(),
             last_index: Cell::new(0.0),
+            properties: std::cell::OnceCell::new(),
         })
     }
 }
@@ -135,9 +150,16 @@ pub fn regex_new<S: JsStringSource + ?Sized>(pattern: &S, flags: &str) -> JsRege
         return regex;
     }
     // Compile outside of the borrow. Invalid patterns must throw every time.
-    let named_groups = regex_named_capture_groups(source.to_utf8_lossy());
+    let pattern_text = source.to_utf8_lossy();
+    let named_groups = regex_named_capture_groups(pattern_text);
     let parsed_flags = regress::Flags::from(flags.as_str());
     let unicode = flags.contains('u') || flags.contains('v');
+    // regress's ASCII executor narrows a repeated atom to u8 before checking
+    // its minimum count, so even an optional wide character can fail. Unicode
+    // case folding can also map non-ASCII letters to ASCII ones.
+    let ascii_fast_path = pattern_text.is_ascii()
+        && !pattern_text.contains(r"\u")
+        && (!unicode || !flags.contains('i'));
     let compiled = if unicode {
         regress::Regex::from_unicode(char::decode_utf16(source.encode_utf16()).map(|unit| match unit { Ok(ch) => u32::from(ch), Err(error) => u32::from(error.unpaired_surrogate()) }), parsed_flags)
     } else {
@@ -146,6 +168,7 @@ pub fn regex_new<S: JsStringSource + ?Sized>(pattern: &S, flags: &str) -> JsRege
     .unwrap_or_else(|error| throw_syntax_error_trap(error.to_string()));
     let entry = CachedRegex {
         compiled: Rc::new(compiled),
+        ascii_fast_path,
         source,
         flags: string(&flags),
         named_groups,
@@ -159,31 +182,40 @@ pub fn regex_new<S: JsStringSource + ?Sized>(pattern: &S, flags: &str) -> JsRege
 
 fn regex_find(
     regex: &JsRegex,
-    units: &[u16],
+    units: StringUnits<'_>,
     start: usize,
     sticky: bool,
 ) -> Option<regress::Match> {
     if start > units.len() { return None; }
-    // ECMAScript's Unicode matcher starts at the code point containing
-    // lastIndex, including when lastIndex names its trailing surrogate.
-    let start = if regex.unicode && start > 0 && start < units.len()
-        && (0xdc00..=0xdfff).contains(&units[start])
-        && (0xd800..=0xdbff).contains(&units[start - 1]) { start - 1 } else { start };
-    if regex.unicode {
-        regex.compiled.find_from_utf16(units, start).next()
-    } else {
-        regex.compiled.find_from_ucs2(units, start).next()
-    }
-    .filter(|matched| !sticky || matched.start() == start)
+    let (matched, start) = match units {
+        StringUnits::Ascii(text) if regex.ascii_fast_path => {
+            (regex.compiled.find_from_ascii(text, start).next(), start)
+        }
+        StringUnits::Ascii(text) => {
+            let units = text.encode_utf16().collect::<Vec<_>>();
+            (regex.compiled.find_from_utf16(&units, start).next(), start)
+        }
+        // ECMAScript's Unicode matcher starts at the code point containing
+        // lastIndex, including when lastIndex names its trailing surrogate.
+        StringUnits::Wide(units) if regex.unicode => {
+            let start = if start > 0 && start < units.len()
+                && (0xdc00..=0xdfff).contains(&units[start])
+                && (0xd800..=0xdbff).contains(&units[start - 1]) { start - 1 } else { start };
+            (regex.compiled.find_from_utf16(units, start).next(), start)
+        }
+        StringUnits::Wide(units) => (regex.compiled.find_from_ucs2(units, start).next(), start),
+    };
+    matched.filter(|matched| !sticky || matched.start() == start)
 }
 
-fn advance_string_index(units: &[u16], index: usize, unicode: bool) -> usize {
-    if unicode && index + 1 < units.len() {
-        let first = units[index];
-        let second = units[index + 1];
-        if (0xd800..=0xdbff).contains(&first) && (0xdc00..=0xdfff).contains(&second) {
-            return index + 2;
-        }
+fn advance_string_index(units: StringUnits<'_>, index: usize, unicode: bool) -> usize {
+    if unicode
+        && let StringUnits::Wide(units) = units
+        && let (Some(first), Some(second)) = (units.get(index), units.get(index.saturating_add(1)))
+        && (0xd800..=0xdbff).contains(first)
+        && (0xdc00..=0xdfff).contains(second)
+    {
+        return index + 2;
     }
     index.saturating_add(1)
 }
@@ -226,10 +258,10 @@ pub fn string_from_char_code_bytes<T: ByteElement>(codes: &JsBytes<T>) -> JsStri
 }
 
 pub fn regex_test(regex: &JsRegex, text: &JsString) -> bool {
-    let units: Vec<u16> = text.encode_utf16().collect();
+    let units = text.units();
     let stateful = regex.global || regex.sticky;
     let start = if stateful { regex_start_index(regex) } else { 0 };
-    let found = regex_find(regex, &units, start, regex.sticky);
+    let found = regex_find(regex, units, start, regex.sticky);
     if stateful {
         regex
             .last_index
@@ -239,14 +271,14 @@ pub fn regex_test(regex: &JsRegex, text: &JsString) -> bool {
 }
 
 pub fn regex_hits(regex: &JsRegex, text: &JsString) -> bool {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    regex_find(regex, &units, 0, false).is_some()
+    let units = text.units();
+    regex_find(regex, units, 0, false).is_some()
 }
 
-fn regex_named_group_values(units: &[u16], matched: &regress::Match) -> Vec<(JsString, Option<JsString>)> {
+fn regex_named_group_values(units: StringUnits<'_>, matched: &regress::Match) -> Vec<(JsString, Option<JsString>)> {
     let mut groups = Vec::new();
     for (name, capture) in matched.named_groups() {
-        let text = capture.map(|range| string_from_utf16(&units[range]));
+        let text = capture.map(|range| units.string(range));
         // Duplicate names in disjoint alternatives share one property.
         if let Some((_, value)) = groups.iter_mut().find(|(key, _)| key == name) {
             if text.is_some() {
@@ -260,17 +292,17 @@ fn regex_named_group_values(units: &[u16], matched: &regress::Match) -> Vec<(JsS
 }
 
 fn regex_match_row<T: ArrayElement>(
-    units: &[u16],
+    units: StringUnits<'_>,
     matched: &regress::Match,
     capture: &impl Fn(Option<JsString>) -> T,
 ) -> JsArray<T> {
     let mut values = Vec::with_capacity(matched.captures.len() + 1);
-    values.push(capture(Some(string_from_utf16(&units[matched.range()]))));
+    values.push(capture(Some(units.string(matched.range()))));
     for group in &matched.captures {
         values.push(capture(
             group
                 .as_ref()
-                .map(|range| string_from_utf16(&units[range.clone()])),
+                .map(|range| units.string(range.clone())),
         ));
     }
     array_new(values)
@@ -281,20 +313,20 @@ pub fn regex_match<T: ArrayElement>(
     regex: &JsRegex,
     capture: impl Fn(Option<JsString>) -> T,
 ) -> Option<JsArray<T>> {
-    let units: Vec<u16> = subject.encode_utf16().collect();
+    let units = subject.units();
     if regex.global {
         regex.last_index.set(0.0);
         let mut values = Vec::new();
         let mut position = 0usize;
         while position <= units.len() {
-            let Some(matched) = regex_find(regex, &units, position, regex.sticky) else {
+            let Some(matched) = regex_find(regex, units, position, regex.sticky) else {
                 break;
             };
             let start = matched.start();
             let end = matched.end();
-            values.push(capture(Some(string_from_utf16(&units[matched.range()]))));
+            values.push(capture(Some(units.string(matched.range()))));
             position = if start == end {
-                advance_string_index(&units, end, regex.unicode)
+                advance_string_index(units, end, regex.unicode)
             } else {
                 end
             };
@@ -307,25 +339,25 @@ pub fn regex_match<T: ArrayElement>(
     } else {
         0
     };
-    let matched = regex_find(regex, &units, start, regex.sticky);
+    let matched = regex_find(regex, units, start, regex.sticky);
     if regex.sticky {
         regex
             .last_index
             .set(matched.as_ref().map_or(0.0, |matched| matched.end() as f64));
     }
     matched.map(|matched| {
-        let row = regex_match_row(&units, &matched, &capture);
+        let row = regex_match_row(units, &matched, &capture);
         array_set_regex_metadata(
             &row, matched.start() as f64, subject.clone(), regex.named_groups.clone(),
-            regex_named_group_values(&units, &matched),
+            regex_named_group_values(units, &matched),
         );
         row
     })
 }
 
 pub fn regex_search(subject: &JsString, regex: &JsRegex) -> f64 {
-    let units: Vec<u16> = subject.encode_utf16().collect();
-    regex_find(regex, &units, 0, regex.sticky).map_or(-1.0, |matched| matched.start() as f64)
+    let units = subject.units();
+    regex_find(regex, units, 0, regex.sticky).map_or(-1.0, |matched| matched.start() as f64)
 }
 
 fn regex_match_all_impl<T: ArrayElement>(
@@ -339,11 +371,11 @@ fn regex_match_all_impl<T: ArrayElement>(
             "String.prototype.matchAll called with a non-global RegExp argument".to_owned(),
         );
     }
-    let units: Vec<u16> = subject.encode_utf16().collect();
+    let units = subject.units();
     let mut rows = Vec::new();
     let mut position = regex_start_index(regex);
     while position <= units.len() {
-        let Some(matched) = regex_find(regex, &units, position, regex.sticky) else {
+        let Some(matched) = regex_find(regex, units, position, regex.sticky) else {
             break;
         };
         let start = matched.start();
@@ -351,14 +383,14 @@ fn regex_match_all_impl<T: ArrayElement>(
         if let Some(indices) = indices {
             array_push(indices, start as f64);
         }
-        let row = regex_match_row(&units, &matched, &capture);
+        let row = regex_match_row(units, &matched, &capture);
         array_set_regex_metadata(
             &row, matched.start() as f64, subject.clone(), regex.named_groups.clone(),
-            regex_named_group_values(&units, &matched),
+            regex_named_group_values(units, &matched),
         );
         rows.push(row);
         position = if start == end {
-            advance_string_index(&units, end, regex.unicode)
+            advance_string_index(units, end, regex.unicode)
         } else {
             end
         };
@@ -384,8 +416,8 @@ pub fn regex_match_all_into<T: ArrayElement>(
 }
 
 fn regex_put_substitution(
-    output: &mut Vec<u16>,
-    subject: &[u16],
+    output: &mut JsStringBuilder,
+    subject: StringUnits<'_>,
     matched: &regress::Match,
     replacement: &[u16],
 ) {
@@ -394,22 +426,22 @@ fn regex_put_substitution(
     let mut index = 0usize;
     while index < replacement.len() {
         if replacement[index] != b'$' as u16 || index + 1 >= replacement.len() {
-            output.push(replacement[index]);
+            output.push_unit(replacement[index]);
             index += 1;
             continue;
         }
         let next = replacement[index + 1];
         if next == b'$' as u16 {
-            output.push(b'$' as u16);
+            output.push_unit(b'$' as u16);
             index += 2;
         } else if next == b'&' as u16 {
-            output.extend_from_slice(&subject[whole.clone()]);
+            output.push_units(subject, whole.clone());
             index += 2;
         } else if next == b'`' as u16 {
-            output.extend_from_slice(&subject[..whole.start]);
+            output.push_units(subject, 0..whole.start);
             index += 2;
         } else if next == b'\'' as u16 {
-            output.extend_from_slice(&subject[whole.end..]);
+            output.push_units(subject, whole.end..subject.len());
             index += 2;
         } else if (b'0' as u16..=b'9' as u16).contains(&next) {
             let mut group = (next - b'0' as u16) as usize;
@@ -426,11 +458,11 @@ fn regex_put_substitution(
             }
             if (1..=matched.captures.len()).contains(&group) {
                 if let Some(range) = matched.group(group) {
-                    output.extend_from_slice(&subject[range]);
+                    output.push_units(subject, range);
                 }
                 index += consumed;
             } else {
-                output.push(b'$' as u16);
+                output.push_unit(b'$' as u16);
                 index += 1;
             }
         } else if next == b'<' as u16 && has_named_groups {
@@ -439,7 +471,7 @@ fn regex_put_substitution(
                 close += 1;
             }
             if close == replacement.len() {
-                output.push(b'$' as u16);
+                output.push_unit(b'$' as u16);
                 index += 1;
                 continue;
             }
@@ -448,11 +480,11 @@ fn regex_put_substitution(
                 .named_groups()
                 .find_map(|(candidate, range)| (candidate == name).then_some(range).flatten())
             {
-                output.extend_from_slice(&subject[range]);
+                output.push_units(subject, range);
             }
             index = close + 1;
         } else {
-            output.push(b'$' as u16);
+            output.push_unit(b'$' as u16);
             index += 1;
         }
     }
@@ -469,9 +501,9 @@ fn regex_replace_impl(
             "String.prototype.replaceAll called with a non-global RegExp argument".to_owned(),
         );
     }
-    let units: Vec<u16> = subject.encode_utf16().collect();
+    let units = subject.units();
     let replacement_units: Vec<u16> = replacement.encode_utf16().collect();
-    let mut output = Vec::new();
+    let mut output = JsStringBuilder::new();
     let mut next = 0usize;
     let mut position = if regex.sticky && !regex.global {
         regex_start_index(regex)
@@ -482,7 +514,7 @@ fn regex_replace_impl(
         regex.last_index.set(0.0);
     }
     while position <= units.len() {
-        let Some(matched) = regex_find(regex, &units, position, regex.sticky) else {
+        let Some(matched) = regex_find(regex, units, position, regex.sticky) else {
             if regex.global || regex.sticky {
                 regex.last_index.set(0.0);
             }
@@ -492,14 +524,14 @@ fn regex_replace_impl(
         if regex.global || regex.sticky {
             regex.last_index.set(range.end as f64);
         }
-        output.extend_from_slice(&units[next..range.start]);
-        regex_put_substitution(&mut output, &units, &matched, &replacement_units);
+        output.push_units(units, next..range.start);
+        regex_put_substitution(&mut output, units, &matched, &replacement_units);
         next = range.end;
         if !regex.global {
             break;
         }
         position = if range.start == range.end {
-            advance_string_index(&units, range.end, regex.unicode)
+            advance_string_index(units, range.end, regex.unicode)
         } else {
             range.end
         };
@@ -507,8 +539,8 @@ fn regex_replace_impl(
     if regex.global {
         regex.last_index.set(0.0);
     }
-    output.extend_from_slice(&units[next..]);
-    string_from_utf16(&output)
+    output.push_units(units, next..units.len());
+    output.finish()
 }
 
 pub fn regex_replace(subject: &JsString, regex: &JsRegex, replacement: &JsString) -> JsString {
@@ -551,9 +583,9 @@ pub fn regex_split_into<T: ArrayElement>(
     if limit == 0 {
         return array_new(Vec::new());
     }
-    let units: Vec<u16> = subject.encode_utf16().collect();
+    let units = subject.units();
     if units.is_empty() {
-        return if regex_find(regex, &units, 0, regex.sticky).is_some() {
+        return if regex_find(regex, units, 0, regex.sticky).is_some() {
             array_new(Vec::new())
         } else {
             array_new(vec![piece(Some(empty_string()))])
@@ -563,11 +595,11 @@ pub fn regex_split_into<T: ArrayElement>(
     let mut previous = 0usize;
     let mut position = 0usize;
     while position < units.len() {
-        let Some(matched) = regex_find(regex, &units, position, regex.sticky) else {
+        let Some(matched) = regex_find(regex, units, position, regex.sticky) else {
             if !regex.sticky {
                 break;
             }
-            position = advance_string_index(&units, position, regex.unicode);
+            position = advance_string_index(units, position, regex.unicode);
             continue;
         };
         let range = matched.range();
@@ -577,14 +609,14 @@ pub fn regex_split_into<T: ArrayElement>(
             break;
         }
         if range.end == previous {
-            position = advance_string_index(&units, range.start, regex.unicode);
+            position = advance_string_index(units, range.start, regex.unicode);
         } else {
-            pieces.push(piece(Some(string_from_utf16(&units[previous..range.start]))));
+            pieces.push(piece(Some(units.string(previous..range.start))));
             if pieces.len() == limit {
                 return array_new(pieces);
             }
             for capture in &matched.captures {
-                pieces.push(piece(capture.as_ref().map(|range| string_from_utf16(&units[range.clone()]))));
+                pieces.push(piece(capture.as_ref().map(|range| units.string(range.clone()))));
                 if pieces.len() == limit {
                     return array_new(pieces);
                 }
@@ -593,7 +625,7 @@ pub fn regex_split_into<T: ArrayElement>(
             position = previous;
         }
     }
-    pieces.push(piece(Some(string_from_utf16(&units[previous..]))));
+    pieces.push(piece(Some(units.string(previous..units.len()))));
     array_new(pieces)
 }
 
@@ -654,16 +686,16 @@ pub fn regex_set_last_index(regex: &JsRegex, value: f64) {
 
 pub fn regex_exec<T: ArrayElement>(regex: &JsRegex, subject: &JsString,
     capture: impl Fn(Option<JsString>) -> T) -> Option<JsArray<T>> {
-    let units: Vec<u16> = subject.encode_utf16().collect();
+    let units = subject.units();
     let stateful = regex.global || regex.sticky;
     let start = if stateful { regex_start_index(regex) } else { 0 };
-    let matched = regex_find(regex, &units, start, regex.sticky);
+    let matched = regex_find(regex, units, start, regex.sticky);
     if stateful { regex.last_index.set(matched.as_ref().map_or(0.0, |m| m.end() as f64)); }
     matched.map(|matched| {
-        let row = regex_match_row(&units, &matched, &capture);
+        let row = regex_match_row(units, &matched, &capture);
         array_set_regex_metadata(
             &row, matched.start() as f64, subject.clone(), regex.named_groups.clone(),
-            regex_named_group_values(&units, &matched),
+            regex_named_group_values(units, &matched),
         );
         row
     })

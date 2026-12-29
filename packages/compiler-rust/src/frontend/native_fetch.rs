@@ -16,7 +16,9 @@ impl Lowerer<'_> {
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
         if arguments.len() > 2
-            || arguments.iter().any(|argument| argument.kind() == SyntaxKind::SpreadElement)
+            || arguments
+                .iter()
+                .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
         {
             return Err(self.refuse(node, "ReadableStream needs a source and optional strategy"));
         }
@@ -32,13 +34,20 @@ impl Lowerer<'_> {
                     && property.name().kind() == SyntaxKind::Identifier
                     && property.name().text() == "highWaterMark"
                     && property.initializer().kind() == SyntaxKind::NumericLiteral
-                    && property.initializer().text().parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0)
+                    && property
+                        .initializer()
+                        .text()
+                        .parse::<f64>()
+                        .is_ok_and(|n| n.is_finite() && n >= 0.0)
                 {
                     limit = Some(property.initializer());
                 }
             }
             if limit.is_none() {
-                return Err(self.refuse(*strategy, "ReadableStream strategy requires a literal nonnegative highWaterMark"));
+                return Err(self.refuse(
+                    *strategy,
+                    "ReadableStream strategy requires a literal nonnegative highWaterMark",
+                ));
             }
         }
         if let Some(source) = arguments.first()
@@ -50,7 +59,10 @@ impl Lowerer<'_> {
                     && property.name().text() == "type"
                 {
                     if limit.is_some() {
-                        return Err(self.refuse(property, "byte stream strategies require byte-length accounting"));
+                        return Err(self.refuse(
+                            property,
+                            "byte stream strategies require byte-length accounting",
+                        ));
                     }
                     let value = primitives::primitive_source(property.initializer());
                     if value.kind() != SyntaxKind::StringLiteral || value.text() != "bytes" {
@@ -67,7 +79,9 @@ impl Lowerer<'_> {
                 }
                 if !matches!(
                     property.kind(),
-                    SyntaxKind::MethodDeclaration | SyntaxKind::PropertyAssignment
+                    SyntaxKind::MethodDeclaration
+                        | SyntaxKind::PropertyAssignment
+                        | SyntaxKind::ShorthandPropertyAssignment
                 ) || property.name().kind() != SyntaxKind::Identifier
                     || !matches!(property.name().text(), "start" | "pull" | "cancel")
                 {
@@ -76,11 +90,37 @@ impl Lowerer<'_> {
                         "ReadableStream underlying sources support start, pull, cancel, and type: 'bytes'",
                     ));
                 }
-                let callback = if property.kind() == SyntaxKind::MethodDeclaration {
-                    property
-                } else {
-                    property.initializer()
+                let callback = match property.kind() {
+                    SyntaxKind::MethodDeclaration => property,
+                    SyntaxKind::ShorthandPropertyAssignment => {
+                        // `{ pull }`: the callback is the named function.
+                        let symbol = self.checker.get_shorthand_assignment_value_symbol(property);
+                        let declaration =
+                            (symbol.0 != 0).then(|| self.checker.sym(symbol).value_declaration);
+                        match declaration {
+                            Some(declaration) if declaration.is_nil() => continue,
+                            Some(declaration)
+                                if declaration.kind() == SyntaxKind::VariableDeclaration =>
+                            {
+                                declaration.initializer()
+                            }
+                            Some(declaration) => declaration,
+                            None => continue,
+                        }
+                    }
+                    _ => property.initializer(),
                 };
+                if callback.is_nil()
+                    || !matches!(
+                        callback.kind(),
+                        SyntaxKind::ArrowFunction
+                            | SyntaxKind::FunctionExpression
+                            | SyntaxKind::FunctionDeclaration
+                            | SyntaxKind::MethodDeclaration
+                    )
+                {
+                    continue;
+                }
                 for parameter in receivers::parameters(callback) {
                     if parameter.name().kind() != SyntaxKind::Identifier {
                         continue;
@@ -99,7 +139,7 @@ impl Lowerer<'_> {
         } else {
             self.coerce(
                 Expr::UnitLit {
-                    unit: "undefined".into(),
+                    unit: "undefined",
                     r#type: Type::Undefined,
                     loc: self.loc(node),
                 },
@@ -148,21 +188,76 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let symbol = self.symbol(callee);
-        if self.standard_name(symbol, &["TransformStream"]).is_none() {
+        if self.standard_name(symbol, &["TransformStream"]).is_none()
+            && !self.ambient_reference(symbol)
+        {
             return Ok(None);
         }
+        let mut args = Vec::new();
         if !node.arguments().is_empty() {
-            return Err(self.refuse(
-                node,
-                "TransformStream construction currently requires zero arguments",
-            ));
+            let source = node.arguments().get(0);
+            if node.arguments().len() != 1 || source.kind() != SyntaxKind::ObjectLiteralExpression {
+                return Err(self.refuse(
+                    node,
+                    "TransformStream requires a single transformer literal",
+                ));
+            }
+            for property in source.properties() {
+                if !matches!(
+                    property.kind(),
+                    SyntaxKind::MethodDeclaration | SyntaxKind::PropertyAssignment
+                ) || property.name().kind() != SyntaxKind::Identifier
+                    || !matches!(property.name().text(), "start" | "transform" | "flush")
+                {
+                    return Err(
+                        self.refuse(property, "unsupported TransformStream transformer member")
+                    );
+                }
+                let callback = if property.kind() == SyntaxKind::MethodDeclaration {
+                    property
+                } else {
+                    property.initializer()
+                };
+                if !matches!(
+                    callback.kind(),
+                    SyntaxKind::MethodDeclaration
+                        | SyntaxKind::ArrowFunction
+                        | SyntaxKind::FunctionExpression
+                ) {
+                    return Err(self.refuse(
+                        property,
+                        "TransformStream callbacks require a function body",
+                    ));
+                }
+                for parameter in receivers::parameters(callback) {
+                    if parameter.name().kind() == SyntaxKind::Identifier {
+                        let id = self.symbol(parameter.name());
+                        if id != 0 {
+                            self.data_bindings.insert(id);
+                        }
+                    }
+                }
+            }
+            args.push(self.expected_expression(source, Type::Dyn)?);
         }
         Ok(Some(Expr::LibCall {
             r#fn: "web.transformStreamNew".into(),
-            args: vec![],
+            args,
             r#type: Type::Dyn,
             loc: self.loc(node),
         }))
+    }
+
+    /// Whether `new X(..)` names the global Fetch class. JavaScript without
+    /// Node or DOM declarations leaves the name unresolved.
+    fn ambient_fetch_constructor(&mut self, node: Node) -> bool {
+        let symbol = self.symbol(node.expression());
+        let result = self.checker.get_type_at_location(node);
+        !self.bindings.contains_key(&symbol)
+            && !self.module_bindings.contains_key(&symbol)
+            && !self.outer.iter().any(|scope| scope.contains_key(&symbol))
+            && (self.standard_fetch_value_type(result)
+                || (symbol == 0 && parameter_abi::is_javascript(node)))
     }
 
     pub(super) fn headers_new(&mut self, node: Node) -> Result<Option<Expr>, String> {
@@ -172,8 +267,7 @@ impl Lowerer<'_> {
         {
             return Ok(None);
         }
-        let result = self.checker.get_type_at_location(node);
-        if !self.standard_fetch_value_type(result) {
+        if !self.ambient_fetch_constructor(node) {
             return Ok(None);
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
@@ -189,7 +283,7 @@ impl Lowerer<'_> {
         } else {
             self.coerce(
                 Expr::UnitLit {
-                    unit: "undefined".into(),
+                    unit: "undefined",
                     r#type: Type::Undefined,
                     loc: self.loc(node),
                 },
@@ -210,19 +304,14 @@ impl Lowerer<'_> {
         if callee.kind() != SyntaxKind::Identifier || callee.text() != "AbortController" {
             return Ok(None);
         }
-        let symbol = self.symbol(callee);
-        let result = self.checker.get_type_at_location(node);
-        if self.bindings.contains_key(&symbol)
-            || self.module_bindings.contains_key(&symbol)
-            || self.outer.iter().any(|scope| scope.contains_key(&symbol))
-            || !(self.standard_fetch_value_type(result)
-                || (symbol == 0 && parameter_abi::is_javascript(node)))
-        {
+        if !self.ambient_fetch_constructor(node) {
             return Ok(None);
         }
         if !node.arguments().is_empty() {
             return Err(self.refuse(node, "AbortController constructor takes no arguments"));
         }
+        // An abort without a reason creates a DOMException.
+        self.ensure_exception_classes(node)?;
         Ok(Some(Expr::LibCall {
             r#fn: "abort.controllerNew".into(),
             args: vec![],
@@ -238,17 +327,12 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let request = node.expression().text() == "Request";
-        let symbol = self.symbol(node.expression());
-        let result = self.checker.get_type_at_location(node);
-        if self.bindings.contains_key(&symbol)
-            || self.module_bindings.contains_key(&symbol)
-            || self.outer.iter().any(|scope| scope.contains_key(&symbol))
-            || !self.standard_fetch_value_type(result)
-        {
+        if !self.ambient_fetch_constructor(node) {
             return Ok(None);
         }
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
-        if (request && arguments.is_empty()) || arguments.len() > 2
+        if (request && arguments.is_empty())
+            || arguments.len() > 2
             || arguments
                 .iter()
                 .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
@@ -267,7 +351,7 @@ impl Lowerer<'_> {
         } else {
             self.coerce(
                 Expr::UnitLit {
-                    unit: "undefined".into(),
+                    unit: "undefined",
                     r#type: Type::Undefined,
                     loc: self.loc(node),
                 },
@@ -280,7 +364,7 @@ impl Lowerer<'_> {
         } else {
             self.coerce(
                 Expr::UnitLit {
-                    unit: "undefined".into(),
+                    unit: "undefined",
                     r#type: Type::Undefined,
                     loc: self.loc(node),
                 },
@@ -289,7 +373,12 @@ impl Lowerer<'_> {
             )?
         };
         Ok(Some(Expr::LibCall {
-            r#fn: if request { "fetch.requestNew" } else { "fetch.responseNew" }.into(),
+            r#fn: if request {
+                "fetch.requestNew"
+            } else {
+                "fetch.responseNew"
+            }
+            .into(),
             args: vec![body, init],
             r#type: Type::Dyn,
             loc: self.loc(node),
@@ -321,7 +410,12 @@ impl Lowerer<'_> {
         if symbol.0 == 0
             || !matches!(
                 self.checker.sym(symbol).name.as_ref(),
-                "Request" | "Response" | "Headers" | "RequestInit" | "AbortController" | "AbortSignal"
+                "Request"
+                    | "Response"
+                    | "Headers"
+                    | "RequestInit"
+                    | "AbortController"
+                    | "AbortSignal"
             )
         {
             return false;
@@ -362,7 +456,10 @@ impl Lowerer<'_> {
         let id = self.checker.get_type_at_location(owner);
         let symbol = self.checker.ty(id).symbol();
         if self.standard_fetch_value_type(id)
-            && matches!(self.checker.sym(symbol).name.as_ref(), "Request" | "Response")
+            && matches!(
+                self.checker.sym(symbol).name.as_ref(),
+                "Request" | "Response"
+            )
         {
             return true;
         }

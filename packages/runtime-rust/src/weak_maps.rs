@@ -15,6 +15,10 @@ impl WeakKey {
             node: Rc::downgrade(&node),
         }
     }
+    /// Distinguishes objects that are alive at the same time.
+    pub fn identity(&self) -> usize {
+        self.id
+    }
     fn alive(&self) -> bool {
         self.node.strong_count() != 0
     }

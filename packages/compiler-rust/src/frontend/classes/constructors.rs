@@ -1,6 +1,28 @@
 //! Constructor ABIs, super calls and instance initialization order.
 use super::*;
 
+pub(super) fn has_value_return(node: Node) -> bool {
+    if node.kind() == SyntaxKind::ReturnStatement {
+        return !node.expression().is_nil();
+    }
+    if matches!(
+        node.kind(),
+        SyntaxKind::FunctionDeclaration
+            | SyntaxKind::FunctionExpression
+            | SyntaxKind::ArrowFunction
+            | SyntaxKind::ClassDeclaration
+            | SyntaxKind::ClassExpression
+    ) {
+        return false;
+    }
+    let mut found = false;
+    node.for_each_child(&mut |child| {
+        found |= has_value_return(child);
+        found
+    });
+    found
+}
+
 fn forwarded_super_arguments(ctor: Node) -> bool {
     let Some(first) = ctor.body().statements().into_iter().next() else {
         return false;
@@ -36,6 +58,18 @@ pub(super) fn constructor_arguments_object(ctor: Node) -> Option<Node> {
     }
 }
 
+/// How many untyped values a native constructor takes.
+pub(super) fn option_count(class: &str) -> usize {
+    if node_http_agents::is_agent(class) {
+        1
+    } else {
+        node_streams::argument_count(class)
+    }
+}
+pub(super) fn takes_options(class: &str) -> bool {
+    option_count(class) != 0
+}
+
 impl Lowerer<'_> {
     pub(super) fn request_constructor(&mut self, index: usize) -> Result<Vec<Param>, String> {
         self.layout_class(index)?;
@@ -65,14 +99,14 @@ impl Lowerer<'_> {
             || definition.name == weak_maps::CLASS
             || definition.name == weak_sets::CLASS
             || definition.name == event_emitters::CLASS
-            || definition.name == map_bases::CLASS
+            || matches!(
+                definition.name.as_str(),
+                map_bases::CLASS | map_bases::UINT8
+            )
             || definition.name == async_resources::CLASS
             || definition.name == dom_events::CLASS
             || definition.name == dom_events::TARGET_CLASS
-            || definition.name == node_streams::TRANSFORM
-            || definition.name == node_streams::DUPLEX
-            || definition.name == node_streams::READABLE
-            || definition.name == node_streams::WRITABLE
+            || node_streams::is_stream(&definition.name)
             || definition.name == node_console::CLASS
             || definition.name == node_http_agents::HTTP
             || definition.name == node_http_agents::HTTPS
@@ -89,6 +123,53 @@ impl Lowerer<'_> {
                     r#type: Type::Bool,
                 });
             }
+            for slot in 1..=option_count(&definition.name) {
+                params.push(Param {
+                    local_id: format!("p{slot}"),
+                    name: if slot == 1 {
+                        "options".into()
+                    } else {
+                        format!("argument{slot}")
+                    },
+                    r#type: Type::Dyn,
+                });
+            }
+            if definition.name == map_bases::CLASS {
+                params.push(Param {
+                    local_id: "p1".into(),
+                    name: "entries".into(),
+                    r#type: Type::Dyn,
+                });
+            }
+            // `new Uint8Array(length | values | buffer, offset, length)`.
+            if definition.name == map_bases::UINT8 {
+                for slot in 1..=3 {
+                    params.push(Param {
+                        local_id: format!("p{slot}"),
+                        name: format!("argument{slot}"),
+                        r#type: Type::Dyn,
+                    });
+                }
+            }
+            self.classes.definitions[index].signature = Some(params.clone());
+            self.classes.pending.push_back(index);
+            return Ok(params);
+        }
+        if definition.name == function_bases::CLASS {
+            let params = vec![
+                Param {
+                    local_id: "p0".into(),
+                    name: "this".into(),
+                    r#type: self.classes.object(index),
+                },
+                Param {
+                    local_id: "p1".into(),
+                    name: "arguments".into(),
+                    r#type: Type::Array {
+                        elem: Box::new(Type::Dyn),
+                    },
+                },
+            ];
             self.classes.definitions[index].signature = Some(params.clone());
             self.classes.pending.push_back(index);
             return Ok(params);
@@ -113,11 +194,10 @@ impl Lowerer<'_> {
             }
             let constructor_params = ctor.parameters().into_iter().collect::<Vec<_>>();
             if constructor_params.is_empty()
-                && definition.base.is_some()
+                && let Some(base) = definition.base
                 && forwarded_super_arguments(*ctor)
             {
-                let base = self.request_constructor(definition.base.unwrap())?;
-                params.extend(base.into_iter().skip(1));
+                params.extend(self.inherited_constructor_params(base)?);
             }
             if constructor_arguments_object(*ctor).is_some() {
                 params.push(Param {
@@ -135,12 +215,19 @@ impl Lowerer<'_> {
                 .filter(|_| constructor_arguments_object(*ctor).is_none())
             {
                 let rest = !node.dot_dot_dot_token().is_nil();
-                if !matches!(
-                    node.name().kind(),
-                    SyntaxKind::Identifier | SyntaxKind::ObjectBindingPattern
-                ) || (rest
-                    && (node.name().kind() != SyntaxKind::Identifier
-                        || i + 1 != constructor_params.len()))
+                let rest_pattern = rest
+                    && parameter_abi::is_javascript(node)
+                    && node.name().kind() == SyntaxKind::ArrayBindingPattern;
+                if (!rest_pattern
+                    && !matches!(
+                        node.name().kind(),
+                        SyntaxKind::Identifier
+                            | SyntaxKind::ObjectBindingPattern
+                            | SyntaxKind::ArrayBindingPattern
+                    ))
+                    || (rest
+                        && ((!rest_pattern && node.name().kind() != SyntaxKind::Identifier)
+                            || i + 1 != constructor_params.len()))
                     || (parameter_property(node) && node.name().kind() != SyntaxKind::Identifier)
                     || node
                         .modifiers()
@@ -150,11 +237,20 @@ impl Lowerer<'_> {
                 {
                     return Err(self.refuse(
                         node,
-                        "constructor rest must be one terminal identifier; decorated and binding-pattern properties are not ported",
+                        "constructor rest must be a terminal identifier or JavaScript array pattern; decorated and binding-pattern properties are not ported",
                     ));
                 }
-                if node.name().kind() == SyntaxKind::ObjectBindingPattern {
-                    self.validate_object_parameter(node)?;
+                if rest_pattern {
+                    // Bind the collected argument array using the same elisions,
+                    // defaults and nested rest handling as ordinary parameters.
+                    params.push(Param {
+                        local_id: format!("p{}", i + 1),
+                        name: "rest".into(),
+                        r#type: Type::Array {
+                            elem: Box::new(Type::Dyn),
+                        },
+                    });
+                    continue;
                 }
                 let planned = if parameter_abi::is_javascript(node) && node.type_().is_nil() {
                     let symbol = self.parameter_symbol(node);
@@ -166,7 +262,17 @@ impl Lowerer<'_> {
                     .class_contract(definition.node)
                     .filter(|hint| hint.constructor_declared)
                     .and_then(|hint| hint.params.get(i).cloned().flatten());
-                let ty = if contract.is_none()
+                let ty = if rest
+                    && parameter_abi::is_javascript(node)
+                    && node.type_().is_nil()
+                    && !matches!(planned, Some(Type::Array { .. }))
+                {
+                    // A rest parameter is always an array, even if no call
+                    // supplied values from which to infer an element type.
+                    Type::Array {
+                        elem: Box::new(Type::Dyn),
+                    }
+                } else if contract.is_none()
                     && node.name().kind() == SyntaxKind::ObjectBindingPattern
                     && parameter_abi::is_javascript(node)
                     && (node.type_().is_nil() || self.js_dynamic_patterns.contains(&node))
@@ -201,40 +307,88 @@ impl Lowerer<'_> {
                 });
             }
         } else if let Some(base) = definition.base {
-            if self.classes.definitions[base].node.is_nil()
-                && self.classes.definitions[base].name != event_emitters::CLASS
-                && self.classes.definitions[base].name != map_bases::CLASS
-                && self.classes.definitions[base].name != async_resources::CLASS
-                && self.classes.definitions[base].name != dom_events::CLASS
-                && self.classes.definitions[base].name != dom_events::TARGET_CLASS
-                && self.classes.definitions[base].name != node_streams::TRANSFORM
-                && self.classes.definitions[base].name != node_streams::DUPLEX
-                && self.classes.definitions[base].name != node_streams::READABLE
-                && self.classes.definitions[base].name != node_streams::WRITABLE
-            {
-                let ty = self
-                    .intern_union(vec![Type::String, Type::Undefined])
-                    .unwrap();
-                params.push(Param {
-                    local_id: "p1".into(),
-                    name: "message".into(),
-                    r#type: ty,
-                });
-            } else {
-                let base = self.request_constructor(base)?;
-                params.extend(base.into_iter().skip(1));
-            }
+            params.extend(self.inherited_constructor_params(base)?);
         }
         self.classes.definitions[index].signature = Some(params.clone());
         self.classes.pending.push_back(index);
         Ok(params)
     }
 
+    /// The arguments a constructor accepts when it only forwards them to its
+    /// base: one without a body, or one whose body starts with
+    /// `super(...arguments)`.
+    fn inherited_constructor_params(&mut self, base: usize) -> Result<Vec<Param>, String> {
+        if self.classes.definitions[base].node.is_nil()
+            && self.classes.definitions[base].name != event_emitters::CLASS
+            && self.classes.definitions[base].name != function_bases::CLASS
+            && !matches!(
+                self.classes.definitions[base].name.as_str(),
+                map_bases::CLASS | map_bases::UINT8
+            )
+            && self.classes.definitions[base].name != async_resources::CLASS
+            && self.classes.definitions[base].name != dom_events::CLASS
+            && self.classes.definitions[base].name != dom_events::TARGET_CLASS
+            && !takes_options(&self.classes.definitions[base].name)
+        {
+            let ty = self
+                .intern_union(vec![Type::String, Type::Undefined])
+                .unwrap();
+            return Ok(vec![Param {
+                local_id: "p1".into(),
+                name: "message".into(),
+                r#type: ty,
+            }]);
+        }
+        Ok(self
+            .request_constructor(base)?
+            .into_iter()
+            .skip(1)
+            .collect())
+    }
+
+    /// Whether the last parameter of a class's constructor collects the
+    /// remaining arguments. A class without a constructor forwards its actual
+    /// arguments to the inherited one.
+    pub(super) fn constructor_takes_rest(&self, index: usize) -> bool {
+        let mut owner = Some(index);
+        while let Some(index) = owner {
+            let definition = &self.classes.definitions[index];
+            if definition.node.is_nil() {
+                return definition.name == function_bases::CLASS;
+            }
+            if let Some(constructor) = definition
+                .node
+                .members()
+                .into_iter()
+                .find(|member| member.kind() == SyntaxKind::Constructor)
+            {
+                return constructor
+                    .parameters()
+                    .into_iter()
+                    .last()
+                    .is_some_and(|parameter| !parameter.dot_dot_dot_token().is_nil())
+                    || constructor_arguments_object(constructor).is_some();
+            }
+            owner = definition.base;
+        }
+        false
+    }
+
+    /// A native base whose constructor takes a fixed list of arguments.
+    fn fixed_native_base(&self, base: usize) -> bool {
+        let definition = &self.classes.definitions[base];
+        definition.node.is_nil() && definition.name != function_bases::CLASS
+    }
+
     fn super_arguments(
         &mut self,
+        base: usize,
         call: Node,
         types: &[Type],
     ) -> Result<(Vec<Expr>, Vec<Expr>), String> {
+        if self.constructor_takes_rest(base) {
+            return Ok((self.rest_method_arguments(call, types, true)?, Vec::new()));
+        }
         let arguments = call.arguments().into_iter().collect::<Vec<_>>();
         if arguments.len() <= types.len()
             || arguments
@@ -264,6 +418,20 @@ impl Lowerer<'_> {
         site: Node,
     ) -> Result<Stmt, String> {
         let base = self.classes.definitions[index].base.unwrap();
+        // `new Map(entries)` adds its entries through the subclass's `set`.
+        let name = self.classes.definitions[index].name.clone();
+        if self.classes.subclass(&name, map_bases::CLASS) {
+            let setter = self.classes.definitions[index]
+                .node
+                .members()
+                .into_iter()
+                .find(|member| {
+                    member.kind() == SyntaxKind::MethodDeclaration && member.name().text() == "set"
+                });
+            if let Some(setter) = setter {
+                self.classes.defer_erased_method(setter, "set".into());
+            }
+        }
         let mut prefix = Vec::new();
         if !ignored.is_empty() {
             let mut captured = Vec::with_capacity(args.len());
@@ -289,59 +457,62 @@ impl Lowerer<'_> {
             loc: self.loc(site),
         };
         let obj = self.coerce(obj, self.classes.object(base), site)?;
-        // `super(entries)` would seed the Map from an iterable; only the empty
-        // base construction is ported.
-        if self.classes.definitions[base].name == map_bases::CLASS && !args.is_empty() {
-            return Err(self.refuse(site, "Map subclass construction from entries is not ported"));
-        }
-        let expr = if matches!(
-            self.classes.definitions[base].name.as_str(),
-            event_emitters::CLASS
-                | map_bases::CLASS
-                | async_resources::CLASS
-                | dom_events::CLASS
-                | dom_events::TARGET_CLASS
-                | node_streams::TRANSFORM
-                | node_streams::DUPLEX
-                | node_streams::READABLE
-                | node_streams::WRITABLE
-                | node_http_agents::HTTP
-                | node_http_agents::HTTPS
-        ) {
+        if self.classes.definitions[base].name == function_bases::CLASS {
             self.request_constructor(base)?;
-            if !matches!(
+            return Ok(Stmt::Expression {
+                expr: Expr::Call {
+                    callee: format!("%{}.constructor", function_bases::CLASS),
+                    args: std::iter::once(obj).chain(args).collect(),
+                    r#type: Type::Void,
+                    loc: self.loc(site),
+                },
+                loc: self.loc(site),
+            });
+        }
+        let expr = if takes_options(&self.classes.definitions[base].name)
+            || matches!(
                 self.classes.definitions[base].name.as_str(),
-                async_resources::CLASS
+                event_emitters::CLASS
+                    | map_bases::CLASS
+                    | map_bases::UINT8
+                    | async_resources::CLASS
                     | dom_events::CLASS
                     | dom_events::TARGET_CLASS
-                    | node_streams::TRANSFORM
-                    | node_streams::DUPLEX
-                    | node_streams::READABLE
-                    | node_streams::WRITABLE
-                    | node_http_agents::HTTP
-                    | node_http_agents::HTTPS
-            ) && !args.is_empty()
-            {
+            ) {
+            self.request_constructor(base)?;
+            if self.classes.definitions[base].name == event_emitters::CLASS && !args.is_empty() {
                 return Err(
                     self.refuse(site, "Node event/stream constructor options are not ported")
                 );
             }
-            if matches!(
-                self.classes.definitions[base].name.as_str(),
-                node_streams::TRANSFORM
-                    | node_streams::DUPLEX
-                    | node_streams::READABLE
-                    | node_streams::WRITABLE
-            ) && args.len() > 1
-            {
-                return Err(self.refuse(
-                    site,
-                    "Node stream constructor accepts one native options value",
-                ));
+            let mut call_args = vec![obj];
+            // The typed array base takes the constructor's arguments.
+            if self.classes.definitions[base].name == map_bases::UINT8 {
+                self.byte_species_constructor(site)?;
+                call_args.append(&mut args);
+                while call_args.len() < 4 {
+                    let undefined = Expr::UnitLit {
+                        unit: "undefined",
+                        r#type: Type::Undefined,
+                        loc: self.loc(site),
+                    };
+                    call_args.push(self.coerce(undefined, Type::Dyn, site)?);
+                }
+            }
+            let untyped = usize::from(self.classes.definitions[base].name == map_bases::CLASS)
+                + option_count(&self.classes.definitions[base].name);
+            for _ in 0..untyped {
+                let options = if args.is_empty() {
+                    self.undefined_value(site)?
+                } else {
+                    let options = args.remove(0);
+                    self.coerce(options, Type::Dyn, site)?
+                };
+                call_args.push(options);
             }
             let call = Expr::Call {
                 callee: format!("%{}.constructor", self.classes.definitions[base].name),
-                args: vec![obj],
+                args: call_args,
                 r#type: Type::Void,
                 loc: self.loc(site),
             };
@@ -405,11 +576,40 @@ impl Lowerer<'_> {
                 loc: self.loc(site),
             }
         } else {
-            // The base constructor's trailing parameters are its captures;
-            // this constructor captured the same bindings (see class resolve).
+            // The base constructor's trailing parameters are its captures. This
+            // constructor captured the ones visible here (see class resolve).
             let mut base_captures = Vec::new();
-            for (symbol, _, ty) in self.classes.definitions[base].captures.clone() {
-                let local = self.resolve_binding(symbol, site)?;
+            let base_name = self.classes.definitions[base].name.clone();
+            for (slot, (symbol, _, ty)) in self.classes.definitions[base]
+                .captures
+                .clone()
+                .into_iter()
+                .enumerate()
+            {
+                let Ok(local) = self.resolve_binding(symbol, site) else {
+                    // A binding of another scope, such as a base class from
+                    // another module wrapper: read it from the base class value.
+                    base_captures.push(Expr::LibCall {
+                        r#fn: "class.capture".into(),
+                        args: vec![
+                            obj.clone(),
+                            Expr::NumLit {
+                                value: slot as f64,
+                                spelling: None,
+                                r#type: Type::F64,
+                                loc: self.loc(site),
+                            },
+                            Expr::StrLit {
+                                value: base_name.clone(),
+                                r#type: Type::String,
+                                loc: self.loc(site),
+                            },
+                        ],
+                        r#type: ty,
+                        loc: self.loc(site),
+                    });
+                    continue;
+                };
                 let value = Expr::VarRef {
                     local_id: local.id.clone(),
                     r#type: local.r#type.clone(),
@@ -579,18 +779,21 @@ impl Lowerer<'_> {
         if definition.name == weak_sets::CLASS {
             return Ok(self.weak_set_constructor(index));
         }
+        if definition.name == function_bases::CLASS {
+            return Ok(self.function_base_constructor(index));
+        }
         if definition.name.starts_with("native_builtin_Text")
             || definition.name == async_context::CLASS
             || definition.name == weak_maps::CLASS
             || definition.name == event_emitters::CLASS
-            || definition.name == map_bases::CLASS
+            || matches!(
+                definition.name.as_str(),
+                map_bases::CLASS | map_bases::UINT8
+            )
             || definition.name == async_resources::CLASS
             || definition.name == dom_events::CLASS
             || definition.name == dom_events::TARGET_CLASS
-            || definition.name == node_streams::TRANSFORM
-            || definition.name == node_streams::DUPLEX
-            || definition.name == node_streams::READABLE
-            || definition.name == node_streams::WRITABLE
+            || node_streams::is_stream(&definition.name)
             || definition.name == node_console::CLASS
             || definition.name == node_http_agents::HTTP
             || definition.name == node_http_agents::HTTPS
@@ -599,7 +802,15 @@ impl Lowerer<'_> {
             if definition.name.ends_with("TextDecoder") {
                 params.push(Type::Bool);
                 params.push(Type::F64);
+                params.push(Type::Bool);
             }
+            if definition.name == map_bases::UINT8 {
+                params.extend([Type::Dyn, Type::Dyn, Type::Dyn]);
+            }
+            if definition.name == map_bases::CLASS {
+                params.push(Type::Dyn);
+            }
+            params.extend((0..option_count(&definition.name)).map(|_| Type::Dyn));
             let mut function = helpers::Helper::new(
                 &format!("%{}.constructor", definition.name),
                 params,
@@ -608,6 +819,12 @@ impl Lowerer<'_> {
             )
             .function;
             function.name = format!("%{}.constructor", definition.name);
+            if node_http_agents::is_agent(&definition.name) {
+                self.agent_constructor(index, &mut function);
+            }
+            if node_streams::is_stream(&definition.name) {
+                self.stream_constructor(index, &mut function);
+            }
             if definition.name.ends_with("TextDecoder") {
                 function.body.push(Stmt::FieldSet {
                     obj: Expr::VarRef {
@@ -647,6 +864,26 @@ impl Lowerer<'_> {
                     },
                     loc: function.loc.clone(),
                 });
+                let ignore_bom = Expr::VarRef {
+                    local_id: "p3".into(),
+                    r#type: Type::Bool,
+                    loc: function.loc.clone(),
+                };
+                function.body.push(Stmt::FieldSet {
+                    obj: Expr::VarRef {
+                        local_id: "p0".into(),
+                        r#type: self.classes.object(index),
+                        loc: function.loc.clone(),
+                    },
+                    class_name: definition.name.clone(),
+                    field: codecs::TEXT_DECODER_IGNORE_BOM.into(),
+                    value: Expr::DynFrom {
+                        value: Box::new(ignore_bom.clone()),
+                        r#type: Type::Dyn,
+                        loc: function.loc.clone(),
+                    },
+                    loc: function.loc.clone(),
+                });
                 function.body.push(Stmt::FieldSet {
                     obj: Expr::VarRef {
                         local_id: "p0".into(),
@@ -658,7 +895,7 @@ impl Lowerer<'_> {
                     value: Expr::DynFrom {
                         value: Box::new(Expr::LibCall {
                             r#fn: "text.decoderNew".into(),
-                            args: vec![],
+                            args: vec![ignore_bom],
                             r#type: Type::F64,
                             loc: function.loc.clone(),
                         }),
@@ -668,7 +905,37 @@ impl Lowerer<'_> {
                     loc: function.loc.clone(),
                 });
             }
-            if definition.name == map_bases::CLASS {
+            if matches!(
+                definition.name.as_str(),
+                map_bases::CLASS | map_bases::UINT8
+            ) {
+                let (field, value) = if definition.name == map_bases::UINT8 {
+                    let arguments = (1..=3)
+                        .map(|slot| Expr::VarRef {
+                            local_id: format!("p{slot}"),
+                            r#type: Type::Dyn,
+                            loc: function.loc.clone(),
+                        })
+                        .collect();
+                    (
+                        map_bases::BYTES,
+                        Expr::LibCall {
+                            r#fn: "bytes.constructDyn".into(),
+                            args: arguments,
+                            r#type: Type::bytes(),
+                            loc: function.loc.clone(),
+                        },
+                    )
+                } else {
+                    (
+                        map_bases::STORAGE,
+                        Expr::MapNew {
+                            seed: vec![],
+                            r#type: map_bases::storage_type(),
+                            loc: function.loc.clone(),
+                        },
+                    )
+                };
                 function.body.push(Stmt::FieldSet {
                     obj: Expr::VarRef {
                         local_id: "p0".into(),
@@ -676,18 +943,39 @@ impl Lowerer<'_> {
                         loc: function.loc.clone(),
                     },
                     class_name: definition.name.clone(),
-                    field: map_bases::STORAGE.into(),
+                    field: field.into(),
                     value: Expr::DynFrom {
-                        value: Box::new(Expr::MapNew {
-                            seed: vec![],
-                            r#type: map_bases::storage_type(),
-                            loc: function.loc.clone(),
-                        }),
+                        value: Box::new(value),
                         r#type: Type::Dyn,
                         loc: function.loc.clone(),
                     },
                     loc: function.loc.clone(),
                 });
+                if definition.name == map_bases::CLASS {
+                    let instance = Expr::DynFrom {
+                        value: Box::new(Expr::VarRef {
+                            local_id: "p0".into(),
+                            r#type: self.classes.object(index),
+                            loc: function.loc.clone(),
+                        }),
+                        r#type: Type::Dyn,
+                        loc: function.loc.clone(),
+                    };
+                    let entries = Expr::VarRef {
+                        local_id: "p1".into(),
+                        r#type: Type::Dyn,
+                        loc: function.loc.clone(),
+                    };
+                    function.body.push(Stmt::Expression {
+                        expr: Expr::LibCall {
+                            r#fn: "map.subclassSeed".into(),
+                            args: vec![instance, entries],
+                            r#type: Type::Dyn,
+                            loc: function.loc.clone(),
+                        },
+                        loc: function.loc.clone(),
+                    });
+                }
             }
             if definition.name == async_context::CLASS {
                 function.body.push(Stmt::FieldSet {
@@ -724,7 +1012,8 @@ impl Lowerer<'_> {
         let mut params = definition.signature.clone().unwrap();
         self.bind_parameter(None, &params[0])?;
         let this = self.locals[0].clone();
-        for (symbol, _, ty) in &definition.captures {
+        self.member_captures.clear();
+        for (index, (symbol, _, ty)) in definition.captures.iter().enumerate() {
             let param = Param {
                 local_id: format!("p{}", params.len()),
                 name: format!("class capture {}", params.len()),
@@ -734,12 +1023,64 @@ impl Lowerer<'_> {
                 id: param.local_id.clone(),
                 name: param.name.clone(),
                 r#type: param.r#type.clone(),
-                mutable: self.mutable_lexical_binding(*symbol),
+                mutable: self.reassignable_binding(*symbol),
                 boxed: false,
             };
             self.locals.push(local.clone());
             self.bindings.insert(*symbol, local);
+            self.note_member_capture(*symbol, &this, index, &definition.name, ty);
             params.push(param);
+        }
+        if definition.base.is_none()
+            && let Some(host) = self.host_prototype_base(definition.node)
+        {
+            let signature = definition.signature.as_ref().unwrap().len();
+            for param in params.iter().take(signature).skip(1) {
+                self.bind_parameter(None, param)?;
+            }
+            let loc = self.loc(definition.node);
+            let message = format!("constructing a class that extends {}", host.text());
+            let refusal = Expr::LibCall {
+                r#fn: "dyn.unportedConstruct".into(),
+                args: vec![Expr::DynFrom {
+                    value: Box::new(Expr::StrLit {
+                        value: message,
+                        r#type: Type::String,
+                        loc: loc.clone(),
+                    }),
+                    r#type: Type::Dyn,
+                    loc: loc.clone(),
+                }],
+                r#type: Type::Dyn,
+                loc: loc.clone(),
+            };
+            return Ok(Function {
+                is_async: false,
+                generator: None,
+                adopts: None,
+                rest: false,
+                name: format!("%{}.constructor", definition.name),
+                params,
+                captures: None,
+                return_type: if self.class_may_replace_instance(&definition.name) {
+                    Type::Dyn
+                } else {
+                    Type::Void
+                },
+                locals: std::mem::take(&mut self.locals),
+                body: if self.class_may_replace_instance(&definition.name) {
+                    vec![Stmt::Return {
+                        value: Some(refusal),
+                        loc: loc.clone(),
+                    }]
+                } else {
+                    vec![Stmt::Expression {
+                        expr: refusal,
+                        loc: loc.clone(),
+                    }]
+                },
+                loc,
+            });
         }
         let ctor = definition
             .node
@@ -747,7 +1088,15 @@ impl Lowerer<'_> {
             .into_iter()
             .find(|m| m.kind() == SyntaxKind::Constructor);
         let base = definition.base;
-        let mut body = Vec::new();
+        let replacement = base.is_none()
+            && ctor.is_some_and(|ctor| {
+                parameter_abi::is_javascript(ctor) && has_value_return(ctor.body())
+            });
+        if replacement {
+            self.return_type = Some(Type::Dyn);
+        }
+        self.classes.own_class_symbol = None;
+        let mut body = self.bind_own_class(definition.node, &this)?;
         // Base fields run before parameter defaults. Derived fields run after
         // the successful super call, before the following body statement.
         if base.is_none() {
@@ -778,27 +1127,6 @@ impl Lowerer<'_> {
                 let mut found = false;
                 node.for_each_child(&mut |child| {
                     found |= has_return(child);
-                    found
-                });
-                found
-            }
-            fn has_value_return(node: Node) -> bool {
-                if node.kind() == SyntaxKind::ReturnStatement {
-                    return !node.expression().is_nil();
-                }
-                if matches!(
-                    node.kind(),
-                    SyntaxKind::FunctionDeclaration
-                        | SyntaxKind::FunctionExpression
-                        | SyntaxKind::ArrowFunction
-                        | SyntaxKind::ClassDeclaration
-                        | SyntaxKind::ClassExpression
-                ) {
-                    return false;
-                }
-                let mut found = false;
-                node.for_each_child(&mut |child| {
-                    found |= has_value_return(child);
                     found
                 });
                 found
@@ -1087,7 +1415,7 @@ impl Lowerer<'_> {
                         .take(position + 1)
                         .any(|statement| has_return(*statement))
                 });
-            if has_value_return(ctor.body())
+            if (!replacement && has_value_return(ctor.body()))
                 || (base.is_some()
                     && has_return(ctor.body())
                     && branching_super.is_none()
@@ -1140,7 +1468,7 @@ impl Lowerer<'_> {
                     self.var_defined.extend(symbols);
                 }
 
-                let (then_args, then_ignored) = if self.classes.definitions[base].node.is_nil() {
+                let (then_args, then_ignored) = if self.fixed_native_base(base) {
                     (
                         then_call
                             .arguments()
@@ -1156,7 +1484,7 @@ impl Lowerer<'_> {
                         .skip(1)
                         .map(|param| param.r#type)
                         .collect::<Vec<_>>();
-                    self.super_arguments(then_call, &types)?
+                    self.super_arguments(base, then_call, &types)?
                 };
                 let mut then = vec![self.super_call(index, then_args, then_ignored, then_call)?];
                 self.instance_this = Some(this.clone());
@@ -1176,7 +1504,7 @@ impl Lowerer<'_> {
                 for statement in statements.iter().take(else_position).skip(position + 1) {
                     else_.extend(self.statement(*statement)?);
                 }
-                let (else_args, else_ignored) = if self.classes.definitions[base].node.is_nil() {
+                let (else_args, else_ignored) = if self.fixed_native_base(base) {
                     (
                         else_call
                             .arguments()
@@ -1192,7 +1520,7 @@ impl Lowerer<'_> {
                         .skip(1)
                         .map(|param| param.r#type)
                         .collect::<Vec<_>>();
-                    self.super_arguments(else_call, &types)?
+                    self.super_arguments(base, else_call, &types)?
                 };
                 else_.push(self.super_call(index, else_args, else_ignored, else_call)?);
                 self.instance_this = Some(this.clone());
@@ -1264,24 +1592,23 @@ impl Lowerer<'_> {
                                     continue;
                                 }
                                 let call = super_sites[0].1;
-                                let (args, ignored) =
-                                    if self.classes.definitions[base].node.is_nil() {
-                                        (
-                                            call.arguments()
-                                                .into_iter()
-                                                .map(|argument| self.expression(argument))
-                                                .collect::<Result<Vec<_>, _>>()?,
-                                            Vec::new(),
-                                        )
-                                    } else {
-                                        let types = self
-                                            .request_constructor(base)?
+                                let (args, ignored) = if self.fixed_native_base(base) {
+                                    (
+                                        call.arguments()
                                             .into_iter()
-                                            .skip(1)
-                                            .map(|parameter| parameter.r#type)
-                                            .collect::<Vec<_>>();
-                                        self.super_arguments(call, &types)?
-                                    };
+                                            .map(|argument| self.expression(argument))
+                                            .collect::<Result<Vec<_>, _>>()?,
+                                        Vec::new(),
+                                    )
+                                } else {
+                                    let types = self
+                                        .request_constructor(base)?
+                                        .into_iter()
+                                        .skip(1)
+                                        .map(|parameter| parameter.r#type)
+                                        .collect::<Vec<_>>();
+                                    self.super_arguments(base, call, &types)?
+                                };
                                 try_body.push(self.super_call(index, args, ignored, call)?);
                                 self.instance_this = Some(this.clone());
                                 try_body.extend(self.initialize_fields(index)?);
@@ -1338,7 +1665,7 @@ impl Lowerer<'_> {
                                     .collect(),
                                 Vec::new(),
                             )
-                        } else if self.classes.definitions[base].node.is_nil() {
+                        } else if self.fixed_native_base(base) {
                             (
                                 call.arguments()
                                     .into_iter()
@@ -1353,7 +1680,7 @@ impl Lowerer<'_> {
                                 .skip(1)
                                 .map(|p| p.r#type)
                                 .collect::<Vec<_>>();
-                            self.super_arguments(call, &types)?
+                            self.super_arguments(base, call, &types)?
                         };
                         body.push(self.super_call(index, args, ignored, call)?);
                         self.instance_this = Some(this.clone());
@@ -1361,13 +1688,13 @@ impl Lowerer<'_> {
                         body.extend(self.initialize_parameter_properties(index, ctor)?);
                         super_seen = true;
                     } else {
-                        if statement.kind() == SyntaxKind::ReturnStatement {
-                            if !statement.expression().is_nil() || (base.is_some() && !super_seen) {
-                                return Err(self.refuse(
-                                    statement,
-                                    "constructor early returns are not ported",
-                                ));
-                            }
+                        if statement.kind() == SyntaxKind::ReturnStatement
+                            && ((!replacement && !statement.expression().is_nil())
+                                || (base.is_some() && !super_seen))
+                        {
+                            return Err(
+                                self.refuse(statement, "constructor early returns are not ported")
+                            );
                         }
                         body.extend(self.statement(statement)?);
                     }
@@ -1386,7 +1713,7 @@ impl Lowerer<'_> {
             for param in params.iter().take(declared).skip(1) {
                 self.bind_parameter(None, param)?;
             }
-            if !self.classes.definitions[base].node.is_nil() {
+            if !self.fixed_native_base(base) {
                 self.request_constructor(base)?;
             }
             let args = params
@@ -1404,14 +1731,22 @@ impl Lowerer<'_> {
             body.extend(self.initialize_fields(index)?);
         }
         self.instance_this = None;
+        if replacement {
+            body.push(Stmt::Return {
+                value: Some(self.undefined_return(Type::Dyn, definition.node)?),
+                loc: self.loc(definition.node),
+            });
+        }
+        self.share_member_captures(&mut body, false, definition.node);
         Ok(Function {
             is_async: false,
             generator: None,
+            adopts: None,
             rest: false,
             name: format!("%{}.constructor", definition.name),
             params,
             captures: None,
-            return_type: Type::Void,
+            return_type: if replacement { Type::Dyn } else { Type::Void },
             locals: std::mem::take(&mut self.locals),
             body,
             loc: self.loc(definition.node),

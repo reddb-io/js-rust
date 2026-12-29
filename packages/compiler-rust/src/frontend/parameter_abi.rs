@@ -2,6 +2,75 @@
 use super::*;
 use source_frontend::prelude::{SymbolId, get_source_file_of_node};
 
+/// Whether `node` is an argument of a call that may invoke it, as in
+/// `list.map(render)`. A helper that only labels its argument does not.
+fn callback_argument(node: Node, declaration: &mut dyn FnMut(Node) -> Node) -> bool {
+    let call = node.parent();
+    if !matches!(
+        call.kind(),
+        SyntaxKind::CallExpression | SyntaxKind::NewExpression
+    ) {
+        return false;
+    }
+    let Some(index) = call.arguments().into_iter().position(|value| value == node) else {
+        return false;
+    };
+    let callee = receivers::reference_node(call.expression());
+    if callee.kind() == SyntaxKind::PropertyAccessExpression {
+        let owner = receivers::reference_node(callee.expression());
+        return owner.kind() != SyntaxKind::Identifier
+            || !matches!(owner.text(), "Object" | "Reflect");
+    }
+    if callee.kind() != SyntaxKind::Identifier {
+        return false;
+    }
+    let declared = declaration(callee);
+    if declared.is_nil() {
+        return false;
+    }
+    let function = if declared.kind() == SyntaxKind::VariableDeclaration {
+        // `declare var String: StringConstructor` has no function to inspect.
+        if declared.initializer().is_nil() {
+            return false;
+        }
+        receivers::reference_node(declared.initializer())
+    } else {
+        declared
+    };
+    if !matches!(
+        function.kind(),
+        SyntaxKind::FunctionDeclaration
+            | SyntaxKind::FunctionExpression
+            | SyntaxKind::ArrowFunction
+    ) || function.body().is_nil()
+    {
+        return false;
+    }
+    let Some(parameter) = receivers::parameters(function).get(index).copied() else {
+        return false;
+    };
+    parameter.name().kind() == SyntaxKind::Identifier
+        && invokes(function.body(), parameter.name().text())
+}
+
+fn invokes(node: Node, name: &str) -> bool {
+    if matches!(
+        node.kind(),
+        SyntaxKind::CallExpression | SyntaxKind::NewExpression
+    ) {
+        let callee = receivers::reference_node(node.expression());
+        if callee.kind() == SyntaxKind::Identifier && callee.text() == name {
+            return true;
+        }
+    }
+    let mut found = false;
+    node.for_each_child(&mut |child| {
+        found |= invokes(child, name);
+        found
+    });
+    found
+}
+
 pub(super) fn is_javascript(node: Node) -> bool {
     if node.is_nil() {
         return false;
@@ -141,6 +210,87 @@ impl Lowerer<'_> {
         }
     }
 
+    /// A returned parameter is still the caller's object. An assertion cannot
+    /// install missing fields, and an alias can keep writing to an `any` slot
+    /// after the function has returned a narrower view of it.
+    pub(super) fn validate_record_parameter_return(
+        &mut self,
+        function: Node,
+        result: &Type,
+    ) -> Result<(), String> {
+        let Type::Record { shape_id } = *result else {
+            return Ok(());
+        };
+        if function.kind() != SyntaxKind::FunctionDeclaration
+            || function.body().is_nil()
+            || function.type_().is_nil()
+            || !function.asterisk_token().is_nil()
+            || function.modifier_flags().intersects(ModifierFlags::ASYNC)
+            || is_javascript(function)
+            || self.records[shape_id].tuple
+            || self.records[shape_id].index_value.is_some()
+            || self.callables.contains_key(&shape_id)
+        {
+            return Ok(());
+        }
+        // A body with guards or writes can establish additional facts. Only
+        // a direct forwarding return has no other evidence for the view.
+        let statements = function.body().statements();
+        if statements.len() != 1 || statements.get(0).kind() != SyntaxKind::ReturnStatement {
+            return Ok(());
+        }
+        let value = statements.get(0).expression();
+        let source = primitives::primitive_source(value);
+        if source.is_nil() || source.kind() != SyntaxKind::Identifier {
+            return Ok(());
+        }
+        let symbol = self.symbol(source);
+        if symbol == 0 {
+            return Ok(());
+        }
+        let parameter = self.checker.sym(SymbolId(symbol)).value_declaration;
+        if parameter.is_nil()
+            || parameter.kind() != SyntaxKind::Parameter
+            || parameter.parent() != function
+        {
+            return Ok(());
+        }
+        let input = self.checker.get_type_at_location(parameter.name());
+        if !self.checker.ty(input).flags.intersects(TypeFlags::OBJECT)
+            || !self.checker.get_index_infos_of_type(input).is_empty()
+        {
+            return Ok(());
+        }
+        let properties = self.checker.get_properties_of_type(input).to_vec();
+        for field in &self.records[shape_id].fields {
+            if !matches!(
+                field.r#type,
+                Type::F64 | Type::Bool | Type::String | Type::Bigint | Type::Symbol
+            ) {
+                continue;
+            }
+            let property = properties
+                .iter()
+                .find(|id| self.checker.sym(**id).name.as_ref() == field.name.as_str());
+            let unproved = if let Some(property) = property {
+                let ty = self.checker.get_type_of_symbol(*property);
+                self.checker
+                    .ty(ty)
+                    .flags
+                    .intersects(TypeFlags::ANY | TypeFlags::UNKNOWN)
+            } else {
+                source != value
+            };
+            if unproved {
+                return Err(self.refuse(
+                    value,
+                    &format!("returned parameter cannot guarantee field {:?}", field.name),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn source_sequence_may_fall_through(&mut self, statements: Vec<Node>) -> bool {
         let mut reachable = true;
         for statement in statements {
@@ -168,7 +318,6 @@ impl Lowerer<'_> {
             SyntaxKind::SwitchStatement => {
                 let clauses = statement.case_block().clauses().nodes();
                 let has_default = clauses
-                    .clone()
                     .into_iter()
                     .any(|clause| clause.kind() == SyntaxKind::DefaultClause);
                 if !has_default && !self.exhaustive_literal_switch(statement) {
@@ -329,6 +478,12 @@ impl Lowerer<'_> {
                 if !declaration_name && !direct_call && !direct_member_call && !static_module_alias
                 {
                     escaping.insert(symbol);
+                    if callback_argument(node, &mut |callee| match self.symbol(callee) {
+                        0 => Node::NIL,
+                        symbol => self.checker.sym(SymbolId(symbol)).value_declaration,
+                    }) {
+                        self.js_callbacks.insert(symbol);
+                    }
                 }
             }
         }
@@ -339,16 +494,28 @@ impl Lowerer<'_> {
     }
 
     fn planned_argument_type_inner(&mut self, node: Node, seen: &mut HashSet<u32>) -> Option<Type> {
+        let planned = self.planned_present_type(node, seen)?;
+        Some(match self.cleared_reference(node) {
+            Some(missing) => self.nullable_type(planned, missing),
+            None => planned,
+        })
+    }
+
+    fn planned_present_type(&mut self, node: Node, seen: &mut HashSet<u32>) -> Option<Type> {
         let node = receivers::reference_node(node);
         if node.is_nil() {
             return None;
+        }
+        if self.reassigned_reference(node) {
+            return Some(Type::Dyn);
         }
         // Stable ownership plans outrank an `any` checker projection. This is
         // what lets a private JS helper forward a source-class instance through
         // one or more unannotated parameters without erasing its methods (and,
         // in particular, generator channels).
         if node.kind() == SyntaxKind::PropertyAccessExpression
-            && node.name().text() == "prototype" && is_javascript(node)
+            && node.name().text() == "prototype"
+            && is_javascript(node)
         {
             return Some(Type::Dyn);
         }
@@ -356,11 +523,15 @@ impl Lowerer<'_> {
             let symbol = self.symbol(node);
             if symbol != 0 {
                 let declaration = self.checker.sym(SymbolId(symbol)).value_declaration;
-                if !declaration.is_nil() && declaration.kind() == SyntaxKind::VariableDeclaration
-                    && is_javascript(declaration) && !declaration.initializer().is_nil()
+                if !declaration.is_nil()
+                    && declaration.kind() == SyntaxKind::VariableDeclaration
+                    && is_javascript(declaration)
+                    && !declaration.initializer().is_nil()
                 {
                     let initial = receivers::reference_node(declaration.initializer());
-                    if initial.kind() == SyntaxKind::PropertyAccessExpression && initial.name().text() == "prototype" {
+                    if initial.kind() == SyntaxKind::PropertyAccessExpression
+                        && initial.name().text() == "prototype"
+                    {
                         return Some(Type::Dyn);
                     }
                 }
@@ -844,14 +1015,20 @@ impl Lowerer<'_> {
     // predicate. Check the symbol and its flow type, not the predicate name.
     pub(super) fn parameter_has_array_view(&mut self, parameter: Node) -> bool {
         let symbol = self.parameter_symbol(parameter);
-        if symbol == 0 { return false; }
+        if symbol == 0 {
+            return false;
+        }
         fn visit(lowerer: &mut Lowerer<'_>, node: Node, symbol: u32) -> bool {
-            if node.is_nil() { return false; }
+            if node.is_nil() {
+                return false;
+            }
             if node.kind() == SyntaxKind::PropertyAccessExpression {
                 let receiver = receivers::reference_node(node.expression());
                 if receiver.kind() == SyntaxKind::Identifier && lowerer.symbol(receiver) == symbol {
                     let ty = lowerer.checker.get_type_at_location(receiver);
-                    if lowerer.checker.is_array_type(ty) { return true; }
+                    if lowerer.checker.is_array_type(ty) {
+                        return true;
+                    }
                 }
             }
             let mut found = false;
@@ -887,7 +1064,9 @@ impl Lowerer<'_> {
         }
         let target = self.symbol(function.name());
         let parameter_symbol = self.symbol(parameter.name());
-        if target == 0 || parameter_symbol == 0 {
+        // Whoever invokes a callback chooses its arguments: the calls in this
+        // file do not bound them.
+        if target == 0 || parameter_symbol == 0 || self.js_callbacks.contains(&target) {
             return false;
         }
         if let Some(ty) = self
@@ -916,16 +1095,8 @@ impl Lowerer<'_> {
         else {
             return false;
         };
-        let file = get_source_file_of_node(function);
-        let mut functions = Vec::new();
-        let mut calls = Vec::new();
-        let mut assignments = Vec::new();
-        collect(file, &mut functions, &mut calls, &mut assignments);
         let mut found = false;
-        for call in calls.iter().copied() {
-            if self.call_target(call.expression(), &mut HashSet::new()) != target {
-                continue;
-            }
+        for call in self.calls_in_file(get_source_file_of_node(function), target) {
             let arguments = call.arguments().into_iter().collect::<Vec<_>>();
             let Some(argument) = arguments.get(index).copied() else {
                 if parameter.initializer().is_nil() {
@@ -1617,7 +1788,8 @@ impl Lowerer<'_> {
                                     matches!(arm, Type::Record { shape_id }
                                         if self.records[*shape_id].index_value.is_some())));
                         let js_coercion = matches!(actual, Type::Dyn | Type::Bool)
-                            && expected == Type::String && parameter.initializer().is_nil()
+                            && expected == Type::String
+                            && parameter.initializer().is_nil()
                             && {
                                 let id = self.parameter_symbol(parameter);
                                 id != 0 && self.parameter_needs_js_coercion(function.body(), id)
@@ -1890,7 +2062,9 @@ impl Lowerer<'_> {
                 // value across the return and direct forwarding edges.
                 if value.kind() == SyntaxKind::ElementAccessExpression
                     && is_javascript(function)
-                    && self.literal_property_key(value.argument_expression()).is_none()
+                    && self
+                        .literal_property_key(value.argument_expression())
+                        .is_none()
                 {
                     let table = primitives::primitive_source(value.expression());
                     if table.kind() == SyntaxKind::PropertyAccessExpression
@@ -2003,7 +2177,7 @@ impl Lowerer<'_> {
                     self.symbol(function.name()),
                 );
             }
-            if returns_incompatible {
+            if returns_incompatible || self.returns_rebound_collection(function) {
                 let symbol = self.symbol(function.name());
                 if symbol != 0 {
                     self.nominal_return_functions.insert(symbol);
@@ -2033,9 +2207,11 @@ impl Lowerer<'_> {
                 for (symbol, argument, checked) in &structural_edges {
                     let nominal = if let Some(argument) = argument {
                         let reference = receivers::reference_node(*argument);
-                        let source_symbol = (reference.kind() == SyntaxKind::Identifier)
-                            .then(|| self.symbol(reference))
-                            .unwrap_or(0);
+                        let source_symbol = if reference.kind() == SyntaxKind::Identifier {
+                            self.symbol(reference)
+                        } else {
+                            0
+                        };
                         let checked_source = self.checker.get_type_at_location(reference);
                         matches!(self.type_id(checked_source), Some(Type::Object { .. }))
                             || self.instance_this_argument(reference)
@@ -2080,10 +2256,7 @@ impl Lowerer<'_> {
                         self.nominal_return_functions.insert(symbol);
                     }
                     let owning_view = if matches!(expected, Type::Promise { .. }) {
-                        self.checker
-                            .get_type_arguments(checked_result)
-                            .first()
-                            .copied()
+                        self.generic_arguments(checked_result).first().copied()
                     } else {
                         Some(checked_result)
                     };
@@ -2345,6 +2518,68 @@ impl Lowerer<'_> {
             }
         }
         drop(candidates);
+        // A mutable binding has no single call target. Every replacement
+        // closure still needs to accept missing arguments at its call sites.
+        // Add only absence edges, without specializing the callee.
+        let mut assigned_callbacks = HashMap::<u32, Vec<(usize, u32)>>::new();
+        for assignment in &assignments {
+            let function = receivers::reference_node(assignment.right());
+            if !matches!(
+                function.kind(),
+                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+            ) || !is_javascript(function)
+            {
+                continue;
+            }
+            let binding = self.symbol(assignment.left());
+            if binding == 0 {
+                continue;
+            }
+            let owner = self.checker.sym(SymbolId(binding)).value_declaration;
+            if owner.is_nil()
+                || owner.kind() != SyntaxKind::VariableDeclaration
+                || owner.parent().flags().intersects(NodeFlags::CONST)
+                || self.declared(owner).is_some()
+            {
+                continue;
+            }
+            for (index, param) in receivers::parameters(function).into_iter().enumerate() {
+                if param.name().kind() != SyntaxKind::Identifier
+                    || !param.dot_dot_dot_token().is_nil()
+                {
+                    continue;
+                }
+                let symbol = self.parameter_symbol(param);
+                if symbol != 0 {
+                    assigned_callbacks
+                        .entry(binding)
+                        .or_default()
+                        .push((index, symbol));
+                }
+            }
+        }
+        if !assigned_callbacks.is_empty() {
+            for call in &calls {
+                let callee = receivers::reference_node(call.expression());
+                if callee.kind() != SyntaxKind::Identifier {
+                    continue;
+                }
+                let Some(params) = assigned_callbacks.get(&self.symbol(callee)) else {
+                    continue;
+                };
+                let args = call.arguments().into_iter().collect::<Vec<_>>();
+                if !args
+                    .iter()
+                    .any(|arg| arg.kind() == SyntaxKind::SpreadElement)
+                {
+                    edges.extend(
+                        params
+                            .iter()
+                            .map(|&(index, symbol)| (symbol, args.get(index).copied())),
+                    );
+                }
+            }
+        }
         // Monotone union of every call demand, including chains of parameters.
         // No generated function can freeze its slots from the first call site.
         loop {
@@ -2424,6 +2659,71 @@ impl Lowerer<'_> {
         }
     }
 
+    fn check_file_symbols(&mut self) {
+        let version = [
+            self.default_aliases.len(),
+            self.commonjs.local_symbols.len(),
+            self.commonjs.requires.len(),
+        ];
+        if self.file_symbols.version != version {
+            self.file_symbols = syntax_index::FileSymbols {
+                version,
+                ..Default::default()
+            };
+        }
+    }
+
+    /// The writes of `symbol` inside `scope`, nested functions included.
+    pub(super) fn symbol_writes(&mut self, scope: Node, symbol: u32) -> Vec<syntax_index::Write> {
+        self.check_file_symbols();
+        let file = get_source_file_of_node(scope);
+        if !self.file_symbols.writes.contains_key(&file) {
+            let mut symbols = HashMap::<u32, Vec<syntax_index::Write>>::new();
+            for write in self.syntax.file_writes(file).values().flatten() {
+                let written = self.symbol(write.target);
+                if written != 0 {
+                    symbols.entry(written).or_default().push(*write);
+                }
+            }
+            // Aliases can bring the writes of several names together.
+            for writes in symbols.values_mut() {
+                writes.sort_by_key(|write| write.node.pos());
+            }
+            self.file_symbols
+                .writes
+                .insert(file, std::rc::Rc::new(symbols));
+        }
+        self.file_symbols.writes[&file]
+            .get(&symbol)
+            .map(|writes| syntax_index::inside(writes, scope).collect())
+            .unwrap_or_default()
+    }
+
+    /// The calls and constructions inside `file` that reach `target`.
+    pub(super) fn calls_in_file(&mut self, file: Node, target: u32) -> Vec<Node> {
+        self.check_file_symbols();
+        if !self.file_symbols.calls.contains_key(&file) {
+            let mut functions = Vec::new();
+            let mut calls = Vec::new();
+            let mut assignments = Vec::new();
+            collect(file, &mut functions, &mut calls, &mut assignments);
+            let mut targets = HashMap::<u32, Vec<Node>>::new();
+            for call in calls {
+                let reached = self.call_target(call.expression(), &mut HashSet::new());
+                if reached != 0 {
+                    targets.entry(reached).or_default().push(call);
+                }
+            }
+            self.file_symbols
+                .calls
+                .insert(file, std::rc::Rc::new(targets));
+        }
+        self.file_symbols.calls[&file]
+            .get(&target)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     fn commonjs_destructured_call_target(&mut self, node: Node) -> Option<u32> {
         if node.kind() != SyntaxKind::Identifier {
             return None;
@@ -2445,29 +2745,8 @@ impl Lowerer<'_> {
             // straight to the exported declaration. Recover the lexical
             // binding syntax so the CommonJS module edge remains visible to
             // the closed-world ABI planner.
-            get_source_file_of_node(node)
-                .statements()
-                .into_iter()
-                .find_map(|statement| {
-                    if statement.kind() != SyntaxKind::VariableStatement {
-                        return None;
-                    }
-                    statement
-                        .declaration_list()
-                        .declarations()
-                        .nodes()
-                        .into_iter()
-                        .find_map(|declaration| {
-                            (declaration.name().kind() == SyntaxKind::ObjectBindingPattern)
-                                .then(|| {
-                                    declaration.name().elements().into_iter().find(|element| {
-                                        element.name().kind() == SyntaxKind::Identifier
-                                            && element.name().text() == node.text()
-                                    })
-                                })
-                                .flatten()
-                        })
-                })?
+            self.syntax
+                .destructured(get_source_file_of_node(node), node.text())?
         };
         let declaration = binding.parent().parent();
         if declaration.kind() != SyntaxKind::VariableDeclaration
@@ -2649,7 +2928,10 @@ impl Lowerer<'_> {
             }
         }
         if is_javascript(node)
-            && matches!(node.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression)
+            && matches!(
+                node.kind(),
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+            )
             && self.process_member(node.expression(), "env")
         {
             // Environment reads are optional even with a JSDoc string result.
@@ -2677,7 +2959,8 @@ impl Lowerer<'_> {
                     return false;
                 }
                 let declaration = self.checker.sym(SymbolId(symbol)).value_declaration;
-                if declaration.is_nil() || declaration.kind() != SyntaxKind::VariableDeclaration
+                if declaration.is_nil()
+                    || declaration.kind() != SyntaxKind::VariableDeclaration
                     || declaration.initializer().is_nil()
                 {
                     return false;

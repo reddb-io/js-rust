@@ -48,8 +48,12 @@ pub fn date_value_set(value: &JsDate, utc: bool, first: usize, args: &[f64]) -> 
         };
         let Some(parts) = parts else { return f64::NAN };
         let mut fields = [
-            parts.year as f64, parts.month as f64, parts.date as f64,
-            parts.hours as f64, parts.minutes as f64, parts.seconds as f64,
+            parts.year as f64,
+            parts.month as f64,
+            parts.date as f64,
+            parts.hours as f64,
+            parts.minutes as f64,
+            parts.seconds as f64,
             parts.milliseconds as f64,
         ];
         let end = if first < 3 { 3 } else { 7 };
@@ -58,7 +62,11 @@ pub fn date_value_set(value: &JsDate, utc: bool, first: usize, args: &[f64]) -> 
             *dest = *arg;
         }
         let ms = crate::date_calendar_ms(fields);
-        if utc { crate::date_new_ms(ms) } else { crate::date_from_local_ms(ms) }
+        if utc {
+            crate::date_new_ms(ms)
+        } else {
+            crate::date_from_local_ms(ms)
+        }
     };
     value.0.set(next);
     next

@@ -228,7 +228,75 @@ pub(crate) fn disguised_require_candidates(files: &[Node]) -> Vec<String> {
     names
 }
 
-fn function_local(mut node: Node) -> bool {
+// A path expression with a literal JSON basename has a finite set of
+// colocated candidates. Only an exact runtime path may select one of them.
+fn joined_json_name(node: Node) -> Option<String> {
+    if node.kind() != SyntaxKind::CallExpression
+        || node.expression().kind() != SyntaxKind::PropertyAccessExpression
+        || !matches!(node.expression().name().text(), "join" | "resolve")
+    {
+        return None;
+    }
+    let name = node.arguments().into_iter().last()?;
+    if name.kind() != SyntaxKind::StringLiteral {
+        return None;
+    }
+    let text = name.text();
+    (text.ends_with(".json") && !text.contains(['/', '\\', ':'])).then(|| text.to_string())
+}
+
+pub(crate) fn joined_json_inputs(file: Node) -> Vec<String> {
+    use crate::incremental::inputs;
+    fn visit(node: Node, names: &mut Vec<String>) {
+        if node.kind() == SyntaxKind::CallExpression
+            && node.arguments().len() == 1
+            && node.expression().kind() == SyntaxKind::Identifier
+            && node.expression().text() == "require"
+            && let Some(name) = joined_json_name(node.arguments().get(0))
+        {
+            names.push(name);
+        }
+        node.for_each_child(&mut |child| {
+            visit(child, names);
+            false
+        });
+    }
+    let mut names = Vec::new();
+    if !source_frontend::prelude::source_file_text(file).contains(".json") {
+        return names;
+    }
+    visit(file, &mut names);
+    if names.is_empty() {
+        return names;
+    }
+    let filename = source_file_info(file).file_name.to_string();
+    let Some(local) = Path::new(&filename).parent() else {
+        return Vec::new();
+    };
+    let mut directories = vec![local];
+    if let Some(package) = local
+        .ancestors()
+        .take_while(|dir| !dir.ends_with("node_modules"))
+        .find(|dir| inputs::is_file(dir.join("package.json")))
+        && package != local
+    {
+        directories.push(package);
+    }
+    let mut paths = Vec::new();
+    for directory in directories {
+        for name in &names {
+            let path = directory.join(name);
+            if inputs::is_file(&path) {
+                paths.push(path.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+pub(super) fn function_local(mut node: Node) -> bool {
     while !node.is_nil() {
         if matches!(
             node.kind(),
@@ -324,7 +392,10 @@ pub(super) fn require_calls(
                         && parameter_abi::is_javascript(node)
                         && node.expression().text() == "require"
                         && ambient(checker, node.expression())
-                        && args.get(0).kind() == SyntaxKind::Identifier))
+                        && (matches!(
+                            args.get(0).kind(),
+                            SyntaxKind::Identifier | SyntaxKind::PropertyAccessExpression
+                        ) || joined_json_name(args.get(0)).is_some())))
             {
                 out.push((node, args.get(0)));
             } else {
@@ -377,6 +448,7 @@ pub(super) struct Graph {
     // Only materialize static functions that escape through a named export.
     pub(super) static_reads: HashMap<declarations::Key, HashSet<String>>,
     all_exports_demanded: HashSet<usize>,
+    pub(super) observed: module_values::Observed,
     pruned_export_functions: HashSet<u32>,
 }
 
@@ -391,7 +463,7 @@ struct ExportDemandEdge {
 impl Lowerer<'_> {
     pub(super) fn commonjs_path_global(&self, node: Node) -> Option<String> {
         if node.kind() != SyntaxKind::Identifier
-            || !matches!(node.text().as_ref(), "__filename" | "__dirname")
+            || !matches!(node.text(), "__filename" | "__dirname")
             || self.commonjs_file_index(&self.file).is_none()
         {
             return None;
@@ -406,6 +478,24 @@ impl Lowerer<'_> {
                 .to_string_lossy()
                 .into_owned(),
         )
+    }
+
+    // The CommonJS loader is a host function with live properties. A
+    // structural record would reject the function at a parameter boundary.
+    pub(super) fn standard_require_type(&self, id: TypeId) -> bool {
+        let symbol = self.checker.ty(id).symbol();
+        if symbol.0 == 0 {
+            return false;
+        }
+        let symbol = self.checker.sym(symbol);
+        symbol.name.as_ref() == "Require"
+            && symbol.declarations.iter().any(|declaration| {
+                !declaration.is_nil()
+                    && source_file_info(get_source_file_of_node(*declaration))
+                        .file_name
+                        .replace('\\', "/")
+                        .ends_with("/@types/node/module.d.ts")
+            })
     }
 
     pub(super) fn commonjs_require_file(&self, call: Node) -> Option<Node> {
@@ -433,22 +523,10 @@ impl Lowerer<'_> {
     ) -> Option<source_frontend::prelude::SymbolId> {
         let mut scope = node.parent();
         while !scope.is_nil() {
-            if scope.kind() == SyntaxKind::Block {
-                for statement in scope.statements() {
-                    if statement.kind() != SyntaxKind::VariableStatement {
-                        continue;
-                    }
-                    let list = statement.declaration_list();
-                    if !list.flags().intersects(NodeFlags::LET | NodeFlags::CONST) {
-                        continue;
-                    }
-                    for declaration in list.declarations().nodes() {
-                        let name = declaration.name();
-                        if name.kind() == SyntaxKind::Identifier && name.text() == node.text() {
-                            return Some(self.checker.get_symbol_at_location(name, false));
-                        }
-                    }
-                }
+            if scope.kind() == SyntaxKind::Block
+                && let Some(name) = self.syntax.lexical_declaration(scope, node.text())
+            {
+                return Some(self.checker.get_symbol_at_location(name, false));
             }
             let symbol = self.checker.symbols.get(scope.locals(), node.text());
             if symbol.0 != 0
@@ -459,6 +537,17 @@ impl Lowerer<'_> {
                     .intersects(SymbolFlags::VALUE)
             {
                 return Some(symbol);
+            }
+            // A class or function expression's own name lives on the
+            // expression, not in a scope table. The checker already resolved
+            // it; an outer binding of the same name must not replace it.
+            if matches!(
+                scope.kind(),
+                SyntaxKind::ClassExpression | SyntaxKind::FunctionExpression
+            ) && !scope.name().is_nil()
+                && scope.name().text() == node.text()
+            {
+                return None;
             }
             scope = scope.parent();
         }
@@ -493,6 +582,7 @@ impl Lowerer<'_> {
         _allow_unsupported: bool,
     ) -> Result<Vec<String>, String> {
         let diagnostics = Vec::new();
+        self.commonjs.observed = module_values::Observed::of(self.checker, &plan.modules);
         self.commonjs.esm_requires = plan
             .esm_requires
             .iter()
@@ -515,6 +605,16 @@ impl Lowerer<'_> {
             .copied()
             .filter(|f| source_file_info(*f).file_name.ends_with(".json"))
             .collect::<Vec<_>>();
+        for specifier in plan.missing_requires.values() {
+            if joined_json_name(*specifier).is_some() {
+                let paths = joined_json_inputs(get_source_file_of_node(*specifier));
+                json_files.extend(
+                    program::source_files().into_iter().filter(|file| {
+                        paths.contains(&source_file_info(*file).file_name.to_string())
+                    }),
+                );
+            }
+        }
         // ESM and require edges materialize one owning JSON module instance.
         for binding in &plan.bindings {
             if let modules::ImportBinding::Json { node, .. } = binding {
@@ -607,7 +707,8 @@ impl Lowerer<'_> {
                     let id = lowerer.checker.get_symbol_at_location(owner, false);
                     if id.0 != 0 {
                         let decl = lowerer.checker.sym(id).value_declaration;
-                        if !decl.is_nil() && decl.kind() == SyntaxKind::VariableDeclaration
+                        if !decl.is_nil()
+                            && decl.kind() == SyntaxKind::VariableDeclaration
                             && !decl.initializer().is_nil()
                             && decl.initializer().kind() == SyntaxKind::ArrayLiteralExpression
                         {
@@ -624,10 +725,18 @@ impl Lowerer<'_> {
                 } else {
                     (Node::NIL, Node::NIL)
                 };
-                if !name.is_nil() && name.kind() == SyntaxKind::ObjectBindingPattern
-                    && !value.is_nil() && value.kind() == SyntaxKind::CallExpression
-                    && (lowerer.commonjs.requires.contains_key(&declarations::Key::of(value))
-                        || lowerer.commonjs.esm_requires.contains_key(&declarations::Key::of(value)))
+                if !name.is_nil()
+                    && name.kind() == SyntaxKind::ObjectBindingPattern
+                    && !value.is_nil()
+                    && value.kind() == SyntaxKind::CallExpression
+                    && (lowerer
+                        .commonjs
+                        .requires
+                        .contains_key(&declarations::Key::of(value))
+                        || lowerer
+                            .commonjs
+                            .esm_requires
+                            .contains_key(&declarations::Key::of(value)))
                 {
                     // Destructured require() creates local snapshots. Resolving
                     // checker aliases here can initialize the exported cell
@@ -656,8 +765,11 @@ impl Lowerer<'_> {
                         .requires
                         .contains_key(&declarations::Key::of(value))
                         || lowerer.commonjs_binding(value).is_some()
-                        || (matches!(value.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression)
-                            && value.expression().kind() == SyntaxKind::Identifier
+                        || (matches!(
+                            value.kind(),
+                            SyntaxKind::PropertyAccessExpression
+                                | SyntaxKind::ElementAccessExpression
+                        ) && value.expression().kind() == SyntaxKind::Identifier
                             && {
                                 let owner = lowerer.symbol(value.expression());
                                 lowerer.data_bindings.contains(&owner)
@@ -850,6 +962,9 @@ impl Lowerer<'_> {
         graph
             .all_exports_demanded
             .extend(graph.dynamic_imports.values().copied());
+        if graph.observed.exports {
+            graph.all_exports_demanded.extend(0..graph.instances.len());
+        }
 
         fn export_assignment(statement: Node) -> Option<(String, Node)> {
             if statement.kind() != SyntaxKind::ExpressionStatement {
@@ -1639,7 +1754,22 @@ impl Lowerer<'_> {
             .get(&declarations::Key::of(node))
             .copied()
         {
-            if specifier.kind() == SyntaxKind::Identifier && !modules::caught_by_enclosing_try(node)
+            if let Some(name) = joined_json_name(specifier) {
+                let paths = joined_json_inputs(get_source_file_of_node(node))
+                    .into_iter()
+                    .filter(|path| Path::new(path).ends_with(&name))
+                    .collect::<Vec<_>>();
+                if paths.is_empty() {
+                    return Err(
+                        self.refuse(specifier, "computed JSON request has no colocated asset")
+                    );
+                }
+                return self.dispatch_named_require(node, specifier, paths);
+            }
+            if matches!(
+                specifier.kind(),
+                SyntaxKind::Identifier | SyntaxKind::PropertyAccessExpression
+            ) && !modules::caught_by_enclosing_try(node)
             {
                 // A computed loader in a function may only link names from
                 // the same file's static import set. Other names throw at use.
@@ -1658,9 +1788,17 @@ impl Lowerer<'_> {
                 }
                 return self.dispatch_named_require(node, specifier, names);
             }
+            let mut args = vec![self.expected_expression(specifier, Type::String)?];
+            if self.commonjs.observed.records {
+                args.push(Expr::StrLit {
+                    value: self.file.clone(),
+                    r#type: Type::String,
+                    loc: self.loc(node),
+                });
+            }
             return Ok(Some(Expr::Intrinsic {
                 name: "module.require.missing".into(),
-                args: vec![self.expected_expression(specifier, Type::String)?],
+                args,
                 r#type: Type::Dyn,
                 loc: self.loc(node),
             }));
@@ -1738,7 +1876,54 @@ impl Lowerer<'_> {
             .collect()
     }
 
+    pub(super) fn commonjs_observed(&self) -> module_values::Observed {
+        self.commonjs.observed
+    }
+
+    /// The file of each CommonJS module instance, by index.
+    pub(super) fn commonjs_paths(&self) -> Vec<String> {
+        self.commonjs
+            .instances
+            .iter()
+            .map(|instance| source_file_info(instance.file).file_name.to_string())
+            .collect()
+    }
+
+    /// Make the next `require` of a module run it again.
+    pub(super) fn commonjs_restart(&self, index: usize, node: Node) -> Stmt {
+        Stmt::Assign {
+            local_id: self.commonjs.instances[index].started.id.clone(),
+            initializes_global: false,
+            value: Expr::BoolLit {
+                value: false,
+                r#type: Type::Bool,
+                loc: self.loc(node),
+            },
+            loc: self.loc(node),
+        }
+    }
+
     pub(super) fn commonjs_call(&self, index: usize, node: Node) -> Expr {
+        let call = self.commonjs_call_unrecorded(index, node);
+        if !self.commonjs.observed.records {
+            return call;
+        }
+        // The entry module and imports of ES modules have no parent module.
+        let parent = if node.kind() == SyntaxKind::SourceFile {
+            None
+        } else {
+            self.commonjs_file_index(&self.file)
+        };
+        let parent = Expr::NumLit {
+            value: parent.map_or(-1.0, |parent| parent as f64),
+            spelling: None,
+            r#type: Type::F64,
+            loc: self.loc(node),
+        };
+        self.module_requested(index, parent, call, node)
+    }
+
+    pub(super) fn commonjs_call_unrecorded(&self, index: usize, node: Node) -> Expr {
         Expr::Call {
             callee: self.commonjs.instances[index].name.clone(),
             args: vec![],
@@ -1868,6 +2053,10 @@ impl Lowerer<'_> {
                 else_: None,
                 loc: loc.clone(),
             }];
+            let observed = self.commonjs.observed;
+            if observed.records || observed.retries {
+                body.push(self.module_reset(index, instance.file));
+            }
             let initial_exports = if let Some(value) = &instance.json {
                 self.json_module_value(instance.file, value)?
             } else {
@@ -1909,12 +2098,38 @@ impl Lowerer<'_> {
                 },
                 loc: loc.clone(),
             });
+            if observed.records {
+                let module = self.commonjs_read(&instance.module, instance.file);
+                body.push(self.module_register(index, module, &self.file.clone(), instance.file));
+            }
             if instance.json.is_none() {
+                let mut statements = Vec::new();
                 for statement in instance.file.statements() {
                     if !self.commonjs_skip_export(index, statement) {
-                        body.extend(self.statement(statement)?);
+                        statements.extend(self.statement(statement)?);
                     }
                 }
+                if observed.retries && !statements.is_empty() {
+                    functions.push(Function {
+                        is_async: false,
+                        generator: None,
+                        adopts: None,
+                        rest: false,
+                        name: format!("{}_body", instance.name),
+                        params: vec![],
+                        captures: None,
+                        return_type: Type::Void,
+                        locals: std::mem::take(&mut self.locals),
+                        body: statements,
+                        loc: loc.clone(),
+                    });
+                    body.push(self.commonjs_attempt(index, instance.file));
+                } else {
+                    body.extend(statements);
+                }
+            }
+            if observed.records {
+                body.push(self.module_finish(index, true, instance.file));
             }
             body.push(Stmt::Return {
                 value: Some(self.commonjs_exports(index, instance.file)),
@@ -1923,6 +2138,7 @@ impl Lowerer<'_> {
             functions.push(Function {
                 is_async: false,
                 generator: None,
+                adopts: None,
                 rest: false,
                 name: instance.name,
                 params: vec![],
@@ -1934,6 +2150,56 @@ impl Lowerer<'_> {
             });
         }
         Ok(functions)
+    }
+
+    /// Run the statements of a module. One that throws has not been loaded: the
+    /// next `require` runs it again.
+    fn commonjs_attempt(&mut self, index: usize, node: Node) -> Stmt {
+        let loc = self.loc(node);
+        let [caught, thrown] =
+            [("caught", Type::Caught), ("thrown", Type::Dyn)].map(|(name, r#type)| {
+                let local = Local {
+                    id: format!("v{}", self.locals.len()),
+                    name: name.into(),
+                    r#type,
+                    mutable: false,
+                    boxed: false,
+                };
+                self.locals.push(local.clone());
+                local
+            });
+        let mut catch_body = vec![Stmt::VarDecl {
+            local_id: thrown.id.clone(),
+            init: Expr::CaughtToDyn {
+                value: Box::new(self.commonjs_read(&caught, node)),
+                r#type: Type::Dyn,
+                loc: loc.clone(),
+            },
+            loc: loc.clone(),
+        }];
+        catch_body.push(self.commonjs_restart(index, node));
+        if self.commonjs.observed.records {
+            catch_body.push(self.module_finish(index, false, node));
+        }
+        catch_body.push(Stmt::Throw {
+            value: self.commonjs_read(&thrown, node),
+            loc: loc.clone(),
+        });
+        Stmt::TryCatch {
+            try_body: vec![Stmt::Expression {
+                expr: Expr::Call {
+                    callee: format!("{}_body", self.commonjs.instances[index].name),
+                    args: vec![],
+                    r#type: Type::Void,
+                    loc: loc.clone(),
+                },
+                loc: loc.clone(),
+            }],
+            catch_body: Some(catch_body),
+            catch_local_id: Some(caught.id),
+            finally_body: None,
+            loc,
+        }
     }
 
     /// `module.createRequire(base)` evaluates its base location and returns a
@@ -1995,7 +2261,13 @@ impl Lowerer<'_> {
         );
         let name = helper.read(&helper.param(0));
         for candidate in candidates {
-            let value = if let Some(module) = builtins::module(&candidate) {
+            let value = if Path::new(&candidate).is_absolute()
+                && let Some(index) = self.commonjs.files.get(&candidate).copied()
+                && self.commonjs.instances[index].json.is_some()
+            {
+                let exports = self.commonjs_call(index, node);
+                self.coerce(exports, Type::Dyn, node)?
+            } else if let Some(module) = builtins::module(&candidate) {
                 self.native_module_namespace_value(node, module)?
             } else if let Some(path) =
                 crate::project::resolve_runtime_module(&importer, &candidate, "")

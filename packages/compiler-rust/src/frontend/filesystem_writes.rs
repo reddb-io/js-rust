@@ -175,6 +175,23 @@ impl Lowerer<'_> {
                 &format!("{operation} needs path/data arguments without spreads"),
             ));
         }
+        // JavaScript often passes data of an unknown type, such as the bytes
+        // that another function returned: the function itself looks at it.
+        let data = self.ty(arguments[1]).ok();
+        if parameter_abi::is_javascript(node)
+            && !matches!(data, Some(Type::String))
+            && (append || data != Some(Type::bytes()))
+        {
+            let (module, member) = if promise {
+                (
+                    "fs/promises",
+                    if append { "appendFile" } else { "writeFile" },
+                )
+            } else {
+                ("fs", operation)
+            };
+            return self.hosted_call(node, module, member);
+        }
         self.ensure_exception_classes(node)?;
         if !promise && self.ty(arguments[0]).ok() == Some(Type::F64) {
             if arguments.len() != 2 {

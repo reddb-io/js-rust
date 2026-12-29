@@ -94,6 +94,7 @@ impl Lowerer<'_> {
         self.lifted.push(Function {
             is_async: false,
             generator: None,
+            adopts: None,
             rest: false,
             name: adapter_name.clone(),
             params: vec![],
@@ -175,10 +176,7 @@ impl Lowerer<'_> {
 
     pub(super) fn timer_callable_value(&mut self, node: Node) -> bool {
         if node.kind() != SyntaxKind::PropertyAccessExpression
-            || !matches!(
-                node.name().text().as_ref(),
-                "unref" | "ref" | "hasRef" | "refresh"
-            )
+            || !matches!(node.name().text(), "unref" | "ref" | "hasRef" | "refresh")
         {
             return false;
         }
@@ -189,10 +187,7 @@ impl Lowerer<'_> {
     pub(super) fn timer_optional_method_value(&mut self, node: Node) -> bool {
         if node.kind() != SyntaxKind::PropertyAccessExpression
             || !node.flags().intersects(NodeFlags::OPTIONAL_CHAIN)
-            || !matches!(
-                node.name().text().as_ref(),
-                "unref" | "ref" | "hasRef" | "refresh"
-            )
+            || !matches!(node.name().text(), "unref" | "ref" | "hasRef" | "refresh")
         {
             return false;
         }
@@ -220,10 +215,8 @@ impl Lowerer<'_> {
     pub(super) fn timer_call(&mut self, node: Node) -> Result<Option<Expr>, String> {
         let callee = node.expression();
         let timer_method = if callee.kind() == SyntaxKind::PropertyAccessExpression
-            && matches!(
-                callee.name().text().as_ref(),
-                "unref" | "ref" | "hasRef" | "refresh"
-            ) {
+            && matches!(callee.name().text(), "unref" | "ref" | "hasRef" | "refresh")
+        {
             let receiver = self.checker.get_type_at_location(callee.expression());
             self.timer_handle_type(receiver)
         } else {
@@ -236,7 +229,7 @@ impl Lowerer<'_> {
                 );
             }
             let handle = self.expected_expression(callee.expression(), Type::F64)?;
-            let (r#fn, args, result) = match callee.name().text().as_ref() {
+            let (r#fn, args, result) = match callee.name().text() {
                 "unref" => (
                     "timers.setRef",
                     vec![
@@ -338,7 +331,13 @@ impl Lowerer<'_> {
             if args.len() != 1 || args[0].kind() == SyntaxKind::SpreadElement {
                 return Err(self.refuse(node, "clearTimeout requires one native timer handle"));
             }
-            let handle = self.expected_expression(args[0], Type::F64)?;
+            // Whatever is not a timer, a missing one above all, clears nothing.
+            let handle = self.expression(args[0])?;
+            let handle = if handle.ty() == Type::F64 {
+                handle
+            } else {
+                self.coerce(handle, Type::Dyn, args[0])?
+            };
             return Ok(Some(Expr::LibCall {
                 r#fn: if name == "clearInterval" {
                     "timers.clearInterval"

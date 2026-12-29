@@ -144,15 +144,41 @@ impl Lowerer<'_> {
     fn host_callable(&self, name: &str, symbol: u32) -> bool {
         matches!(
             name,
-            "TextEncoder" | "TextDecoder" | "Float16Array" | "AbortController"
-                | "structuredClone" | "atob" | "btoa"
-                | "setImmediate" | "queueMicrotask" | "setTimeout"
-                | "setInterval" | "clearTimeout" | "clearInterval" | "clearImmediate"
+            "TextEncoder"
+                | "TextDecoder"
+                | "Float16Array"
+                | "AbortController"
+                | "AbortSignal"
+                | "Iterator"
+                | "ReadableStream"
+                | "TransformStream"
+                | "SuppressedError"
+                | "structuredClone"
+                | "atob"
+                | "btoa"
+                | "setImmediate"
+                | "queueMicrotask"
+                | "setTimeout"
+                | "setInterval"
+                | "clearTimeout"
+                | "clearInterval"
+                | "clearImmediate"
         ) && self.ambient_reference(symbol)
-            && (symbol == 0 || self.checker.sym(source_frontend::prelude::SymbolId(symbol))
-                .declarations.iter().all(|decl| decl.is_nil() || is_declaration(
-                    &source_file_info(source_frontend::prelude::get_source_file_of_node(*decl)).file_name,
-                )))
+            && (symbol == 0
+                || self
+                    .checker
+                    .sym(source_frontend::prelude::SymbolId(symbol))
+                    .declarations
+                    .iter()
+                    .all(|decl| {
+                        decl.is_nil()
+                            || is_declaration(
+                                &source_file_info(
+                                    source_frontend::prelude::get_source_file_of_node(*decl),
+                                )
+                                .file_name,
+                            )
+                    }))
     }
 
     pub(super) fn unavailable_ambient_typeof(&mut self, node: Node) -> bool {
@@ -165,6 +191,9 @@ impl Lowerer<'_> {
             return false;
         }
         if self.host_callable(&name, symbol) {
+            return false;
+        }
+        if matches!(name.as_str(), "crypto" | "navigator" | "process") {
             return false;
         }
         if name == "Buffer" && self.standard_buffer_value(node) {
@@ -251,13 +280,13 @@ impl Lowerer<'_> {
         if symbol == 0 {
             return false;
         }
-        if matches!(node.text().as_ref(), "TextEncoder" | "TextDecoder") {
+        if matches!(node.text(), "TextEncoder" | "TextDecoder") {
             return self.standard_codec_symbol(symbol).is_some();
         }
         // ES global constructors are functions in every Node realm
         // (`typeof Symbol === 'function'` feature probes in readable-stream).
         if !matches!(
-            node.text().as_ref(),
+            node.text(),
             "Function"
                 | "Map"
                 | "Set"
@@ -359,18 +388,25 @@ impl Lowerer<'_> {
             && self.standard_function_constructor_origin(declaration.initializer(), seen)
     }
 
-    pub(super) fn function_constructor(&mut self, node: Node, direct: bool) -> Result<Expr, String> {
+    pub(super) fn function_constructor(
+        &mut self,
+        node: Node,
+        direct: bool,
+    ) -> Result<Expr, String> {
         self.ensure_exception_classes(node)?;
         let mut stmts = Vec::new();
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
         let mut inputs = Vec::new();
         if direct
             && let Some(&symbol) = self.profile_dispatchers.get(&arguments.len())
-            && arguments.iter().all(|arg| arg.kind() != SyntaxKind::SpreadElement)
+            && arguments
+                .iter()
+                .all(|arg| arg.kind() != SyntaxKind::SpreadElement)
         {
             return self.profiled_function(node, symbol, &arguments);
         }
-        if direct && let [source] = arguments.as_slice()
+        if direct
+            && let [source] = arguments.as_slice()
             && source.kind() != SyntaxKind::SpreadElement
         {
             let value = self.expression(*source)?;
@@ -481,18 +517,16 @@ impl Lowerer<'_> {
     }
 
     fn standard_base64_global(&mut self, node: Node) -> bool {
-        if node.kind() != SyntaxKind::Identifier || !matches!(node.text().as_ref(), "atob" | "btoa")
-        {
+        if node.kind() != SyntaxKind::Identifier || !matches!(node.text(), "atob" | "btoa") {
             return false;
         }
         self.standard_web_function(node)
     }
 
-    fn standard_web_function(&mut self, node: Node) -> bool {
+    pub(super) fn standard_web_function(&mut self, node: Node) -> bool {
         let symbol = self.symbol(node);
         if symbol == 0 {
-            return parameter_abi::is_javascript(node)
-                && self.host_callable(node.text(), symbol);
+            return parameter_abi::is_javascript(node) && self.host_callable(node.text(), symbol);
         }
         let symbol = self.checker.sym(source_frontend::prelude::SymbolId(symbol));
         symbol.name.as_ref() == node.text()
@@ -502,7 +536,7 @@ impl Lowerer<'_> {
                     *declaration,
                 ));
                 let path = &info.file_name;
-                crate::project::standard_lib_name(&path).is_some()
+                crate::project::standard_lib_name(path).is_some()
                     || path.contains("/@types/node/")
                     || path.contains("/bun-types/")
             })
@@ -817,7 +851,7 @@ impl Lowerer<'_> {
             }));
         }
         if callee.kind() == SyntaxKind::Identifier
-            && matches!(callee.text().as_ref(), "atob" | "btoa")
+            && matches!(callee.text(), "atob" | "btoa")
             && self.standard_base64_global(callee)
         {
             let arguments = node.arguments().into_iter().collect::<Vec<_>>();
@@ -844,7 +878,7 @@ impl Lowerer<'_> {
         }
         if callee.kind() == SyntaxKind::Identifier
             && matches!(
-                callee.text().as_ref(),
+                callee.text(),
                 "decodeURIComponent" | "decodeURI" | "encodeURIComponent" | "encodeURI"
             )
             && {
@@ -988,6 +1022,11 @@ impl Lowerer<'_> {
                         loc: self.loc(node),
                     }));
                 }
+                // `Array.from({ length })`: any object with a length is
+                // array-like, and its missing elements are undefined.
+                if matches!(source.ty(), Type::Record { .. }) {
+                    source = self.coerce(source, Type::Dyn, arguments[0])?;
+                }
                 if source.ty() == Type::Dyn {
                     if checked_array.is_none() {
                         let checker = self.checker.get_type_at_location(arguments[0]);
@@ -996,19 +1035,18 @@ impl Lowerer<'_> {
                             .filter(|checked| self.array_view(checked));
                     }
                     // `Iterable<T>` declarations commonly cross a JavaScript
-                    // module ABI as Dyn even when the live value is an Array.
-                    // Array.from is itself the runtime iterable boundary, so
-                    // admit the represented generic array through a checked
-                    // conversion and project its cloned result to the call's
-                    // public element type below.
+                    // module ABI as Dyn, and the live value may be an array, a
+                    // Set, a Map or any other iterable. Copy what it yields and
+                    // project the result to the call's element type below.
                     checked_array.get_or_insert_with(|| target.clone());
-                    source = self.coerce(
-                        source,
-                        Type::Array {
+                    source = Expr::LibCall {
+                        r#fn: "dyn.arrayFrom".into(),
+                        args: vec![source],
+                        r#type: Type::Array {
                             elem: Box::new(Type::Dyn),
                         },
-                        arguments[0],
-                    )?;
+                        loc: self.loc(arguments[0]),
+                    };
                 }
                 let typed_bytes = match source.ty() {
                     Type::Bytes { .. } => true,
@@ -1095,6 +1133,21 @@ impl Lowerer<'_> {
             iteration
         } else {
             self.expression(source_node)?
+        };
+        // Only a lone numeric length has no elements to read.
+        let source = if let Type::Record { shape_id } = source.ty()
+            && !matches!(&self.records[shape_id].fields[..], [field] if field.name == "length" && field.r#type == Type::F64)
+        {
+            self.coerce(source, Type::Dyn, source_node)?
+        } else if !matches!(
+            source.ty(),
+            Type::Array { .. } | Type::Set { .. } | Type::Record { .. } | Type::Dyn
+        ) {
+            // Maps, strings, generators and values that are one of several
+            // iterables are read by the iteration protocol.
+            self.coerce(source, Type::Dyn, source_node)?
+        } else {
+            source
         };
         let source = if let Type::Set { elem } = source.ty() {
             Expr::SetIntrinsic {
@@ -1215,7 +1268,12 @@ impl Lowerer<'_> {
                 r#type: field.r#type.clone(),
                 loc: helper.loc(),
             };
-            self.coerce(value, Type::F64, source_node)?
+            Expr::LibCall {
+                r#fn: "math.trunc".into(),
+                args: vec![self.coerce(value, Type::F64, source_node)?],
+                r#type: Type::F64,
+                loc: helper.loc(),
+            }
         } else {
             helper.length(&source_slot)
         };
@@ -1276,8 +1334,31 @@ impl Lowerer<'_> {
 
     pub(super) fn array_constructor_call(&mut self, node: Node) -> Result<Expr, String> {
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
-        if arguments.len() != 1 || arguments[0].kind() == SyntaxKind::SpreadElement {
-            return Err(self.refuse(node, "Array constructor requires one non-spread argument"));
+        // A spread may expand to one value, which would be a length.
+        if arguments
+            .iter()
+            .any(|argument| argument.kind() == SyntaxKind::SpreadElement)
+        {
+            return Err(self.refuse(node, "Array constructor requires non-spread arguments"));
+        }
+        // Only a lone argument is a length: none or several are the elements.
+        if arguments.len() != 1 {
+            let ty = self.ty(node)?;
+            let Type::Array { elem } = &ty else {
+                return Err(
+                    self.refuse(node, "Array constructor requires a represented array type")
+                );
+            };
+            let elem = (**elem).clone();
+            let elems = arguments
+                .iter()
+                .map(|argument| self.expected_expression(*argument, elem.clone()))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Expr::ArrayLit {
+                elems,
+                r#type: ty,
+                loc: self.loc(node),
+            });
         }
         let length = self.expression(arguments[0])?;
         let ty = self.ty(node)?;
@@ -1392,6 +1473,59 @@ impl Lowerer<'_> {
         })
     }
 
+    /// Gives the adapter that stands for a builtin function the name and
+    /// length of that function.
+    pub(super) fn name_standard_function(&mut self, value: &Expr, node: Node) {
+        let Expr::Closure {
+            fn_name,
+            captures,
+            r#type: Type::Func { params, rest, .. },
+            ..
+        } = value
+        else {
+            return;
+        };
+        if !captures.is_empty() || self.function_names.contains_key(fn_name) {
+            return;
+        }
+        let name = match node.kind() {
+            SyntaxKind::PropertyAccessExpression => node.name(),
+            SyntaxKind::Identifier => node,
+            _ => return,
+        };
+        let symbol = self.symbol(name);
+        if symbol == 0
+            || !self
+                .checker
+                .sym(source_frontend::core::SymbolId(symbol))
+                .declarations
+                .iter()
+                .any(|node| {
+                    crate::project::standard_lib_name(
+                        &source_file_info(source_frontend::prelude::get_source_file_of_node(*node))
+                            .file_name,
+                    )
+                    .is_some()
+                })
+        {
+            return;
+        }
+        let name = name.text().to_string();
+        let length = match name.as_str() {
+            "max" | "min" | "hypot" => 2,
+            _ => params.len() - usize::from(*rest),
+        };
+        self.function_names.insert(
+            fn_name.clone(),
+            ir::FunctionMetadata {
+                source: format!("function {name}() {{ [native code] }}"),
+                name,
+                length,
+                ordinary_prototype: false,
+            },
+        );
+    }
+
     pub(super) fn standard_function_value(&mut self, node: Node) -> Result<Option<Expr>, String> {
         if let Some(value) = self.child_spawn_function_value(node)? {
             return Ok(Some(value));
@@ -1487,7 +1621,10 @@ impl Lowerer<'_> {
             && matches!(node.name().text(), "toString" | "bind" | "call" | "apply")
             && node.expression().kind() == SyntaxKind::PropertyAccessExpression
             && node.expression().name().text() == "prototype"
-            && self.standard_function_constructor_origin(node.expression().expression(), &mut HashSet::new())
+            && self.standard_function_constructor_origin(
+                node.expression().expression(),
+                &mut HashSet::new(),
+            )
         {
             return Ok(Some(Expr::Intrinsic {
                 name: format!("function.{}.value", node.name().text()),
@@ -1533,41 +1670,11 @@ impl Lowerer<'_> {
         if node.kind() == SyntaxKind::Identifier
             && self.standard_function_constructor_origin(node, &mut HashSet::new())
         {
-            self.ensure_exception_classes(node)?;
-            let arguments = Type::Array {
-                elem: Box::new(Type::Dyn),
-            };
-            let mut helper = Helper::new(
-                "unsupported_function_constructor_value",
-                vec![arguments.clone()],
-                Type::Dyn,
-                self.loc(node),
-            );
-            helper.function.rest = true;
-            helper.function.body.push(Stmt::Throw {
-                value: Expr::LibCall {
-                    r#fn: "error.new".into(),
-                    args: vec![Expr::StrLit {
-                        value: "Dynamic Function construction is unavailable without a JavaScript engine"
-                            .into(),
-                        r#type: Type::String,
-                        loc: helper.loc(),
-                    }],
-                    r#type: Type::Object {
-                        class_name: "%TypeError".into(),
-                    },
-                    loc: helper.loc(),
-                },
-                loc: helper.loc(),
-            });
-            return Ok(Some(Expr::Closure {
-                fn_name: self.install_helper(helper.function),
-                captures: vec![],
-                r#type: Type::Func {
-                    rest: true,
-                    params: vec![arguments],
-                    ret: Box::new(Type::Dyn),
-                },
+            // One value for every read, so `fn.constructor === Function`.
+            return Ok(Some(Expr::LibCall {
+                r#fn: "function.constructorValue".into(),
+                args: vec![],
+                r#type: Type::Dyn,
                 loc: self.loc(node),
             }));
         }
@@ -1584,7 +1691,7 @@ impl Lowerer<'_> {
         }
         if node.kind() == SyntaxKind::Identifier
             && matches!(
-                node.text().as_ref(),
+                node.text(),
                 "decodeURIComponent" | "decodeURI" | "encodeURIComponent" | "encodeURI"
             )
             && {

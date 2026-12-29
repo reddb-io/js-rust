@@ -50,12 +50,13 @@ impl Lowerer<'_> {
         }
         let value = match kind {
             modules::AssetKind::Text => {
-                let content = crate::incremental::inputs::read_to_string(path).map_err(|error| {
-                    self.refuse(
-                        node,
-                        &format!("text asset could not be read as UTF-8: {error}"),
-                    )
-                })?;
+                let content =
+                    crate::incremental::inputs::read_to_string(path).map_err(|error| {
+                        self.refuse(
+                            node,
+                            &format!("text asset could not be read as UTF-8: {error}"),
+                        )
+                    })?;
                 Expr::StrLit {
                     value: content,
                     r#type: Type::String,
@@ -89,16 +90,17 @@ impl Lowerer<'_> {
                 }
             }
         };
+        let loc = self.loc(node);
         self.asset_initializers.push(Stmt::Assign {
             local_id: binding.id,
             initializes_global: true,
             value,
-            loc: self.loc(node),
+            loc,
         });
         Ok(())
     }
 
     pub(super) fn asset_prelude(&mut self) -> Vec<Stmt> {
-        std::mem::take(&mut self.asset_initializers)
+        std::mem::take(&mut self.asset_initializers).into_inner()
     }
 }

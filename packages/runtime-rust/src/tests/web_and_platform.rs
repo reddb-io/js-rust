@@ -870,13 +870,14 @@
     fn json_unicode_escape_split_by_multibyte_scalar_is_a_syntax_error() {
         // "\u123é": the é lands inside the 4-byte escape window, which must
         // surface as a catchable syntax error, never a runtime panic.
-        for input in ["\"\\u123é\"", "\"\\u12g4\""] {
+        for (input, position) in [("\"\\u123é\"", 6), ("\"\\u12g4\"", 5)] {
             let Err(error) = json_parse_node(&string(input)) else {
                 panic!("{input} parsed instead of erroring");
             };
-            assert!(
-                error.contains("invalid unicode escape"),
-                "unexpected error for {input}: {error}"
+            let column = position + 1;
+            assert_eq!(
+                error,
+                format!("Bad Unicode escape in JSON at position {position} (line 1 column {column})")
             );
         }
         let parsed = json_parse_node(&string("\"\\u0041\"")).expect("valid escape");

@@ -2,67 +2,34 @@
 use super::*;
 use helpers::Helper;
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn invalid_tag_escape_rejects_undefined_losing_array_views() {
-        std::thread::Builder::new()
-            .stack_size(32 * 1024 * 1024)
-            .spawn(|| {
-                let input = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/fixtures/tagged-template/invalid-typed.ts")
-                    .canonicalize()
-                    .unwrap();
-                let work = tempfile::Builder::new()
-                    .prefix("js-rust-template-invalid-")
-                    .tempdir()
-                    .unwrap();
-                let error = match crate::frontend::lower(&input, work.path(), None, false) {
-                    Ok(_) => panic!("typed views cannot preserve undefined cooked entries"),
-                    Err(error) => error,
-                };
-                assert!(
-                    error.contains("undefined-preserving typed array views"),
-                    "{error}"
-                );
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-
-    #[test]
-    fn template_strings_array_with_undefined_is_not_silently_projected_to_string() {
-        std::thread::Builder::new()
-            .stack_size(32 * 1024 * 1024)
-            .spawn(|| {
-                let input = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/fixtures/tagged-template/undefined-slot.ts")
-                    .canonicalize()
-                    .unwrap();
-                let work = tempfile::Builder::new()
-                    .prefix("js-rust-template-undefined-")
-                    .tempdir()
-                    .unwrap();
-                let error = match crate::frontend::lower(&input, work.path(), None, false) {
-                    Ok(_) => {
-                        panic!("undefined cooked entries require a faithful native representation")
-                    }
-                    Err(error) => error,
-                };
-                assert!(error.contains("type has no representation"), "{error}");
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Context {
     Template,
     Element,
     Separator,
+}
+
+/// Decodes UTF-8 in which a lone surrogate keeps its three-byte form.
+fn surrogate_units(bytes: &[u8]) -> Option<Vec<u16>> {
+    let mut units = Vec::new();
+    let mut rest = bytes;
+    while let [first, ..] = rest {
+        let width = match first {
+            0x00..=0x7f => 1,
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            _ => 4,
+        };
+        let (text, tail) = rest.split_at_checked(width)?;
+        match text {
+            [0xed, second @ 0xa0..=0xbf, third @ 0x80..=0xbf] => {
+                units.push(0xd000 | u16::from(second & 0x3f) << 6 | u16::from(third & 0x3f));
+            }
+            _ => units.extend(std::str::from_utf8(text).ok()?.encode_utf16()),
+        }
+        rest = tail;
+    }
+    Some(units)
 }
 
 impl Lowerer<'_> {
@@ -72,7 +39,35 @@ impl Lowerer<'_> {
         right: Expr,
         node: Node,
     ) -> Result<Expr, String> {
-        self.string_addition_at(left, right, node, [node.left(), node.right()])
+        let operands = [node.left(), node.right()];
+        // A JavaScript variable can hold a number where the checker inferred a
+        // string: without a proven string, the values choose the operation.
+        if parameter_abi::is_javascript(node) {
+            let first = self.unprojected_operand(&left, operands[0]);
+            let second = self.unprojected_operand(&right, operands[1]);
+            if first.as_ref().unwrap_or(&left).ty() == Type::Dyn
+                && second.as_ref().unwrap_or(&right).ty() != Type::String
+                || second.as_ref().unwrap_or(&right).ty() == Type::Dyn
+                    && first.as_ref().unwrap_or(&left).ty() != Type::String
+            {
+                let left = first.unwrap_or(left);
+                let right = second.unwrap_or(right);
+                if self.numeric_operand_domain(&left.ty())
+                    && self.numeric_operand_domain(&right.ty())
+                {
+                    return self.numeric_binary_at(left, right, "+", node, operands);
+                }
+                return self.string_addition_at(left, right, node, operands);
+            }
+        }
+        self.string_addition_at(left, right, node, operands)
+    }
+
+    /// The live value behind a checked view of `operand`.
+    fn unprojected_operand(&mut self, value: &Expr, operand: Node) -> Option<Expr> {
+        self.raw_record_field(value, operand)
+            .or_else(|| self.raw_array_element(value, operand))
+            .or_else(|| self.raw_primitive_projection(value))
     }
 
     pub(super) fn string_addition_at(
@@ -86,15 +81,9 @@ impl Lowerer<'_> {
         // the checker while its owner still contains undefined (for example
         // after a getter changes or a Map lookup misses). JavaScript converts
         // the actual value during addition, not the projected static value.
-        let left = self
-            .raw_record_field(&left, operands[0])
-            .or_else(|| self.raw_array_element(&left, operands[0]))
-            .or_else(|| self.raw_primitive_projection(&left))
-            .unwrap_or(left);
+        let left = self.unprojected_operand(&left, operands[0]).unwrap_or(left);
         let right = self
-            .raw_record_field(&right, operands[1])
-            .or_else(|| self.raw_array_element(&right, operands[1]))
-            .or_else(|| self.raw_primitive_projection(&right))
+            .unprojected_operand(&right, operands[1])
             .unwrap_or(right);
         // A typed array's ToPrimitive is its toString, so `x + bytes` is string
         // concatenation with the Buffer's UTF-8 text or the joined elements.
@@ -136,10 +125,16 @@ impl Lowerer<'_> {
                 Type::String,
                 self.loc(node),
             );
-            let first =
-                self.string_value(helper.read(&helper.param(0)), operands[0], Context::Template)?;
-            let second =
-                self.string_value(helper.read(&helper.param(1)), operands[1], Context::Template)?;
+            let first = self.string_value(
+                helper.read(&helper.param(0)),
+                operands[0],
+                Context::Template,
+            )?;
+            let second = self.string_value(
+                helper.read(&helper.param(1)),
+                operands[1],
+                Context::Template,
+            )?;
             helper.function.body.push(Stmt::Return {
                 value: Some(self.string_concat(first, second, node)),
                 loc: helper.loc(),
@@ -168,7 +163,11 @@ impl Lowerer<'_> {
                         | Type::Union { .. }
                         // Arrays convert through Array.prototype.toString.
                         | Type::Array { .. }
-                ) && !(matches!(ty, Type::Object { .. })
+                        // Functions convert through Function.prototype.toString.
+                        | Type::Func { .. }
+                ) && !((matches!(ty, Type::Object { .. })
+                    || matches!(ty, Type::Classval { .. } | Type::Record { .. })
+                        && parameter_abi::is_javascript(node))
                     // `"x" + name` with ajv's codegen Name: the instance's own
                     // toString runs through the dynamic ToPrimitive.
                     && self.dynamic_erasure_reason(ty).is_none())
@@ -225,7 +224,7 @@ impl Lowerer<'_> {
         })
     }
 
-    fn string_literal(&self, value: &str, node: Node) -> Expr {
+    pub(super) fn string_literal(&self, value: &str, node: Node) -> Expr {
         Expr::StrLit {
             value: value.into(),
             r#type: Type::String,
@@ -260,28 +259,43 @@ impl Lowerer<'_> {
         }
     }
 
+    /// The value of a string literal or of one part of a template. Text with
+    /// a lone surrogate has no UTF-8 form and travels as UTF-16 code units.
+    pub(super) fn cooked_string(&self, node: Node) -> Result<Expr, String> {
+        let bytes = source_frontend::scanner_util::go_string_bytes(node.text());
+        if let Ok(value) = std::str::from_utf8(&bytes) {
+            return Ok(self.string_literal(value, node));
+        }
+        let units = surrogate_units(&bytes)
+            .ok_or_else(|| self.refuse(node, "string literal text is not Unicode"))?;
+        let units = units
+            .iter()
+            .map(|unit| format!("{unit:04x}"))
+            .collect::<String>();
+        Ok(Expr::LibCall {
+            r#fn: "string.fromUnits".into(),
+            args: vec![self.string_literal(&units, node)],
+            r#type: Type::String,
+            loc: self.loc(node),
+        })
+    }
+
     pub(super) fn template_expression(&mut self, node: Node) -> Result<Expr, String> {
-        let cooked = |part: Node| -> Result<String, String> {
-            let bytes = source_frontend::scanner_util::go_string_bytes(part.text());
-            std::str::from_utf8(&bytes)
-                .map(str::to_owned)
-                .map_err(|_| self.refuse(part, "lone UTF-16 surrogates are not ported"))
-        };
-        let head = cooked(node.head())?;
+        let head = self.cooked_string(node.head())?;
         let spans = node
             .template_spans()
             .nodes()
             .into_iter()
-            .map(|span| Ok((span.expression(), cooked(span.literal())?)))
+            .map(|span| Ok((span.expression(), self.cooked_string(span.literal())?)))
             .collect::<Result<Vec<_>, String>>()?;
-        let mut result = self.string_literal(&head, node);
+        let mut result = head;
         for (source, tail) in spans {
             let value = self.expression(source)?;
             let value = self.string_value(value, source, Context::Template)?;
             // Nested concatenation converts this substitution before the next
             // expression runs. Passing all substitutions to a helper would not.
             result = self.string_concat(result, value, node);
-            result = self.string_concat(result, self.string_literal(&tail, node), node);
+            result = self.string_concat(result, tail, node);
         }
         Ok(result)
     }
@@ -366,10 +380,7 @@ impl Lowerer<'_> {
             {
                 return Err(self.refuse(part, "invalid tagged-template escapes require undefined-preserving typed array views"));
             } else {
-                let bytes = source_frontend::scanner_util::go_string_bytes(part.text());
-                let value = std::str::from_utf8(&bytes)
-                    .map_err(|_| self.refuse(part, "lone UTF-16 surrogates are not ported"))?;
-                self.string_literal(value, part)
+                self.cooked_string(part)?
             };
             cooked.push(self.coerce(value, Type::Dyn, part)?);
             let value = self.string_literal(&self.template_raw_part(part)?, part);
@@ -482,6 +493,14 @@ impl Lowerer<'_> {
             .unwrap_or(value);
         let ty = value.ty();
         match ty {
+            Type::Caught => {
+                let payload = Expr::CaughtToDyn {
+                    value: Box::new(value),
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                };
+                self.string_value(payload, node, context)
+            }
             Type::String => Ok(value),
             Type::Bigint => Ok(self.bigint_operation("bigint.toString", vec![value], node)),
             Type::F64 | Type::Bool => Ok(Expr::ToString {
@@ -526,6 +545,14 @@ impl Lowerer<'_> {
                     self.classes
                         .defer_dynamic_method_for_type(&ty, name, &self.unions);
                 }
+                let value = self.coerce(value, Type::Dyn, node)?;
+                self.string_value(value, node, context)
+            }
+            // The text of a function or class is that of its source.
+            Type::Classval { .. } | Type::Func { .. }
+                if parameter_abi::is_javascript(node)
+                    && self.dynamic_erasure_reason(&ty).is_none() =>
+            {
                 let value = self.coerce(value, Type::Dyn, node)?;
                 self.string_value(value, node, context)
             }
@@ -593,6 +620,17 @@ impl Lowerer<'_> {
                     loc: self.loc(node),
                 })
             }
+            // A function value prints its source text (or its own `toString`),
+            // which the dynamic conversion answers.
+            Type::Func { .. } => Ok(Expr::ToString {
+                operand: Box::new(Expr::DynFrom {
+                    value: Box::new(value),
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                }),
+                r#type: Type::String,
+                loc: self.loc(node),
+            }),
             Type::Dyn => {
                 if matches!(context, Context::Template) {
                     return Ok(Expr::ToString {
@@ -662,21 +700,11 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn array_join(&mut self, node: Node) -> Result<Expr, String> {
-        let receiver_node = node.expression().expression();
-        let receiver = self.expression(receiver_node)?;
-        let receiver = self.live_member_receiver(receiver_node, receiver);
-        // Keep the nullish arm until join_receiver resolves the property.
-        // Narrowing to the array here would panic before JavaScript could
-        // catch the TypeError, including for optional declaration parameters.
-        if self.nullable_array_element(&receiver.ty()).is_some() {
-            return self.array_join_value(node, receiver);
-        }
-        let receiver = self.checked_array_value(receiver_node, receiver, false)?;
+        let receiver = self.checked_array_receiver(node.expression().expression())?;
         self.array_join_value(node, receiver)
     }
 
     pub(super) fn array_join_value(&mut self, node: Node, receiver: Expr) -> Result<Expr, String> {
-        let receiver = self.join_receiver(receiver, node)?;
         let arguments = node.arguments().into_iter().collect::<Vec<_>>();
         if arguments.len() > 1
             || arguments
@@ -692,81 +720,6 @@ impl Lowerer<'_> {
         };
         let separator = self.string_value(separator, node, Context::Separator)?;
         self.join_value(receiver, separator, node)
-    }
-
-    /// Resolve the method receiver before evaluating the separator. A missing
-    /// receiver must throw at property access, even if the argument has effects.
-    fn join_receiver(&mut self, receiver: Expr, node: Node) -> Result<Expr, String> {
-        let Type::Union { union_id } = receiver.ty() else {
-            return Ok(receiver);
-        };
-        let Some(elem) = self.nullable_array_element(&receiver.ty()) else {
-            return Ok(receiver);
-        };
-        let array = Type::Array {
-            elem: Box::new(elem),
-        };
-        let arms = self.unions[union_id].arms.clone();
-        let mut helper = Helper::new(
-            "array_join_receiver",
-            vec![receiver.ty()],
-            array.clone(),
-            self.loc(node),
-        );
-        let input = helper.param(0);
-        for (tag, arm) in arms.iter().enumerate() {
-            let value = if *arm == array {
-                Expr::UnionNarrow {
-                    value: Box::new(helper.read(&input)),
-                    union_id: format!("u{union_id}"),
-                    tag,
-                    r#type: array.clone(),
-                    loc: helper.loc(),
-                }
-            } else {
-                let unit = Expr::UnitLit {
-                    unit: if *arm == Type::Null {
-                        "null"
-                    } else {
-                        "undefined"
-                    },
-                    r#type: arm.clone(),
-                    loc: helper.loc(),
-                };
-                let unit = self.coerce(unit, Type::Dyn, node)?;
-                let key = self.string_literal("join", node);
-                let access = self.dynamic_get(node, unit, key);
-                self.coerce(access, array.clone(), node)?
-            };
-            let ret = Stmt::Return {
-                value: Some(value),
-                loc: helper.loc(),
-            };
-            if tag + 1 == arms.len() {
-                helper.function.body.push(ret);
-            } else {
-                helper.function.body.push(Stmt::If {
-                    cond: Expr::UnionIsTag {
-                        value: Box::new(helper.read(&input)),
-                        union_id: format!("u{union_id}"),
-                        tag,
-                        negated: false,
-                        r#type: Type::Bool,
-                        loc: helper.loc(),
-                    },
-                    then: vec![ret],
-                    else_: None,
-                    loc: helper.loc(),
-                });
-            }
-        }
-        let callee = self.install_helper(helper.function);
-        Ok(Expr::Call {
-            callee,
-            args: vec![receiver],
-            r#type: array,
-            loc: self.loc(node),
-        })
     }
 
     fn join_value(&mut self, receiver: Expr, separator: Expr, node: Node) -> Result<Expr, String> {
@@ -913,5 +866,61 @@ impl Lowerer<'_> {
             r#type: Type::String,
             loc: self.loc(node),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn invalid_tag_escape_rejects_undefined_losing_array_views() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let input = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/tagged-template/invalid-typed.ts")
+                    .canonicalize()
+                    .unwrap();
+                let work = tempfile::Builder::new()
+                    .prefix("js-rust-template-invalid-")
+                    .tempdir()
+                    .unwrap();
+                let error = match crate::frontend::lower(&input, work.path(), None, false) {
+                    Ok(_) => panic!("typed views cannot preserve undefined cooked entries"),
+                    Err(error) => error,
+                };
+                assert!(
+                    error.contains("undefined-preserving typed array views"),
+                    "{error}"
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn template_strings_array_with_undefined_is_not_silently_projected_to_string() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let input = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures/tagged-template/undefined-slot.ts")
+                    .canonicalize()
+                    .unwrap();
+                let work = tempfile::Builder::new()
+                    .prefix("js-rust-template-undefined-")
+                    .tempdir()
+                    .unwrap();
+                let error = match crate::frontend::lower(&input, work.path(), None, false) {
+                    Ok(_) => {
+                        panic!("undefined cooked entries require a faithful native representation")
+                    }
+                    Err(error) => error,
+                };
+                assert!(error.contains("type has no representation"), "{error}");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

@@ -87,6 +87,45 @@ fn concat_keeps_holes_and_explicit_undefined_even_when_source_aliases_destinatio
 }
 
 #[test]
+fn sparse_tail_matches_an_ordered_map_through_mixed_updates() {
+    let mut tail = SparseTail::new();
+    let mut model = std::collections::BTreeMap::new();
+    let mut seed = 7_usize;
+    for step in 0..4000 {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+        let index = (seed >> 8) % 97;
+        match seed % 11 {
+            0..=5 => {
+                tail.insert(index, step);
+                model.insert(index, step);
+            }
+            6..=8 => assert_eq!(tail.remove(index), model.remove(&index)),
+            9 => {
+                tail.shift();
+                model = model
+                    .into_iter()
+                    .filter_map(|(index, value)| Some((index.checked_sub(1)?, value)))
+                    .collect();
+            }
+            _ => {
+                tail.truncate(index);
+                model.retain(|key, _| *key < index);
+            }
+        }
+        assert_eq!(tail.get(index), model.get(&index));
+        assert_eq!(tail.contains(index), model.contains_key(&index));
+        let found = |entry: Option<(&usize, &i32)>| entry.map(|(key, value)| (*key, *value));
+        let seen = |entry: Option<(usize, &i32)>| entry.map(|(key, value)| (key, *value));
+        assert_eq!(seen(tail.next(index)), found(model.range(index..).next()));
+        assert_eq!(
+            seen(tail.previous(index)),
+            found(model.range(..=index).next_back())
+        );
+        assert_eq!(tail.values.len(), model.len());
+    }
+}
+
+#[test]
 fn json_reviver_sparse_array_keys_preserve_absence_and_undefined() {
     let array = array_new(vec![1.0, 2.0, 3.0]);
     array_delete(&array, 1.0);

@@ -18,6 +18,8 @@ node_modules/
 !tests/fixtures/gateway-e2e/node_modules/
 !tests/fixtures/node-types/node_modules/
 dist/
+!tests/corpus/rust-native-package/node_modules/direct-runtime-export/dist/
+!tests/corpus/rust-native-package/node_modules/dynamic-runtime-export/dist/
 /packages/llvm-darwin-arm64/bin/
 /packages/runtime-darwin-arm64/artifacts/
 /packages/runtime-darwin-arm64/runtime-pack.json

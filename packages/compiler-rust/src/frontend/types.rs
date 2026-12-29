@@ -355,22 +355,27 @@ impl Lowerer<'_> {
             // Error & { attempts?: number } adds properties to the same
             // throwable instance. A structural record projection would lose
             // its brand and reject fields that have not been assigned yet.
-            if parts.iter().any(|part| {
-                self.primitive_symbol(self.checker.ty(*part).symbol().0, "Error", None)
-            }) && parts.iter().all(|part| {
-                self.checker.ty(*part).flags.intersects(TypeFlags::OBJECT)
-                    && self
-                        .checker
-                        .get_signatures_of_type(*part, source_frontend::prelude::SignatureKind::CALL)
-                        .is_empty()
-                    && self
-                        .checker
-                        .get_signatures_of_type(
-                            *part,
-                            source_frontend::prelude::SignatureKind::CONSTRUCT,
-                        )
-                        .is_empty()
-            }) {
+            if parts
+                .iter()
+                .any(|part| self.primitive_symbol(self.checker.ty(*part).symbol().0, "Error", None))
+                && parts.iter().all(|part| {
+                    self.checker.ty(*part).flags.intersects(TypeFlags::OBJECT)
+                        && self
+                            .checker
+                            .get_signatures_of_type(
+                                *part,
+                                source_frontend::prelude::SignatureKind::CALL,
+                            )
+                            .is_empty()
+                        && self
+                            .checker
+                            .get_signatures_of_type(
+                                *part,
+                                source_frontend::prelude::SignatureKind::CONSTRUCT,
+                            )
+                            .is_empty()
+                })
+            {
                 return Some(Type::Dyn);
             }
             if parts.iter().any(|part| {
@@ -537,7 +542,7 @@ impl Lowerer<'_> {
             return Some(Type::Child);
         }
         if self.standard_console_type(id) {
-            return Some(console::text_sink_type());
+            return Some(console::sink_type());
         }
         if let Some(ty) = self.standard_byte_type(id) {
             return Some(ty);
@@ -551,7 +556,11 @@ impl Lowerer<'_> {
         if self.standard_date_type(id) {
             return Some(Type::Dyn);
         }
-        if self.standard_form_data_type(id) || self.standard_constructor_value_type(id) {
+        if self.standard_form_data_type(id)
+            || self.standard_constructor_value_type(id)
+            || self.standard_require_type(id)
+            || self.standard_fs_callback_type(id)
+        {
             return Some(Type::Dyn);
         }
         if let Some(ty) = self.namespace_value_type(id) {
@@ -670,12 +679,23 @@ impl Lowerer<'_> {
         if let Some(ty) = self.inferred_map_new_type(node) {
             return Ok(ty);
         }
-        if matches!(node.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression)
-            && self.regex_groups_source(node.expression())
+        if matches!(
+            node.kind(),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) && self.regex_groups_source(node.expression())
         {
             return Ok(Type::Dyn);
         }
-        if node.kind() == SyntaxKind::Identifier && self.optional_probe_local(node) {
+        if self.reassigned.missing.contains(&node) {
+            return Ok(Type::Dyn);
+        }
+        if node.kind() == SyntaxKind::Identifier
+            && (self.optional_probe_local(node)
+                || (!self.rebound_collections.is_empty() && {
+                    let symbol = self.symbol(node);
+                    self.rebound_collections.contains(&symbol)
+                }))
+        {
             return Ok(Type::Dyn);
         }
         if parameter_abi::is_javascript(node) || !node.is_nil() {
@@ -692,12 +712,27 @@ impl Lowerer<'_> {
                 return Ok(Type::Dyn);
             }
         }
+        // A class prototype is an ordinary object, and what it holds are the
+        // live values: a replaced or missing method included.
+        if self.class_prototype_owner(node).is_some()
+            || (matches!(
+                node.kind(),
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+            ) && self.class_prototype_source(node.expression()))
+            || self.class_prototype_call(node)
+        {
+            return Ok(Type::Dyn);
+        }
         if node.kind() == SyntaxKind::PropertyAccessExpression
             && node.name().text() == "prototype"
             && {
                 let ctor = self.checker.get_type_at_location(node.expression());
                 (self.standard_constructor_value_type(ctor)
-                    && self.checker.sym(self.checker.ty(ctor).symbol()).name.as_ref()
+                    && self
+                        .checker
+                        .sym(self.checker.ty(ctor).symbol())
+                        .name
+                        .as_ref()
                         == "Uint8ArrayConstructor")
                     || (node.expression().kind() == SyntaxKind::Identifier
                         && node.expression().text() == "Uint8Array"
@@ -780,7 +815,10 @@ impl Lowerer<'_> {
             if node.kind() == SyntaxKind::Identifier
                 && node.parent().kind() == SyntaxKind::VariableDeclaration
                 && node.parent().name() == node
-                && matches!(&ty, Type::Record { .. } | Type::Map { .. } | Type::Array { .. })
+                && matches!(
+                    &ty,
+                    Type::Record { .. } | Type::Map { .. } | Type::Array { .. }
+                )
             {
                 let id = self.checker.get_type_at_location(node);
                 if !self.declaration_projection(id)
@@ -866,9 +904,11 @@ impl Lowerer<'_> {
                     self.checker.type_to_string(checked)
                 );
             }
-            let identifier = (node.kind() == SyntaxKind::Identifier)
-                .then(|| format!("; identifier: {}", node.text()))
-                .unwrap_or_default();
+            let identifier = if node.kind() == SyntaxKind::Identifier {
+                format!("; identifier: {}", node.text())
+            } else {
+                Default::default()
+            };
             self.refuse(
                 node,
                 &format!("type has no representation in the first native IR subset{identifier}"),
@@ -1020,9 +1060,121 @@ impl Lowerer<'_> {
         self.optional_probe_assertion(initializer)
     }
 
+    /// Whether a JavaScript function returns one of those rebound variables,
+    /// whose declared return type the checker gets just as wrong.
+    pub(super) fn returns_rebound_collection(&mut self, function: Node) -> bool {
+        if !parameter_abi::is_javascript(function)
+            || function.body().is_nil()
+            || function.body().kind() != SyntaxKind::Block
+        {
+            return false;
+        }
+        let mut returns = Vec::new();
+        parameter_abi::collect_returns(function.body(), &mut returns);
+        returns.into_iter().any(|value| {
+            let value = primitives::primitive_source(value);
+            if value.is_nil() || value.kind() != SyntaxKind::Identifier {
+                return false;
+            }
+            let symbol = self.symbol(value);
+            if symbol == 0 {
+                return false;
+            }
+            let declaration = self
+                .checker
+                .sym(source_frontend::prelude::SymbolId(symbol))
+                .value_declaration;
+            !declaration.is_nil()
+                && declaration.kind() == SyntaxKind::VariableDeclaration
+                && declaration.type_().is_nil()
+                && self.javascript_rebound_collection(
+                    declaration.parent().parent().parent(),
+                    declaration.name(),
+                    symbol,
+                    declaration.initializer(),
+                )
+        })
+    }
+
+    /// A call of such a function: the caller must not narrow its result.
+    pub(super) fn rebound_collection_result_call(&mut self, node: Node) -> bool {
+        let node = primitives::primitive_source(node);
+        if node.is_nil() || node.kind() != SyntaxKind::CallExpression {
+            return false;
+        }
+        let callee = primitives::primitive_source(node.expression());
+        if callee.kind() != SyntaxKind::Identifier {
+            return false;
+        }
+        // Functions nested in a CommonJS wrapper are only known to the checker.
+        let symbol = self.symbol(callee);
+        if symbol == 0 {
+            return false;
+        }
+        let function = self
+            .checker
+            .sym(source_frontend::prelude::SymbolId(symbol))
+            .value_declaration;
+        !function.is_nil()
+            && function.kind() == SyntaxKind::FunctionDeclaration
+            && self.returns_rebound_collection(function)
+    }
+
+    /// Whether a variable initialized with a Set or Map is later assigned
+    /// some other kind of value inside `scope`.
+    fn javascript_rebound_collection(
+        &mut self,
+        scope: Node,
+        name: Node,
+        symbol: u32,
+        initializer: Node,
+    ) -> bool {
+        fn kind(lowerer: &mut Lowerer<'_>, value: Node) -> Option<&'static str> {
+            let value = primitives::primitive_source(value);
+            if value.is_nil() {
+                return None;
+            }
+            if value.kind() == SyntaxKind::ArrayLiteralExpression {
+                return Some("array");
+            }
+            match lowerer.ty(value) {
+                Ok(Type::Array { .. }) => Some("array"),
+                Ok(Type::Set { .. }) => Some("set"),
+                Ok(Type::Map { .. }) => Some("map"),
+                _ => None,
+            }
+        }
+        // Only a constructed collection looks at the assignments.
+        let source = primitives::primitive_source(initializer);
+        if scope.is_nil()
+            || symbol == 0
+            || source.is_nil()
+            || source.kind() != SyntaxKind::NewExpression
+        {
+            return false;
+        }
+        match kind(self, source) {
+            Some(initial @ ("set" | "map")) => self
+                .syntax
+                .assignments(scope, name.text())
+                .into_iter()
+                .any(|assignment| {
+                    self.symbol(primitives::primitive_source(assignment.left())) == symbol
+                        && kind(self, assignment.right()).is_some_and(|kind| kind != initial)
+                }),
+            _ => false,
+        }
+    }
+
     /// Number of distinct native kinds (each class, array literals, byte
     /// views) assigned to `symbol` inside `scope` (nested closures included).
-    fn javascript_slot_classes(&mut self, scope: Node, symbol: u32, initializer: Node) -> usize {
+    fn javascript_slot_classes(
+        &mut self,
+        scope: Node,
+        name: Node,
+        symbol: u32,
+        initializer: Node,
+    ) -> usize {
         // One native kind per value: each class, an array literal, or a byte
         // view.
         fn kind(lowerer: &mut Lowerer<'_>, value: Node) -> Option<String> {
@@ -1039,31 +1191,6 @@ impl Lowerer<'_> {
                 _ => None,
             }
         }
-        fn visit(
-            lowerer: &mut Lowerer<'_>,
-            node: Node,
-            symbol: u32,
-            classes: &mut HashSet<String>,
-        ) {
-            if node.is_nil() {
-                return;
-            }
-            if node.kind() == SyntaxKind::BinaryExpression
-                && node.operator_token().kind() == SyntaxKind::EqualsToken
-            {
-                let target = primitives::primitive_source(node.left());
-                if target.kind() == SyntaxKind::Identifier
-                    && lowerer.symbol(target) == symbol
-                    && let Some(kind) = kind(lowerer, node.right())
-                {
-                    classes.insert(kind);
-                }
-            }
-            node.for_each_child(&mut |child| {
-                visit(lowerer, child, symbol, classes);
-                false
-            });
-        }
         if scope.is_nil() || symbol == 0 {
             return 0;
         }
@@ -1071,11 +1198,209 @@ impl Lowerer<'_> {
         if let Some(kind) = kind(self, initializer) {
             classes.insert(kind);
         }
-        visit(self, scope, symbol, &mut classes);
+        for assignment in self.syntax.assignments(scope, name.text()) {
+            if self.symbol(primitives::primitive_source(assignment.left())) == symbol
+                && let Some(kind) = kind(self, assignment.right())
+            {
+                classes.insert(kind);
+            }
+        }
         classes.len()
     }
 
     pub(super) fn storage_type(&mut self, node: Node) -> Result<Type, String> {
+        let owner = node.parent();
+        if self.reassigned.opened.contains(&owner) {
+            return Ok(Type::Dyn);
+        }
+        if owner.kind() == SyntaxKind::VariableDeclaration
+            && owner.type_().is_nil()
+            && !self.planned_local_storage.is_empty()
+            && parameter_abi::is_javascript(owner)
+        {
+            let symbol = self.symbol(node);
+            if self.planned_local_storage.get(&symbol) == Some(&Type::Dyn) {
+                return Ok(Type::Dyn);
+            }
+        }
+        let mut ty = self.storage_type_inner(node)?;
+        if let Type::Func {
+            params,
+            rest: false,
+            ..
+        } = &mut ty
+            && owner.kind() == SyntaxKind::VariableDeclaration
+            && owner.parent().flags().intersects(NodeFlags::CONST)
+            && parameter_abi::is_javascript(owner)
+            && self.declared(owner).is_none()
+            && !owner.initializer().is_nil()
+        {
+            let function = receivers::reference_node(owner.initializer());
+            if matches!(
+                function.kind(),
+                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+            ) {
+                for (param, slot) in receivers::parameters(function).into_iter().zip(params) {
+                    let symbol = self.parameter_symbol(param);
+                    if symbol != 0
+                        && self.js_absence_parameters.contains(&symbol)
+                        && param.initializer().is_nil()
+                        && param.dot_dot_dot_token().is_nil()
+                        && !self.optional_storage(slot)
+                    {
+                        *slot = self.undefined_storage_type(slot.clone(), param)?;
+                    }
+                }
+            }
+        }
+        let ty = match self.reassigned.cleared.get(&owner).copied() {
+            Some(missing) => self.nullable_storage(node, ty, missing),
+            None => ty,
+        };
+        if node.parent().kind() == SyntaxKind::FunctionDeclaration
+            && parameter_abi::is_javascript(node)
+            && let Type::Func {
+                mut params,
+                ret,
+                rest,
+            } = ty
+        {
+            for (param, slot) in node.parent().parameters().into_iter().zip(&mut params) {
+                let symbol = self.parameter_symbol(param);
+                let flag = self.javascript_flag_parameter(param, slot);
+                if flag {
+                    self.flag_parameters.insert(symbol);
+                }
+                if flag
+                    || (symbol != 0
+                        && matches!(slot, Type::Union { .. })
+                        && self.js_parameter_types.get(&symbol) == Some(&Type::Dyn))
+                {
+                    *slot = Type::Dyn;
+                }
+            }
+            // Multiple JSDoc return tags do not provide a single return
+            // contract. A local JS function can return the actual values.
+            let decl = node.parent();
+            let file = source_frontend::prelude::get_source_file_of_node(decl);
+            let start = decl.pos().max(0) as usize;
+            let end =
+                source_frontend::prelude::get_token_pos_of_node(decl, file, false).max(0) as usize;
+            let text = source_frontend::prelude::source_file_text(file);
+            let ambiguous = text.get(start..end).is_some_and(|comment| {
+                comment.rsplit_once("/**").is_some_and(|(_, doc)| {
+                    doc.split_whitespace()
+                        .filter(|token| matches!(*token, "@returns" | "@return"))
+                        .count()
+                        > 1
+                })
+            });
+            let ret = if ambiguous || self.returns_rebound_collection(decl) {
+                Box::new(Type::Dyn)
+            } else {
+                ret
+            };
+            return Ok(Type::Func { params, ret, rest });
+        }
+        Ok(ty)
+    }
+
+    /// `ty` for a variable that is also cleared, whatever its initializer alone
+    /// would need.
+    pub(super) fn nullable_type(&mut self, ty: Type, missing: TypeFlags) -> Type {
+        let mut arms = match ty {
+            Type::Dyn => return ty,
+            Type::Union { union_id } => self.unions[union_id].arms.clone(),
+            other => vec![other],
+        };
+        if missing.intersects(TypeFlags::NULL) {
+            arms.push(Type::Null);
+        }
+        if missing.intersects(TypeFlags::UNDEFINED) {
+            arms.push(Type::Undefined);
+        }
+        self.intern_union(arms).unwrap_or(Type::Dyn)
+    }
+
+    fn nullable_storage(&mut self, node: Node, ty: Type, missing: TypeFlags) -> Type {
+        let storage = self.nullable_type(ty.clone(), missing);
+        let symbol = self.symbol(node);
+        for slot in [
+            self.var_types.get_mut(&symbol),
+            self.module_vars.get_mut(&symbol),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if *slot == ty {
+                *slot = storage.clone();
+            }
+        }
+        storage
+    }
+
+    fn optional_dictionary_slot(&mut self, binding: Node, initial: Node) -> bool {
+        if initial.kind() != SyntaxKind::ElementAccessExpression
+            || !self.argument_may_be_absent(initial, &mut HashSet::new())
+        {
+            return false;
+        }
+        let source = self.checker.get_type_at_location(initial.expression());
+        let Some(Type::Record { shape_id }) = self.type_id(source) else {
+            return false;
+        };
+        let Ok(slot @ (Type::String | Type::F64 | Type::Bool)) = self.ty(binding) else {
+            return false;
+        };
+        self.records[shape_id].index_value.as_ref() == Some(&slot)
+    }
+
+    fn storage_type_inner(&mut self, node: Node) -> Result<Type, String> {
+        // `let stops = new Set([max]); stops = [...stops]`: the checker keeps
+        // calling it a Set, so the slot is erased and reads are not narrowed.
+        // The same holds for what a function returning it hands to its caller.
+        if node.kind() == SyntaxKind::Identifier
+            && node.parent().kind() == SyntaxKind::VariableDeclaration
+            && node.parent().type_().is_nil()
+            && parameter_abi::is_javascript(node.parent())
+        {
+            let symbol = self.symbol(node);
+            let constant = node.parent().parent().flags().intersects(NodeFlags::CONST);
+            if self.rebound_collection_result_call(node.parent().initializer())
+                || (!constant
+                    && self.javascript_rebound_collection(
+                        node.parent().parent().parent().parent(),
+                        node,
+                        symbol,
+                        node.parent().initializer(),
+                    ))
+            {
+                self.native_dynamic_values.insert(symbol);
+                self.rebound_collections.insert(symbol);
+                return Ok(Type::Dyn);
+            }
+        }
+        // `const proto = X.prototype` holds the prototype object, which the
+        // checker calls an instance of X.
+        if node.kind() == SyntaxKind::Identifier
+            && node.parent().kind() == SyntaxKind::VariableDeclaration
+            && node.parent().name() == node
+            && node.parent().type_().is_nil()
+            && !node.parent().initializer().is_nil()
+        {
+            let initializer = primitives::primitive_source(node.parent().initializer());
+            if self.class_prototype_owner(initializer).is_some() {
+                let symbol = self.symbol(node);
+                self.native_dynamic_values.insert(symbol);
+                self.rebound_collections.insert(symbol);
+                return Ok(Type::Dyn);
+            }
+        }
+        if node.parent().kind() == SyntaxKind::VariableDeclaration
+            && self.guarded_class_initializer(node.parent())
+        {
+            return Ok(Type::Dyn);
+        }
         if node.parent().kind() == SyntaxKind::VariableDeclaration
             && parameter_abi::is_javascript(node)
             && !node.parent().initializer().is_nil()
@@ -1085,7 +1410,7 @@ impl Lowerer<'_> {
         }
         if node.parent().kind() == SyntaxKind::VariableDeclaration
             && (self.empty_object_dictionary(node.parent())
-                || self.javascript_null_dictionary(node.parent().initializer()))
+                || self.javascript_prototype_literal(node.parent().initializer()))
         {
             return Ok(Type::Dyn);
         }
@@ -1243,6 +1568,7 @@ impl Lowerer<'_> {
                 (initializer.is_nil() || function_scoped)
                     && self.javascript_slot_classes(
                         node.parent().parent().parent().parent(),
+                        node,
                         symbol,
                         initializer,
                     ) > 1
@@ -1278,10 +1604,29 @@ impl Lowerer<'_> {
             }
         }
         if node.parent().kind() == SyntaxKind::VariableDeclaration {
+            let initializer = node.parent().initializer();
+            if !initializer.is_nil()
+                && self
+                    .error_prototype_owner(primitives::primitive_source(initializer))
+                    .is_some()
+            {
+                // The checker types `Error.prototype` as an error instance, but
+                // the value is an ordinary object: reads through the binding
+                // must not require an instance.
+                self.var_types.insert(symbol, Type::Dyn);
+                self.native_dynamic_values.insert(symbol);
+                return Ok(Type::Dyn);
+            }
+        }
+        if node.parent().kind() == SyntaxKind::VariableDeclaration {
             let initializer = receivers::reference_node(node.parent().initializer());
-            if !initializer.is_nil() && initializer.kind() == SyntaxKind::ThisKeyword
+            if !initializer.is_nil()
+                && initializer.kind() == SyntaxKind::ThisKeyword
                 && parameter_abi::is_javascript(node)
-                && self.instance_this.as_ref().is_none_or(|local| local.r#type == Type::Dyn)
+                && self
+                    .instance_this
+                    .as_ref()
+                    .is_none_or(|local| local.r#type == Type::Dyn)
                 && matches!(self.ty(initializer), Ok(Type::Record { .. }))
             {
                 // A prototype method may receive a callable as this. A
@@ -1314,8 +1659,15 @@ impl Lowerer<'_> {
                 && parameter_abi::is_javascript(node)
                 && matches!(self.ty(initializer), Ok(Type::Object { .. }))
                 && {
-                    let property = self.checker.get_symbol_at_location(initializer.name(), false);
-                    property.0 != 0 && self.checker.sym(property).flags.intersects(SymbolFlags::ACCESSOR)
+                    let property = self
+                        .checker
+                        .get_symbol_at_location(initializer.name(), false);
+                    property.0 != 0
+                        && self
+                            .checker
+                            .sym(property)
+                            .flags
+                            .intersects(SymbolFlags::ACCESSOR)
                 }
             {
                 // A getter reads live state. A local used for an instanceof
@@ -1328,14 +1680,17 @@ impl Lowerer<'_> {
                 && initializer.kind() == SyntaxKind::PropertyAccessExpression
                 && initializer.expression().kind() == SyntaxKind::ThisKeyword
                 && parameter_abi::is_javascript(node)
-                && let Some(Type::Object { class_name }) = self.instance_this.as_ref().map(|local| &local.r#type)
+                && let Some(Type::Object { class_name }) =
+                    self.instance_this.as_ref().map(|local| &local.r#type)
                 && self.field_type(class_name, initializer.name().text()) == Some(Type::Dyn)
                 && matches!(self.ty(initializer), Ok(Type::Array { elem }) if matches!(*elem, Type::Object { .. }))
             {
                 // A mutable JS stack may be initialized with one subclass
                 // and later contain siblings. Preserve the field's actual
                 // array instead of creating a view restricted to the seed.
-                let ty = Type::Array { elem: Box::new(Type::Dyn) };
+                let ty = Type::Array {
+                    elem: Box::new(Type::Dyn),
+                };
                 self.var_types.insert(symbol, ty.clone());
                 return Ok(ty);
             }
@@ -1556,7 +1911,12 @@ impl Lowerer<'_> {
                 // runtime class identity when reserving the variable cell so
                 // constructor lowering does not have to coerce the object into
                 // that unrelated record layout.
-                let storage = Type::Object { class_name };
+                let storage = if self.class_may_replace_instance(&class_name) {
+                    self.native_dynamic_values.insert(symbol);
+                    Type::Dyn
+                } else {
+                    Type::Object { class_name }
+                };
                 self.var_types.entry(symbol).or_insert(storage.clone());
                 if declaration.parent().parent().parent().kind() == SyntaxKind::SourceFile {
                     self.module_vars.entry(symbol).or_insert(storage.clone());
@@ -1705,10 +2065,12 @@ impl Lowerer<'_> {
                     return Ok(storage);
                 }
             }
-            if declaration.type_().is_nil() && optional_access::is_access(initial) {
+            if optional_access::is_access(initial)
+                && (declaration.type_().is_nil() || self.optional_dictionary_slot(node, initial))
+            {
                 // An optional index lookup can be absent even when the checker
-                // omits undefined under noUncheckedIndexedAccess=false. Reserve
-                // this layout before module cells and closures are allocated.
+                // omits undefined under noUncheckedIndexedAccess=false. A scalar
+                // annotation on the binding does not establish key presence.
                 let value = self.ty(initial)?;
                 let storage = self.optional_result_type(value, initial)?;
                 self.var_types.entry(symbol).or_insert(storage.clone());
@@ -1738,6 +2100,22 @@ impl Lowerer<'_> {
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
             ) {
                 let source = self.checker.get_type_at_location(initial.expression());
+                if declaration.type_().is_nil()
+                    && initial.kind() == SyntaxKind::PropertyAccessExpression
+                    && let Some(Type::Object { class_name }) = self.type_id(source)
+                    && let Some(storage @ Type::Union { union_id }) =
+                        self.field_type(&class_name, initial.name().text())
+                    && self.unions[union_id].arms.contains(&Type::Undefined)
+                    && self.unions[union_id]
+                        .arms
+                        .iter()
+                        .any(|arm| matches!(arm, Type::Func { .. }))
+                {
+                    // A definite-assignment assertion does not initialize a
+                    // callback. Snapshot the live field tag as well as its value.
+                    self.var_types.insert(symbol, storage.clone());
+                    return Ok(storage);
+                }
                 if declaration.type_().is_nil()
                     && self.standard_callable_type(source).is_none()
                     && matches!(self.type_id(source), Some(Type::Func { .. }))
@@ -1822,7 +2200,9 @@ impl Lowerer<'_> {
                     // Reserve the true lookup layout before module storage and
                     // function captures are allocated; checker inference may
                     // omit undefined or narrow after a preceding property write.
-                    let storage = if declaration.type_().is_nil() {
+                    let storage = if declaration.type_().is_nil()
+                        || self.optional_dictionary_slot(node, initial)
+                    {
                         self.undefined_storage_type(value, initial)?
                     } else {
                         self.ty(node)?
@@ -1848,6 +2228,41 @@ impl Lowerer<'_> {
             return Ok(binding.r#type.clone());
         }
         let ty = self.ty(node)?;
+        // A fixed contextual signature pads omitted arguments with undefined.
+        // Keep the closure's rest vector in immutable bindings so calls and
+        // inferred aliases preserve the actual argument count.
+        let declaration = node.parent();
+        if let Type::Func {
+            params,
+            ret,
+            rest: false,
+        } = &ty
+            && params
+                .last()
+                .is_some_and(|slot| *slot == Type::Dyn || self.optional_storage(slot))
+            && declaration.kind() == SyntaxKind::VariableDeclaration
+            && declaration.parent().flags().intersects(NodeFlags::CONST)
+            && !declaration.type_().is_nil()
+            && !declaration.initializer().is_nil()
+        {
+            let function = receivers::reference_node(declaration.initializer());
+            if matches!(
+                function.kind(),
+                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+            ) && let [param] = receivers::parameters(function).as_slice()
+                && !param.dot_dot_dot_token().is_nil()
+                && param.name().kind() == SyntaxKind::Identifier
+                && param.type_().is_nil()
+            {
+                return Ok(Type::Func {
+                    params: vec![Type::Array {
+                        elem: Box::new(Type::Dyn),
+                    }],
+                    ret: ret.clone(),
+                    rest: true,
+                });
+            }
+        }
         if matches!(ty, Type::Dyn | Type::Null | Type::Undefined)
             && node.parent().kind() == SyntaxKind::VariableDeclaration
             && !node.parent().initializer().is_nil()

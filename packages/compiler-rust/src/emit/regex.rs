@@ -65,10 +65,45 @@ pub(super) fn expression(
         Expr::RegexLit { pattern, flags, .. } => {
             format!("runtime::regex_new({pattern:?}, {flags:?})")
         }
+        Expr::LibCall { r#fn, args, .. } if r#fn == "regex.new" && args[0].ty() == Type::Regex => {
+            let flags = args
+                .get(1)
+                .map(|arg| expr(arg, function, module))
+                .unwrap_or_else(|| "runtime::regex_flags(&pattern)".into());
+            format!(
+                "{{ let pattern = {}; let flags = {flags}; runtime::regex_new(&runtime::regex_source(&pattern), &flags) }}",
+                expr(&args[0], function, module)
+            )
+        }
         Expr::LibCall { r#fn, args, .. } if r#fn == "regex.new" => format!(
             "{{ let pattern = {}; let flags = {}; runtime::regex_new(&runtime::JsString::from(pattern), &flags) }}",
             expr(&args[0], function, module),
             expr(&args[1], function, module)
+        ),
+        Expr::LibCall { r#fn, args, .. }
+            if matches!(r#fn.as_str(), "regex.constructValues" | "regex.callValues") =>
+        {
+            let construct = r#fn == "regex.constructValues";
+            let values = args
+                .iter()
+                .map(|arg| expr(arg, function, module))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "{{ let NativeValue::Regex(regex) = native_regex_construct(vec![{values}], {construct}) else {{ unreachable!() }}; regex }}"
+            )
+        }
+        Expr::LibCall { r#fn, args, .. } if r#fn == "string.search" => format!(
+            "{{ let text = {}; let pattern = {}; let NativeValue::Regex(regex) = native_regex_construct(vec![pattern], false) else {{ unreachable!() }}; runtime::regex_search(&text, &regex) }}",
+            expr(&args[0], function, module),
+            expr(&args[1], function, module)
+        ),
+        Expr::LibCall { r#fn, args, .. } if r#fn == "string.replaceCallback" => format!(
+            "native_value_string(native_string_replace_call(NativeValue::String({}), vec![{}, {}], {}))",
+            expr(&args[0], function, module),
+            expr(&args[1], function, module),
+            expr(&args[2], function, module),
+            expr(&args[3], function, module)
         ),
         Expr::LibCall { r#fn, args, .. } if r#fn == "regex.replaceCaptures" => format!(
             "{{ let subject = {}; let regex = {}; let callback = {}; let require_global = {}; runtime::regex_replace_captures(&subject, &regex, require_global, |matched| {{ let mut args = vec![NativeValue::String(matched.matched)]; args.extend(matched.captures.into_iter().map(|value| value.map(NativeValue::String).unwrap_or(NativeValue::Undefined))); args.push(NativeValue::Number(matched.offset as f64)); args.push(NativeValue::String(matched.input)); if let Some(groups) = matched.groups {{ args.push(NativeValue::Object(runtime::Gc::new(NativeMap {{ null_prototype: true, symbol_properties: None, entries: groups.into_iter().map(|(key, value)| (key, value.map(NativeValue::String).unwrap_or(NativeValue::Undefined))).collect(), hash_index: NativeHashIndex::default() }}))); }} native_value_string(native_value_call(callback.clone(), args, \"replacement\")) }}) }}",
@@ -140,11 +175,16 @@ pub(super) fn expression(
                             string_tag,
                             undefined_tag,
                         } = layout;
-                        format!("runtime::regex_split_into(&subject, &regex, limit, |piece| match piece {{ Some(text) => U{capture}::V{string_tag}(text), None => U{capture}::V{undefined_tag}(()), }})")
+                        format!(
+                            "runtime::regex_split_into(&subject, &regex, limit, |piece| match piece {{ Some(text) => U{capture}::V{string_tag}(text), None => U{capture}::V{undefined_tag}(()), }})"
+                        )
                     } else {
                         "runtime::regex_split(&subject, &regex, limit)".to_owned()
                     };
-                    format!("{{ let subject = {receiver}; let regex = {}; let limit = {limit}; {split} }}", arg.unwrap())
+                    format!(
+                        "{{ let subject = {receiver}; let regex = {}; let limit = {limit}; {split} }}",
+                        arg.unwrap()
+                    )
                 }
                 "replace" | "replaceAll" => {
                     let replacement = expr(&args[1], function, module);

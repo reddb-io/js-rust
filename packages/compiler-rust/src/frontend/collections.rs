@@ -486,7 +486,7 @@ impl Lowerer<'_> {
         }) {
             return None;
         }
-        let args = self.checker.get_type_arguments(id).to_vec();
+        let args = self.generic_arguments(id);
         if args.len() != 2 {
             return None;
         }
@@ -772,7 +772,7 @@ impl Lowerer<'_> {
             } else {
                 self.coerce(
                     Expr::UnitLit {
-                        unit: "undefined".into(),
+                        unit: "undefined",
                         r#type: Type::Undefined,
                         loc: self.loc(node),
                     },
@@ -785,7 +785,7 @@ impl Lowerer<'_> {
             } else {
                 self.coerce(
                     Expr::UnitLit {
-                        unit: "undefined".into(),
+                        unit: "undefined",
                         r#type: Type::Undefined,
                         loc: self.loc(node),
                     },
@@ -942,7 +942,6 @@ impl Lowerer<'_> {
                     },
                 )
             }
-            // IR set returns void; JavaScript chaining remains explicitly refused.
             "set" => (vec![*key, *value], Type::Void),
             "clear" => (vec![], Type::Void),
             _ => return Err(self.refuse(node, "Map method is not ported")),
@@ -950,6 +949,14 @@ impl Lowerer<'_> {
         if types.len() != arguments.len() {
             return Err(self.refuse(node, "Map method arity is not ported"));
         }
+        // `set` returns its Map. Read the receiver once when that is used.
+        let mut stmts = Vec::new();
+        let chained = method == "set" && self.call_result_used(node);
+        let receiver = if chained {
+            self.update_temp(receiver, &mut stmts, node)
+        } else {
+            receiver
+        };
         // The Map's key/value view is exact: a literal lowered to its own
         // complete layout (`this.#snapshots.set(hash, { request, ... })` in
         // undici's recorder) is projected onto the stored value record.
@@ -965,7 +972,8 @@ impl Lowerer<'_> {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Expr::MapIntrinsic {
+        let returned = chained.then(|| receiver.clone());
+        let value = Expr::MapIntrinsic {
             method: match method {
                 "entries" => "entriesToArray".into(),
                 "keys" => "keysToArray".into(),
@@ -976,7 +984,51 @@ impl Lowerer<'_> {
             args,
             r#type: result,
             loc: self.loc(node),
+        };
+        let Some(returned) = returned else {
+            return Ok(value);
+        };
+        stmts.push(Stmt::Expression {
+            expr: value,
+            loc: self.loc(node),
+        });
+        Ok(Expr::Sequence {
+            stmts,
+            r#type: returned.ty(),
+            result: Box::new(returned),
+            loc: self.loc(node),
         })
+    }
+
+    /// Whether anything can observe the value a call returns.
+    fn call_result_used(&self, call: Node) -> bool {
+        let mut child = call;
+        loop {
+            let parent = child.parent();
+            match parent.kind() {
+                SyntaxKind::ExpressionStatement | SyntaxKind::VoidExpression => return false,
+
+                SyntaxKind::ParenthesizedExpression => {}
+
+                SyntaxKind::BinaryExpression
+                    if parent.operator_token().kind() == SyntaxKind::CommaToken
+                        && parent.left() == child =>
+                {
+                    return false;
+                }
+                SyntaxKind::BinaryExpression
+                    if parent.right() == child
+                        && matches!(
+                            parent.operator_token().kind(),
+                            SyntaxKind::CommaToken
+                                | SyntaxKind::AmpersandAmpersandToken
+                                | SyntaxKind::BarBarToken
+                                | SyntaxKind::QuestionQuestionToken
+                        ) => {}
+                _ => return true,
+            }
+            child = parent;
+        }
     }
 
     pub(super) fn dictionary_get(
@@ -1097,8 +1149,10 @@ impl Lowerer<'_> {
         while receiver.kind() == SyntaxKind::ParenthesizedExpression {
             receiver = receiver.expression();
         }
-        if matches!(receiver.kind(), SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression)
-            && let Ok(Type::Record { shape_id }) = self.ty(receiver)
+        if matches!(
+            receiver.kind(),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+        ) && let Ok(Type::Record { shape_id }) = self.ty(receiver)
             && self.records[shape_id].index_value.is_some()
             && self.records[shape_id].fields.is_empty()
             && let Ok(Type::Record { shape_id: source }) = self.ty(receiver.expression())
@@ -1117,6 +1171,25 @@ impl Lowerer<'_> {
 
     pub(super) fn dictionary_set_value(&mut self, node: Node, obj: Expr) -> Result<Stmt, String> {
         let member = node.left();
+        if let Type::Object { class_name } = obj.ty()
+            && member.kind() == SyntaxKind::ElementAccessExpression
+            && self.byte_subclass_element(&class_name, member.argument_expression())
+        {
+            let object = self.coerce(obj, Type::Dyn, member.expression())?;
+            let key = self.dynamic_property_key_expression(member.argument_expression())?;
+            return self.dynamic_property_set(node, object, key);
+        }
+        // `schema[marker] = ...` (@smithy/core memoizes on its tuple schema):
+        // a symbol names an own property of the array, never an element.
+        if matches!(obj.ty(), Type::Array { .. })
+            && member.kind() == SyntaxKind::ElementAccessExpression
+            && parameter_abi::is_javascript(node)
+            && self.ty(member.argument_expression()).ok() == Some(Type::Symbol)
+        {
+            let object = self.coerce(obj, Type::Dyn, member.expression())?;
+            let key = self.dynamic_property_key_expression(member.argument_expression())?;
+            return self.dynamic_property_set(node, object, key);
+        }
         if let Type::Object { class_name } = obj.ty()
             && let Some(field) = self.literal_property_key(member.argument_expression())
         {
@@ -1185,7 +1258,9 @@ impl Lowerer<'_> {
                 // A typed object key may run user code during ToPropertyKey.
                 // Reject it before a cast can erase its conversion hooks.
                 let argument = member.argument_expression();
-                let source = self.checker.get_type_at_location(primitives::primitive_source(argument));
+                let source = self
+                    .checker
+                    .get_type_at_location(primitives::primitive_source(argument));
                 if self.checker.ty(source).flags.intersects(TypeFlags::OBJECT) {
                     return Err(self.refuse(
                         argument,
@@ -1217,18 +1292,27 @@ impl Lowerer<'_> {
         {
             let owner = self.expression(prototype.expression())?;
             let owner = self.coerce(owner, Type::Dyn, prototype.expression())?;
-            let prototype = self.dynamic_get(prototype, owner, Expr::StrLit {
-                value: "prototype".into(), r#type: Type::String, loc: self.loc(prototype),
-            });
-            let key = self.dynamic_property_key_expression(member.argument_expression())?;
+            let prototype = self.dynamic_get(
+                prototype,
+                owner,
+                Expr::StrLit {
+                    value: "prototype".into(),
+                    r#type: Type::String,
+                    loc: self.loc(prototype),
+                },
+            );
+            let key = self.dynamic_read_key_expression(member.argument_expression())?;
             return self.dynamic_property_set(node, prototype, key);
         }
-        if matches!(obj.ty(), Type::Object { .. } | Type::Classval { .. }) && parameter_abi::is_javascript(node) {
+        if matches!(obj.ty(), Type::Object { .. } | Type::Classval { .. })
+            && parameter_abi::is_javascript(node)
+        {
             // `this[consoleMap[i].n] = _consoleFunc(...)` (OpenTelemetry's
             // DiagConsoleLogger constructor): a JavaScript instance gains own
-            // properties under computed names.
+            // properties under computed names. An untyped key may turn out to
+            // be a symbol.
             let obj = self.coerce(obj, Type::Dyn, member)?;
-            let key = self.dynamic_property_key_expression(member.argument_expression())?;
+            let key = self.dynamic_read_key_expression(member.argument_expression())?;
             return self.dynamic_property_set(node, obj, key);
         }
         let Type::Record { shape_id } = obj.ty() else {
@@ -1250,7 +1334,7 @@ impl Lowerer<'_> {
             let name = self.literal_property_key(member.argument_expression());
             if name.is_none()
                 && !self.records[shape_id].tuple
-                && !self.callables.contains_key(&shape_id)
+                && (!self.callables.contains_key(&shape_id) || parameter_abi::is_javascript(node))
             {
                 // A computed key may name either an existing field or a fresh
                 // expando. Ordinary records share one owning property store,

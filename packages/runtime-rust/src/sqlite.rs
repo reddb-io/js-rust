@@ -461,7 +461,7 @@ pub type JsSqliteStmt = Gc<SqliteStmtData>;
 /// `readonly` wins over both, exactly as the island facade computes flags.
 pub fn sqlite_db_open(filename: &JsString, readonly: bool, readwrite: bool, create: bool, safe_integers: bool) -> JsSqliteDb {
     let flags = if readonly { 1.0 } else { f64::from(u8::from(readwrite) * 2 + u8::from(create) * 4) };
-    let name: &str = filename.as_ref();
+    let name: &str = filename;
     let id = sqlite_open(if name.is_empty() { ":memory:" } else { name }, flags);
     Gc::new(SqliteDbData { id, safe_integers, statements: HashMap::new() })
 }
@@ -486,12 +486,12 @@ pub fn sqlite_db_close(db: &JsSqliteDb) {
 
 /// `db.exec(sql)` with no bindings: every statement in the text.
 pub fn sqlite_db_exec(db: &JsSqliteDb, sql: &JsString) {
-    sqlite_exec(sqlite_db_id(db), sql.as_ref());
+    sqlite_exec(sqlite_db_id(db), sql);
 }
 
 /// `db.run(sql, ...bindings)`: (changes, lastInsertRowid).
 pub fn sqlite_db_run(db: &JsSqliteDb, sql: &JsString, params: &SqliteParams) -> (f64, i64) {
-    sqlite_run(sqlite_db_id(db), sql.as_ref(), params)
+    sqlite_run(sqlite_db_id(db), sql, params)
 }
 
 fn sqlite_statement_new(db: &JsSqliteDb, sql: &str) -> JsSqliteStmt {
@@ -501,7 +501,7 @@ fn sqlite_statement_new(db: &JsSqliteDb, sql: &str) -> JsSqliteStmt {
 
 /// `db.query(sql)`: one statement per SQL text for the database's lifetime.
 pub fn sqlite_db_query(db: &JsSqliteDb, sql: &JsString) -> JsSqliteStmt {
-    let text: &str = sql.as_ref();
+    let text: &str = sql;
     if let Some(statement) = db.with(|data| data.statements.get(text).cloned()) {
         return statement;
     }
@@ -514,7 +514,7 @@ pub fn sqlite_db_query(db: &JsSqliteDb, sql: &JsString) -> JsSqliteStmt {
 
 /// `db.prepare(sql)`: a fresh, uncached statement.
 pub fn sqlite_db_prepare(db: &JsSqliteDb, sql: &JsString) -> JsSqliteStmt {
-    let text: &str = sql.as_ref();
+    let text: &str = sql;
     sqlite_columns(sqlite_db_id(db), text);
     sqlite_statement_new(db, text)
 }

@@ -45,28 +45,28 @@ pub(super) fn expression(
             },
         );
         if r#async {
-            format!("runtime::async_generator_return(&generator, {input})")
+            format!("runtime::async_generator_return(&generator, {input}")
         } else {
-            format!("runtime::generator_return(&generator, {input})")
+            format!("runtime::generator_return(&generator, {input}")
         }
     } else {
         let input = input.expect("generator next input");
         if r#async {
-            format!("runtime::async_generator_next(&generator, {input})")
+            format!("runtime::async_generator_next(&generator, {input}")
         } else {
-            format!("runtime::generator_next(&generator, {input})")
+            format!("runtime::generator_next(&generator, {input}")
         }
     };
-    let iterator_result = "|value: NativeValue, done: bool| NativeValue::Object(runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: vec![(runtime::string(\"value\"), value), (runtime::string(\"done\"), NativeValue::Boolean(done))], hash_index: NativeHashIndex::default() }))";
-    if r#async {
-        Some(format!(
-            "{{ let generator = {generator}; let source = {call}; let result = runtime::promise_new(); let continuation = result.clone(); runtime::promise_then(&source, Box::new(move |outcome| {{ match outcome {{ Ok(step) => {{ let iterator_result = {iterator_result}; let value = match step {{ runtime::AsyncGeneratorStep::Yielded(value) => iterator_result({yielded}, false), runtime::AsyncGeneratorStep::Returned(value) => iterator_result({returned}, true) }}; let _ = runtime::promise_fulfill(&continuation, value); }}, Err(reason) => {{ let _ = runtime::promise_reject(&continuation, reason); }} }} }})); result }}"
-        ))
+    let call = if r#async {
+        format!(
+            "{call}, |step| match step {{ runtime::AsyncGeneratorStep::Yielded(value) => native_iterator_result({yielded}, false), runtime::AsyncGeneratorStep::Returned(value) => native_iterator_result({returned}, true) }})"
+        )
     } else {
-        Some(format!(
-            "{{ let generator = {generator}; let iterator_result = {iterator_result}; match {call} {{ runtime::GeneratorStep::Yielded(value) => iterator_result({yielded}, false), runtime::GeneratorStep::Returned(value) => iterator_result({returned}, true) }} }}"
-        ))
-    }
+        format!(
+            "match {call}) {{ runtime::GeneratorStep::Yielded(value) => native_iterator_result({yielded}, false), runtime::GeneratorStep::Returned(value) => native_iterator_result({returned}, true) }}"
+        )
+    };
+    Some(format!("{{ let generator = {generator}; {call} }}"))
 }
 
 fn contains_yield_expr(value: &Expr) -> bool {
@@ -116,11 +116,7 @@ fn statement_has_yield(stmt: &Stmt) -> bool {
         }
         Stmt::Throw { value, .. }
         | Stmt::Assign { value, .. }
-        | Stmt::RecordSet {
-            obj: value,
-            value: _,
-            ..
-        } => found |= contains_yield_expr(value),
+        | Stmt::RecordSet { obj: value, .. } => found |= contains_yield_expr(value),
         Stmt::TryCatch {
             try_body,
             catch_body,
@@ -196,11 +192,7 @@ pub(super) fn statement_has_await(stmt: &Stmt) -> bool {
         }
         Stmt::Throw { value, .. }
         | Stmt::Assign { value, .. }
-        | Stmt::RecordSet {
-            obj: value,
-            value: _,
-            ..
-        } => found |= contains_await_expr(value),
+        | Stmt::RecordSet { obj: value, .. } => found |= contains_await_expr(value),
         Stmt::TryCatch {
             try_body,
             catch_body,
@@ -353,7 +345,10 @@ fn normalize_body(
                         || !matches!(catch.last(), Some(Stmt::Throw { .. }))
                         || catch.iter().any(statement_has_yield)
                         || catch.iter().any(statement_has_await))
-                    && try_body.iter().chain(catch).chain(finally_body.iter().flatten())
+                    && try_body
+                        .iter()
+                        .chain(catch)
+                        .chain(finally_body.iter().flatten())
                         .any(|s| statement_has_yield(s) || statement_has_await(s))
                 {
                     *try_body = vec![Stmt::TryCatch {
@@ -654,7 +649,11 @@ pub(super) fn unsupported_reason(function: &Function) -> String {
                 continue;
             }
             let here = format!("{path}[{index}]");
-            let operation = if statement_has_yield(stmt) { "yield" } else { "await" };
+            let operation = if statement_has_yield(stmt) {
+                "yield"
+            } else {
+                "await"
+            };
             match stmt {
                 Stmt::If {
                     cond, then, else_, ..
@@ -956,10 +955,11 @@ fn body_generator_type(function: &Function, module: &Emission<'_>) -> String {
 }
 
 fn helper_parameters(active: &[String], function: &Function, module: &Emission<'_>) -> String {
-    let receiver = function
-        .reads_receiver()
-        .then_some(", native_this: NativeValue")
-        .unwrap_or_default();
+    let receiver = if function.reads_receiver() {
+        ", native_this: NativeValue"
+    } else {
+        Default::default()
+    };
     // Continuation helpers are `fn` items: a generator closure's captured
     // cells (`log.push(...)` after `yield*`) are threaded through explicitly.
     let captures = function
@@ -1003,10 +1003,11 @@ fn helper_parameters(active: &[String], function: &Function, module: &Emission<'
     )
 }
 fn helper_arguments(active: &[String], function: &Function) -> String {
-    let receiver = function
-        .reads_receiver()
-        .then_some(", native_this.clone()")
-        .unwrap_or_default();
+    let receiver = if function.reads_receiver() {
+        ", native_this.clone()"
+    } else {
+        Default::default()
+    };
     let captures = function
         .captures
         .iter()
@@ -1046,17 +1047,82 @@ fn yield_star_resume_input(function: &Function, next_type: &Type) -> &'static st
     }
 }
 
+/// Binds what a suspended async generator waits for: a promise, or the iterator
+/// behind a `yield*`, which takes over the requests until it completes.
+fn await_start(
+    value: &Expr,
+    function: &Function,
+    module: &Emission<'_>,
+    output: &mut String,
+) -> &'static str {
+    let Expr::LibCall { r#fn, args, .. } = value else {
+        output.push_str(&format!(
+            "let sc_awaited = {};\n",
+            expr(value, function, module)
+        ));
+        return "runtime::async_generator_await(sc_awaited)";
+    };
+    if r#fn != "asyncGenerator.delegate" {
+        output.push_str(&format!(
+            "let sc_awaited = {};\n",
+            expr(value, function, module)
+        ));
+        return "runtime::async_generator_await(sc_awaited)";
+    }
+    let channels = function.generator.as_ref().expect("generator channels");
+    let into = |ty: &Type| {
+        if matches!(ty, Type::Void | Type::Undefined) {
+            "|value: NativeValue| { let _ = value; }".into()
+        } else {
+            format!(
+                "|value: NativeValue| {}",
+                values::checked_value(ty, "value", module)
+            )
+        }
+    };
+    let from = |ty: &Type| {
+        if matches!(ty, Type::Void | Type::Undefined) {
+            "|(): ()| NativeValue::Undefined".into()
+        } else {
+            format!(
+                "|value: {}| {}",
+                rust_type(ty.clone(), module),
+                values::box_value(ty, "value", module)
+            )
+        }
+    };
+    output.push_str(&format!(
+        "let sc_awaited = native_async_delegate({}, {}, {}, {}, {});\n",
+        expr(&args[0], function, module),
+        into(&channels.yield_type),
+        into(&function.return_type),
+        from(&function.return_type),
+        from(&channels.next_type),
+    ));
+    "runtime::AsyncGeneratorYield::Delegate(sc_awaited)"
+}
+
+/// The statements to emit after a delegate or handler and their owning scope.
+struct SequenceTail<'a, 'm> {
+    remaining: &'a [Stmt],
+    function: &'a Function,
+    module: &'a Emission<'m>,
+}
+
 fn yield_star_sequence(
     generator: &Expr,
     binding: Option<YieldStarBinding<'_>>,
-    remaining: &[Stmt],
-    function: &Function,
-    module: &Emission<'_>,
+    tail: SequenceTail<'_, '_>,
     output: &mut String,
     active: &mut Vec<String>,
     completion: Completion,
     next_helper: &mut usize,
 ) {
+    let SequenceTail {
+        remaining,
+        function,
+        module,
+    } = tail;
     let Type::Generator {
         r#async: false,
         yield_type,
@@ -1201,17 +1267,19 @@ fn yield_star_sequence(
     ));
 }
 
-#[allow(clippy::too_many_arguments)]
 fn yield_star_push_sequence(
     expression: &Expr,
-    remaining: &[Stmt],
-    function: &Function,
-    module: &Emission<'_>,
+    tail: SequenceTail<'_, '_>,
     output: &mut String,
-    active: &mut Vec<String>,
+    active: &[String],
     completion: Completion,
     next_helper: &mut usize,
 ) -> bool {
+    let SequenceTail {
+        remaining,
+        function,
+        module,
+    } = tail;
     let Expr::ArrayIntrinsic {
         receiver,
         method,
@@ -1318,8 +1386,8 @@ fn yield_star_push_sequence(
         function,
         module,
         output,
-        &mut active.clone(),
-        completion.clone(),
+        &mut active.to_vec(),
+        completion,
         next_helper,
     );
     output.push_str("}\n}\n}\n");
@@ -1518,21 +1586,30 @@ fn handler_captures<'a>(function: &'a Function, active: &'a [String]) -> Vec<&'a
         .reads_receiver()
         .then_some("native_this")
         .into_iter()
-        .chain(function.captures.iter().flatten().map(|c| c.local_id.as_str()))
+        .chain(
+            function
+                .captures
+                .iter()
+                .flatten()
+                .map(|c| c.local_id.as_str()),
+        )
         .chain(active.iter().map(String::as_str))
         .collect()
 }
 
 fn protected_sequence(
     stmt: &Stmt,
-    remaining: &[Stmt],
-    function: &Function,
-    module: &Emission<'_>,
+    tail: SequenceTail<'_, '_>,
     output: &mut String,
     active: &mut Vec<String>,
     completion: Completion,
     next_helper: &mut usize,
 ) {
+    let SequenceTail {
+        remaining,
+        function,
+        module,
+    } = tail;
     let Stmt::TryCatch {
         try_body,
         catch_body: Some(catch_body),
@@ -1590,7 +1667,9 @@ fn protected_sequence(
         module,
         output,
         &mut return_active,
-        Completion::Code(format!("runtime::GeneratorStep::Returned({pending_return})\n")),
+        Completion::Code(format!(
+            "runtime::GeneratorStep::Returned({pending_return})\n"
+        )),
         next_helper,
     );
     output.push_str("}\n");
@@ -1668,14 +1747,17 @@ fn protected_sequence(
 
 fn catch_sequence(
     stmt: &Stmt,
-    remaining: &[Stmt],
-    function: &Function,
-    module: &Emission<'_>,
+    tail: SequenceTail<'_, '_>,
     output: &mut String,
     active: &mut Vec<String>,
     completion: Completion,
     next_helper: &mut usize,
 ) {
+    let SequenceTail {
+        remaining,
+        function,
+        module,
+    } = tail;
     let Stmt::TryCatch {
         try_body,
         catch_body: Some(catch_body),
@@ -1797,6 +1879,11 @@ fn sequence(
         finish(&completion, output);
         return;
     };
+    let tail = SequenceTail {
+        remaining,
+        function,
+        module,
+    };
     match first {
         Stmt::Return {
             value: Some(Expr::Sequence { stmts, result, .. }),
@@ -1841,7 +1928,7 @@ fn sequence(
         }
         Stmt::VarDecl {
             local_id,
-            init: Expr::Yield { value, .. },
+            init: Expr::Yield { value, awaited, .. },
             ..
         } => {
             let local = function
@@ -1874,7 +1961,8 @@ fn sequence(
             command_match_close(output, &completion);
             output.push_str("});\n");
             if function.is_async {
-                output.push_str("runtime::GeneratorStep::Yielded(runtime::AsyncGeneratorYield::Value(sc_yielded))\n");
+                let yielded = if *awaited { "Settled" } else { "Value" };
+                output.push_str(&format!("runtime::GeneratorStep::Yielded(runtime::AsyncGeneratorYield::{yielded}(sc_yielded))\n"));
             } else {
                 output.push_str("runtime::GeneratorStep::Yielded(sc_yielded)\n");
             }
@@ -1886,9 +1974,7 @@ fn sequence(
         } => yield_star_sequence(
             generator,
             Some(YieldStarBinding::Declare(local_id)),
-            remaining,
-            function,
-            module,
+            tail,
             output,
             active,
             completion,
@@ -1898,9 +1984,7 @@ fn sequence(
             yield_star_sequence(
                 projected_yield_star(init).expect("matched projected yield*"),
                 Some(YieldStarBinding::Declare(local_id)),
-                remaining,
-                function,
-                module,
+                tail,
                 output,
                 active,
                 completion,
@@ -1912,9 +1996,7 @@ fn sequence(
         } if assigned_yield_star(value).is_some() => yield_star_sequence(
             assigned_yield_star(value).expect("matched assigned yield*"),
             Some(YieldStarBinding::Assign(local_id)),
-            remaining,
-            function,
-            module,
+            tail,
             output,
             active,
             completion,
@@ -1925,9 +2007,7 @@ fn sequence(
         } if projected_yield_star(value).is_some() => yield_star_sequence(
             projected_yield_star(value).expect("matched projected yield*"),
             Some(YieldStarBinding::Return(&value.ty())),
-            remaining,
-            function,
-            module,
+            tail,
             output,
             active,
             completion,
@@ -1939,9 +2019,7 @@ fn sequence(
         } => yield_star_sequence(
             generator,
             None,
-            remaining,
-            function,
-            module,
+            tail,
             output,
             active,
             completion,
@@ -1953,9 +2031,7 @@ fn sequence(
         } if contains_yield_expr(expression) => {
             assert!(yield_star_push_sequence(
                 expression,
-                remaining,
-                function,
-                module,
+                tail,
                 output,
                 active,
                 completion,
@@ -1963,7 +2039,7 @@ fn sequence(
             ));
         }
         Stmt::Expression {
-            expr: Expr::Yield { value, .. },
+            expr: Expr::Yield { value, awaited, .. },
             ..
         } => {
             output.push_str(&format!(
@@ -1986,7 +2062,8 @@ fn sequence(
             command_match_close(output, &completion);
             output.push_str("});\n");
             if function.is_async {
-                output.push_str("runtime::GeneratorStep::Yielded(runtime::AsyncGeneratorYield::Value(sc_yielded))\n");
+                let yielded = if *awaited { "Settled" } else { "Value" };
+                output.push_str(&format!("runtime::GeneratorStep::Yielded(runtime::AsyncGeneratorYield::{yielded}(sc_yielded))\n"));
             } else {
                 output.push_str("runtime::GeneratorStep::Yielded(sc_yielded)\n");
             }
@@ -2015,10 +2092,7 @@ fn sequence(
             ..
         } => {
             debug_assert!(function.is_async);
-            output.push_str(&format!(
-                "let sc_awaited = {};\n",
-                expr(awaited, function, module)
-            ));
+            let awaiting = await_start(awaited, function, module, output);
             output.push_str(
                 "runtime::generator_suspend(&sc_generator, move |sc_generator, sc_command| {\nmatch sc_command {\nruntime::GeneratorCommand::Next(sc_input) => {\nlet _: NativeValue = runtime::async_generator_input(sc_input);\n",
             );
@@ -2030,9 +2104,9 @@ fn sequence(
                 output.push_str("runtime::GeneratorStep::Returned(None)\n");
             }
             command_match_close(output, &completion);
-            output.push_str(
-                "});\nruntime::GeneratorStep::Yielded(runtime::async_generator_await(sc_awaited))\n",
-            );
+            output.push_str(&format!(
+                "}});\nruntime::GeneratorStep::Yielded({awaiting})\n"
+            ));
         }
         Stmt::Return { value, .. } => {
             if let Some(on_return) = completion.on_return() {
@@ -2373,30 +2447,12 @@ fn sequence(
             catch_local_id: Some(_),
             finally_body: Some(_),
             ..
-        } => protected_sequence(
-            protected,
-            remaining,
-            function,
-            module,
-            output,
-            active,
-            completion,
-            next_helper,
-        ),
+        } => protected_sequence(protected, tail, output, active, completion, next_helper),
         caught @ Stmt::TryCatch {
             catch_body: Some(_),
             finally_body: None,
             ..
-        } => catch_sequence(
-            caught,
-            remaining,
-            function,
-            module,
-            output,
-            active,
-            completion,
-            next_helper,
-        ),
+        } => catch_sequence(caught, tail, output, active, completion, next_helper),
         statement_value @ Stmt::TryCatch { .. } => {
             exceptions::generator_statement(statement_value, function, module, output);
             sequence(
@@ -2421,10 +2477,7 @@ fn sequence(
                 .find(|local| local.id == *local_id)
                 .expect("validated async generator local");
             debug_assert!(local.boxed);
-            output.push_str(&format!(
-                "let sc_awaited = {};\n",
-                expr(value, function, module)
-            ));
+            let awaiting = await_start(value, function, module, output);
             output.push_str(
                 "runtime::generator_suspend(&sc_generator, move |sc_generator, sc_command| {\nmatch sc_command {\nruntime::GeneratorCommand::Next(sc_input) => {\nlet sc_resumed: NativeValue = runtime::async_generator_input(sc_input);\n",
             );
@@ -2444,17 +2497,16 @@ fn sequence(
                 next_helper,
             );
             command_match_close(output, &completion);
-            output.push_str("});\nruntime::GeneratorStep::Yielded(runtime::async_generator_await(sc_awaited))\n");
+            output.push_str(&format!(
+                "}});\nruntime::GeneratorStep::Yielded({awaiting})\n"
+            ));
         }
         Stmt::Expression {
             expr: Expr::Await { value, .. },
             ..
         } => {
             debug_assert!(function.is_async);
-            output.push_str(&format!(
-                "let sc_awaited = {};\n",
-                expr(value, function, module)
-            ));
+            let awaiting = await_start(value, function, module, output);
             output.push_str(
                 "runtime::generator_suspend(&sc_generator, move |sc_generator, sc_command| {\nmatch sc_command {\nruntime::GeneratorCommand::Next(sc_input) => {\nlet _: NativeValue = runtime::async_generator_input(sc_input);\n",
             );
@@ -2468,7 +2520,9 @@ fn sequence(
                 next_helper,
             );
             command_match_close(output, &completion);
-            output.push_str("});\nruntime::GeneratorStep::Yielded(runtime::async_generator_await(sc_awaited))\n");
+            output.push_str(&format!(
+                "}});\nruntime::GeneratorStep::Yielded({awaiting})\n"
+            ));
         }
         Stmt::VarDecl { local_id, .. } => {
             statement(first, function, module, output);

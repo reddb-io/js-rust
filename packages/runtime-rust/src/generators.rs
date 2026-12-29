@@ -277,12 +277,16 @@ pub fn generator_ptr_eq<Y, R, N>(
     Rc::ptr_eq(&left.0, &right.0)
 }
 
-/// What one async-generator body step hands its driver: a yielded value that settles
-/// the pending request, or an await the driver subscribes to before resuming the body
-/// with the settled outcome.
+/// What one async-generator body step hands its driver.
 pub enum AsyncGeneratorYield<Y> {
+    /// A yielded value that is no promise: awaiting it takes one turn.
     Value(Y),
+    /// A yielded value the body has awaited already.
+    Settled(Y),
+    /// An await: the body resumes with the settled outcome.
     Await(AsyncGeneratorAwait),
+    /// `yield*`: every request goes to the delegate until it completes.
+    Delegate(AsyncGeneratorDelegate<Y>),
 }
 
 /// The type-erased resume value of an async-generator body: a `.next(value)` argument
@@ -291,6 +295,27 @@ pub type AsyncGeneratorInput = Box<dyn Any>;
 pub type AsyncGeneratorAwait =
     Box<dyn FnOnce(Box<dyn FnOnce(Result<AsyncGeneratorInput, Caught>)>)>;
 pub type AsyncGeneratorBody<Y, R> = JsGenerator<AsyncGeneratorYield<Y>, R, AsyncGeneratorInput>;
+
+/// Forwards one request to the iterator behind a `yield*` and reports what came
+/// of it, failures included, through the callback.
+pub type AsyncGeneratorDelegate<Y> =
+    Rc<dyn Fn(AsyncGeneratorDelegateRequest, Box<dyn FnOnce(AsyncGeneratorDelegated<Y>)>)>;
+
+pub enum AsyncGeneratorDelegateRequest {
+    Start,
+    Next(AsyncGeneratorInput),
+    Return(Option<AsyncGeneratorInput>),
+    Throw(Caught),
+}
+
+pub enum AsyncGeneratorDelegated<Y> {
+    Yielded(Y),
+    /// The delegate is done: the `yield*` expression has this value.
+    Finished(AsyncGeneratorInput),
+    /// The delegate is done with a `.return()`: the generator returns.
+    Returned(Option<AsyncGeneratorInput>),
+    Failed(Caught),
+}
 
 #[derive(Clone)]
 pub enum AsyncGeneratorStep<Y, R> {
@@ -302,12 +327,23 @@ impl<Y: Clone + 'static, R: Clone + 'static> HeapValue for AsyncGeneratorStep<Y,
 
 enum AsyncGeneratorRequest<N, R> {
     Next(N),
-    Return(Option<R>),
+    Return(AsyncGeneratorReturn<R>),
     Throw(Caught),
 }
 
+/// The argument of `.return()`, which the generator awaits before it completes.
+enum AsyncGeneratorReturn<R> {
+    Value(Option<R>),
+    Await(AsyncGeneratorReturnAwait<R>),
+}
+
+type AsyncGeneratorReturnAwait<R> = Box<dyn FnOnce(Box<dyn FnOnce(Result<R, Caught>)>)>;
+
+/// Settles the promise of one request.
+type AsyncGeneratorAnswer<Y, R> = Box<dyn FnOnce(Result<AsyncGeneratorStep<Y, R>, Caught>)>;
+
 type AsyncGeneratorQueue<Y, R, N> =
-    VecDeque<(AsyncGeneratorRequest<N, R>, JsPromise<AsyncGeneratorStep<Y, R>>)>;
+    VecDeque<(AsyncGeneratorRequest<N, R>, AsyncGeneratorAnswer<Y, R>)>;
 
 struct AsyncGeneratorData<Y, R, N>
 where
@@ -315,22 +351,54 @@ where
     R: Clone + 'static,
 {
     body: AsyncGeneratorBody<Y, R>,
+    delegate: Option<AsyncGeneratorDelegate<Y>>,
     queue: AsyncGeneratorQueue<Y, R, N>,
     running: bool,
     done: bool,
 }
 
+type AsyncGeneratorSend<Y, R, N> =
+    Box<dyn Fn(AsyncGeneratorRequest<N, R>, AsyncGeneratorAnswer<Y, R>)>;
+
+/// The same generator read through other channel representations. Requests go to
+/// its own queue and their answers convert as they settle, without an extra turn.
+struct AsyncGeneratorView<Y, R, N> {
+    identity: usize,
+    send: AsyncGeneratorSend<Y, R, N>,
+}
+
+enum AsyncGeneratorHandle<Y, R, N>
+where
+    Y: Clone + 'static,
+    R: Clone + 'static,
+{
+    Body(Rc<RefCell<AsyncGeneratorData<Y, R, N>>>),
+    View(Rc<AsyncGeneratorView<Y, R, N>>),
+}
+
 /// Safe JavaScript async generator: requests queue in call order, each answers a
 /// promise, and the body runs one request at a time over the synchronous generator
 /// protocol, parking on awaits without a native stack.
-pub struct JsAsyncGenerator<Y, R, N>(Rc<RefCell<AsyncGeneratorData<Y, R, N>>>)
+pub struct JsAsyncGenerator<Y, R, N>(AsyncGeneratorHandle<Y, R, N>)
 where
     Y: Clone + 'static,
     R: Clone + 'static;
 
 impl<Y: Clone + 'static, R: Clone + 'static, N> Clone for JsAsyncGenerator<Y, R, N> {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        Self(match &self.0 {
+            AsyncGeneratorHandle::Body(data) => AsyncGeneratorHandle::Body(data.clone()),
+            AsyncGeneratorHandle::View(view) => AsyncGeneratorHandle::View(view.clone()),
+        })
+    }
+}
+
+impl<Y: Clone + 'static, R: Clone + 'static, N> JsAsyncGenerator<Y, R, N> {
+    fn identity(&self) -> usize {
+        match &self.0 {
+            AsyncGeneratorHandle::Body(data) => Rc::as_ptr(data).cast::<()>() as usize,
+            AsyncGeneratorHandle::View(view) => view.identity,
+        }
     }
 }
 
@@ -366,11 +434,78 @@ where
         ) -> GeneratorStep<AsyncGeneratorYield<Y>, R>
         + 'static,
 {
-    JsAsyncGenerator(Rc::new(RefCell::new(AsyncGeneratorData {
+    let data = AsyncGeneratorData {
         body: generator_new(start),
+        delegate: None,
         queue: VecDeque::new(),
         running: false,
         done: false,
+    };
+    JsAsyncGenerator(AsyncGeneratorHandle::Body(Rc::new(RefCell::new(data))))
+}
+
+/// Reads `source` through other resume, completion, yield and return
+/// representations.
+pub fn async_generator_view<Y, R, N, SourceY, SourceR, SourceN>(
+    source: &JsAsyncGenerator<SourceY, SourceR, SourceN>,
+    next: impl Fn(N) -> SourceN + 'static,
+    completion: impl Fn(R) -> SourceR + 'static,
+    yielded: impl Fn(SourceY) -> Y + 'static,
+    returned: impl Fn(SourceR) -> R + 'static,
+) -> JsAsyncGenerator<Y, R, N>
+where
+    Y: Clone + 'static,
+    R: Clone + 'static,
+    N: 'static,
+    SourceY: Clone + 'static,
+    SourceR: Clone + 'static,
+    SourceN: 'static,
+{
+    fn protect<T>(convert: impl FnOnce() -> T) -> Result<T, Caught> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(convert)).map_err(caught_from_panic)
+    }
+    let source = source.clone();
+    let identity = source.identity();
+    let convert = Rc::new(move |step| match step {
+        AsyncGeneratorStep::Yielded(value) => AsyncGeneratorStep::Yielded(yielded(value)),
+        AsyncGeneratorStep::Returned(value) => AsyncGeneratorStep::Returned(value.map(&returned)),
+    });
+    let completion = Rc::new(completion);
+    let send = move |request, answer: AsyncGeneratorAnswer<Y, R>| {
+        let request = protect(|| match request {
+            AsyncGeneratorRequest::Next(value) => AsyncGeneratorRequest::Next(next(value)),
+            AsyncGeneratorRequest::Return(AsyncGeneratorReturn::Value(value)) => {
+                AsyncGeneratorRequest::Return(AsyncGeneratorReturn::Value(
+                    value.map(completion.as_ref()),
+                ))
+            }
+            AsyncGeneratorRequest::Return(AsyncGeneratorReturn::Await(subscribe)) => {
+                let completion = completion.clone();
+                AsyncGeneratorRequest::Return(AsyncGeneratorReturn::Await(Box::new(
+                    move |resume| {
+                        subscribe(Box::new(move |outcome| {
+                            resume(outcome.and_then(|value| protect(|| completion(value))));
+                        }));
+                    },
+                )))
+            }
+            AsyncGeneratorRequest::Throw(reason) => AsyncGeneratorRequest::Throw(reason),
+        });
+        let convert = convert.clone();
+        match request {
+            Ok(request) => async_generator_send(
+                &source,
+                request,
+                Box::new(move |outcome| {
+                    answer(outcome.and_then(|step| protect(|| convert(step))));
+                }),
+            ),
+            Err(reason) => answer(Err(reason)),
+        }
+    };
+    JsAsyncGenerator(AsyncGeneratorHandle::View(Rc::new(AsyncGeneratorView {
+        identity,
+        send: Box::new(send),
     })))
 }
 
@@ -390,123 +525,284 @@ pub fn async_generator_input<T: 'static>(input: AsyncGeneratorInput) -> T {
     }
 }
 
-pub fn async_generator_next<Y, R, N>(
+pub fn async_generator_next<Y, R, N, T: HeapValue>(
     generator: &JsAsyncGenerator<Y, R, N>,
     value: N,
-) -> JsPromise<AsyncGeneratorStep<Y, R>>
+    convert: impl FnOnce(AsyncGeneratorStep<Y, R>) -> T + 'static,
+) -> JsPromise<T>
 where
     Y: Clone + 'static,
     R: Clone + 'static,
     N: 'static,
 {
-    async_generator_enqueue(generator, AsyncGeneratorRequest::Next(value))
+    async_generator_enqueue(generator, AsyncGeneratorRequest::Next(value), convert)
 }
 
-pub fn async_generator_return<Y, R, N>(
+/// `.return()` with an argument that is no promise.
+pub fn async_generator_return<Y, R, N, T: HeapValue>(
     generator: &JsAsyncGenerator<Y, R, N>,
     value: Option<R>,
-) -> JsPromise<AsyncGeneratorStep<Y, R>>
+    convert: impl FnOnce(AsyncGeneratorStep<Y, R>) -> T + 'static,
+) -> JsPromise<T>
 where
     Y: Clone + 'static,
     R: Clone + 'static,
     N: 'static,
 {
-    async_generator_enqueue(generator, AsyncGeneratorRequest::Return(value))
+    let value = AsyncGeneratorReturn::Value(value);
+    async_generator_enqueue(generator, AsyncGeneratorRequest::Return(value), convert)
 }
 
-pub fn async_generator_throw<Y, R, N>(
+/// `.return(value)` for a value that may be a promise: `resolve` runs when the
+/// generator gets to the request.
+pub fn async_generator_return_awaited<Y, R, N, P: HeapValue, T: HeapValue>(
     generator: &JsAsyncGenerator<Y, R, N>,
-    reason: Caught,
-) -> JsPromise<AsyncGeneratorStep<Y, R>>
+    resolve: impl FnOnce() -> JsPromise<P> + 'static,
+    settled: impl FnOnce(P) -> R + 'static,
+    convert: impl FnOnce(AsyncGeneratorStep<Y, R>) -> T + 'static,
+) -> JsPromise<T>
 where
     Y: Clone + 'static,
     R: Clone + 'static,
     N: 'static,
 {
-    async_generator_enqueue(generator, AsyncGeneratorRequest::Throw(reason))
+    let value = AsyncGeneratorReturn::Await(Box::new(move |resume| {
+        let resolved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(resolve));
+        let promise = resolved.unwrap_or_else(|payload| promise_rejected(caught_from_panic(payload)));
+        promise_then(
+            &promise,
+            Box::new(move |outcome| {
+                let convert = || outcome.map(settled);
+                resume(
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(convert))
+                        .unwrap_or_else(|payload| Err(caught_from_panic(payload))),
+                );
+            }),
+        );
+    }));
+    async_generator_enqueue(generator, AsyncGeneratorRequest::Return(value), convert)
+}
+
+pub fn async_generator_throw<Y, R, N, T: HeapValue>(
+    generator: &JsAsyncGenerator<Y, R, N>,
+    reason: Caught,
+    convert: impl FnOnce(AsyncGeneratorStep<Y, R>) -> T + 'static,
+) -> JsPromise<T>
+where
+    Y: Clone + 'static,
+    R: Clone + 'static,
+    N: 'static,
+{
+    async_generator_enqueue(generator, AsyncGeneratorRequest::Throw(reason), convert)
 }
 
 pub fn async_generator_ptr_eq<Y: Clone + 'static, R: Clone + 'static, N>(
     left: &JsAsyncGenerator<Y, R, N>,
     right: &JsAsyncGenerator<Y, R, N>,
 ) -> bool {
-    Rc::ptr_eq(&left.0, &right.0)
+    left.identity() == right.identity()
 }
 
-fn async_generator_enqueue<Y, R, N>(
+/// The answer converts as it settles, so a consumer sees no extra turn.
+fn async_generator_enqueue<Y, R, N, T: HeapValue>(
     generator: &JsAsyncGenerator<Y, R, N>,
     request: AsyncGeneratorRequest<N, R>,
-) -> JsPromise<AsyncGeneratorStep<Y, R>>
+    convert: impl FnOnce(AsyncGeneratorStep<Y, R>) -> T + 'static,
+) -> JsPromise<T>
 where
     Y: Clone + 'static,
     R: Clone + 'static,
     N: 'static,
 {
     let promise = promise_new();
-    generator.0.borrow_mut().queue.push_back((request, promise.clone()));
-    async_generator_drain(generator);
+    let settled = promise.clone();
+    async_generator_send(
+        generator,
+        request,
+        Box::new(move |outcome| {
+            let guard = settled.clone();
+            promise_run_segment(&guard, move || {
+                let _ = match outcome {
+                    Ok(step) => promise_fulfill(&settled, convert(step)),
+                    Err(reason) => promise_reject(&settled, reason),
+                };
+            });
+        }),
+    );
     promise
 }
 
+fn async_generator_send<Y, R, N>(
+    generator: &JsAsyncGenerator<Y, R, N>,
+    request: AsyncGeneratorRequest<N, R>,
+    answer: AsyncGeneratorAnswer<Y, R>,
+) where
+    Y: Clone + 'static,
+    R: Clone + 'static,
+    N: 'static,
+{
+    match &generator.0 {
+        AsyncGeneratorHandle::Body(data) => {
+            data.borrow_mut().queue.push_back((request, answer));
+            async_generator_drain(data);
+        }
+        AsyncGeneratorHandle::View(view) => (view.send)(request, answer),
+    }
+}
+
 /// Run queued requests until the body parks on an await or the queue empties. A
-/// completed generator answers `next` and `return` with done results and rejects
-/// `throw` with its reason, without running the body again.
-fn async_generator_drain<Y, R, N>(generator: &JsAsyncGenerator<Y, R, N>)
+/// completed generator answers `next` with a done result, awaits the argument of
+/// `return` and rejects `throw`, without running the body again.
+fn async_generator_drain<Y, R, N>(generator: &Rc<RefCell<AsyncGeneratorData<Y, R, N>>>)
 where
     Y: Clone + 'static,
     R: Clone + 'static,
     N: 'static,
 {
     loop {
-        let (request, promise, done) = {
-            let mut data = generator.0.borrow_mut();
+        let (request, answer, done) = {
+            let mut data = generator.borrow_mut();
             if data.running {
                 return;
             }
-            let Some((request, promise)) = data.queue.pop_front() else {
+            let Some((request, answer)) = data.queue.pop_front() else {
                 return;
             };
-            let done = data.done;
-            if !done {
-                data.running = true;
-            }
-            (request, promise, done)
+            data.running = !data.done || matches!(request, AsyncGeneratorRequest::Return(_));
+            (request, answer, data.done)
         };
-        if done {
-            match request {
-                AsyncGeneratorRequest::Next(_) => {
-                    let _ = promise_fulfill(&promise, AsyncGeneratorStep::Returned(None));
-                }
-                AsyncGeneratorRequest::Return(value) => {
-                    let _ = promise_fulfill(&promise, AsyncGeneratorStep::Returned(value));
-                }
-                AsyncGeneratorRequest::Throw(reason) => {
-                    let _ = promise_reject(&promise, reason);
-                }
+        match request {
+            AsyncGeneratorRequest::Next(_) if done => {
+                answer(Ok(AsyncGeneratorStep::Returned(None)));
             }
-            continue;
+            AsyncGeneratorRequest::Throw(reason) if done => answer(Err(reason)),
+            AsyncGeneratorRequest::Next(value) => async_generator_command(
+                generator,
+                AsyncGeneratorDelegateRequest::Next(Box::new(value)),
+                answer,
+            ),
+            AsyncGeneratorRequest::Throw(reason) => async_generator_command(
+                generator,
+                AsyncGeneratorDelegateRequest::Throw(reason),
+                answer,
+            ),
+            AsyncGeneratorRequest::Return(value) => {
+                async_generator_finish(generator, value, answer, done);
+                return;
+            }
         }
-        let command = match request {
-            AsyncGeneratorRequest::Next(value) => {
-                GeneratorCommand::Next(Box::new(value) as AsyncGeneratorInput)
-            }
-            AsyncGeneratorRequest::Return(value) => GeneratorCommand::Return(value),
-            AsyncGeneratorRequest::Throw(reason) => GeneratorCommand::Throw(reason),
-        };
-        async_generator_resume(generator, command, promise);
     }
 }
 
-fn async_generator_resume<Y, R, N>(
-    generator: &JsAsyncGenerator<Y, R, N>,
-    command: GeneratorCommand<AsyncGeneratorInput, R>,
-    promise: JsPromise<AsyncGeneratorStep<Y, R>>,
+/// `.return(value)`: the value is awaited where the generator stands, and only
+/// then do the pending finally blocks run.
+fn async_generator_finish<Y, R, N>(
+    generator: &Rc<RefCell<AsyncGeneratorData<Y, R, N>>>,
+    value: AsyncGeneratorReturn<R>,
+    answer: AsyncGeneratorAnswer<Y, R>,
+    done: bool,
 ) where
     Y: Clone + 'static,
     R: Clone + 'static,
     N: 'static,
 {
-    let body = generator.0.borrow().body.clone();
+    let target = generator.clone();
+    let settled = move |outcome: Result<Option<R>, Caught>| {
+        if done {
+            target.borrow_mut().running = false;
+            answer(outcome.map(AsyncGeneratorStep::Returned));
+        } else {
+            let command = match outcome {
+                Ok(value) => AsyncGeneratorDelegateRequest::Return(
+                    value.map(|value| Box::new(value) as AsyncGeneratorInput),
+                ),
+                Err(reason) => AsyncGeneratorDelegateRequest::Throw(reason),
+            };
+            async_generator_command(&target, command, answer);
+        }
+        async_generator_drain(&target);
+    };
+    match value {
+        AsyncGeneratorReturn::Value(value) => {
+            timer_queue_microtask(Box::new(move || settled(Ok(value))));
+        }
+        AsyncGeneratorReturn::Await(subscribe) => {
+            subscribe(Box::new(move |outcome| settled(outcome.map(Some))));
+        }
+    }
+}
+
+/// Hands one request to the delegate of a pending `yield*`, or to the body.
+fn async_generator_command<Y, R, N>(
+    generator: &Rc<RefCell<AsyncGeneratorData<Y, R, N>>>,
+    command: AsyncGeneratorDelegateRequest,
+    answer: AsyncGeneratorAnswer<Y, R>,
+) where
+    Y: Clone + 'static,
+    R: Clone + 'static,
+    N: 'static,
+{
+    let delegate = generator.borrow().delegate.clone();
+    if let Some(delegate) = delegate {
+        let target = generator.clone();
+        delegate(
+            command,
+            Box::new(move |outcome| {
+                let command = match outcome {
+                    AsyncGeneratorDelegated::Yielded(value) => {
+                        async_generator_yielded(&target, value, answer);
+                        async_generator_drain(&target);
+                        return;
+                    }
+                    AsyncGeneratorDelegated::Finished(value) => GeneratorCommand::Next(value),
+                    AsyncGeneratorDelegated::Returned(value) => {
+                        GeneratorCommand::Return(value.map(async_generator_input))
+                    }
+                    AsyncGeneratorDelegated::Failed(reason) => GeneratorCommand::Throw(reason),
+                };
+                target.borrow_mut().delegate = None;
+                async_generator_resume(&target, command, answer);
+                async_generator_drain(&target);
+            }),
+        );
+        return;
+    }
+    let command = match command {
+        AsyncGeneratorDelegateRequest::Start => {
+            unreachable!("a delegate starts right after its `yield*`")
+        }
+        AsyncGeneratorDelegateRequest::Next(value) => GeneratorCommand::Next(value),
+        AsyncGeneratorDelegateRequest::Return(value) => {
+            GeneratorCommand::Return(value.map(async_generator_input))
+        }
+        AsyncGeneratorDelegateRequest::Throw(reason) => GeneratorCommand::Throw(reason),
+    };
+    async_generator_resume(generator, command, answer);
+}
+
+fn async_generator_yielded<Y, R, N>(
+    generator: &Rc<RefCell<AsyncGeneratorData<Y, R, N>>>,
+    value: Y,
+    answer: AsyncGeneratorAnswer<Y, R>,
+) where
+    Y: Clone + 'static,
+    R: Clone + 'static,
+    N: 'static,
+{
+    generator.borrow_mut().running = false;
+    answer(Ok(AsyncGeneratorStep::Yielded(value)));
+}
+
+fn async_generator_resume<Y, R, N>(
+    generator: &Rc<RefCell<AsyncGeneratorData<Y, R, N>>>,
+    command: GeneratorCommand<AsyncGeneratorInput, R>,
+    answer: AsyncGeneratorAnswer<Y, R>,
+) where
+    Y: Clone + 'static,
+    R: Clone + 'static,
+    N: 'static,
+{
+    let body = generator.borrow().body.clone();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match command {
         GeneratorCommand::Next(value) => generator_next(&body, value),
         GeneratorCommand::Return(value) => generator_return(&body, value),
@@ -520,27 +816,35 @@ fn async_generator_resume<Y, R, N>(
                     Ok(value) => GeneratorCommand::Next(value),
                     Err(reason) => GeneratorCommand::Throw(reason),
                 };
-                async_generator_resume(&parked, command, promise);
+                async_generator_resume(&parked, command, answer);
                 async_generator_drain(&parked);
             }));
             return;
         }
         Ok(GeneratorStep::Yielded(AsyncGeneratorYield::Value(value))) => {
-            let _ = promise_fulfill(&promise, AsyncGeneratorStep::Yielded(value));
-            false
+            let parked = generator.clone();
+            timer_queue_microtask(Box::new(move || {
+                async_generator_yielded(&parked, value, answer);
+                async_generator_drain(&parked);
+            }));
+            return;
         }
-        Ok(GeneratorStep::Returned(value)) => {
-            let _ = promise_fulfill(&promise, AsyncGeneratorStep::Returned(value));
-            true
+        Ok(GeneratorStep::Yielded(AsyncGeneratorYield::Settled(value))) => {
+            async_generator_yielded(generator, value, answer);
+            return;
         }
-        Err(payload) => {
-            let _ = promise_reject(&promise, caught_from_panic(payload));
-            true
+        Ok(GeneratorStep::Yielded(AsyncGeneratorYield::Delegate(delegate))) => {
+            generator.borrow_mut().delegate = Some(delegate);
+            async_generator_command(generator, AsyncGeneratorDelegateRequest::Start, answer);
+            return;
         }
+        Ok(GeneratorStep::Returned(value)) => Ok(AsyncGeneratorStep::Returned(value)),
+        Err(payload) => Err(caught_from_panic(payload)),
     };
-    let mut data = generator.0.borrow_mut();
-    data.running = false;
-    if finished {
+    {
+        let mut data = generator.borrow_mut();
+        data.running = false;
         data.done = true;
     }
+    answer(finished);
 }

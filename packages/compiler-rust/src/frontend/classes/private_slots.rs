@@ -171,6 +171,7 @@ impl Lowerer<'_> {
                 methods: vec![],
                 symbol_methods: vec![],
                 symbol_brand: None,
+                static_names: vec![],
                 method_names: vec!["get".into(), "set".into(), "has".into(), "delete".into()],
                 loc,
             }));

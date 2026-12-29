@@ -95,6 +95,10 @@ fn http_client_dispatch_error(request: &JsHttpClientRequest, error: JsError) {
 fn http_client_dispatch_close(request: &JsHttpClientRequest) {
     let (listeners, agent) = request.with_mut(|request| {
         request.destroyed = true;
+        // No response or error can follow close. The JavaScript forwarders
+        // own the request receiver, including when no response arrived.
+        request.response_listeners.clear();
+        request.error_listeners.clear();
         (
             std::mem::take(&mut request.close_listeners),
             request.agent.take(),
@@ -297,6 +301,7 @@ fn http_client_new_with_socket(
         headers: http_client_headers(headers),
         body: Vec::new(),
         half_close_after_write: false,
+        keep_alive: true,
         sent: false,
         destroyed: false,
         response_listeners: Vec::new(),
@@ -620,7 +625,11 @@ fn http_client_serialize(request: &mut HttpClientRequestData) -> Vec<u8> {
         head.push_str("\r\n");
     }
     if http_header_index(&request.headers, "connection").is_none() {
-        head.push_str("Connection: keep-alive\r\n");
+        head.push_str(if request.keep_alive {
+            "Connection: keep-alive\r\n"
+        } else {
+            "Connection: close\r\n"
+        });
     }
     let chunked = http_header_index(&request.headers, "transfer-encoding")
         .is_some_and(|index| http_token_present(&request.headers[index].1, "chunked"));
@@ -640,6 +649,11 @@ fn http_client_serialize(request: &mut HttpClientRequestData) -> Vec<u8> {
         output.append(&mut request.body);
     }
     output
+}
+
+/// Whether the request's agent would reuse its connection.
+pub fn http_client_set_keep_alive(request: &JsHttpClientRequest, keep_alive: bool) {
+    request.with_mut(|request| request.keep_alive = keep_alive);
 }
 
 pub fn http_client_end(request: &JsHttpClientRequest) {

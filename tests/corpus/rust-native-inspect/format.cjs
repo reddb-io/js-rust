@@ -1,0 +1,46 @@
+"use strict";
+// `util.format` and the console methods that use it.
+const util = require("util");
+Error.stackTraceLimit = 0;
+const { format } = util;
+console.log(format("%s %s", "a"), format("%s", "a", "b", { c: 1 }), format("a", "b", 3), format(1, 2, "3"), format());
+console.log(format("%d %d %d %d", "42", "x", 3.5, 10n), format("%i %i %i", "42.9px", 3.9, 7n), format("%f %f", "1.5abc", "z"));
+console.log(format("%j %j", { a: [1, "x"] }, undefined), format("%O", { a: { b: { c: { d: 1 } } } }), format("%o", [1, { a: 1 }]));
+console.log(format("%s", { a: { b: 1 } }), format("%s", [1, [2, [3]]]), format("%s", null), format("%s", undefined), format("%s", -0), format("%s", Symbol("x")), format("%s", 5n));
+console.log(format("%s", { toString() { return "custom"; } }), format("%s", new (class A { toString() { return "A!"; } })()), format("%s", new (class B {})()), format("%s", new Error("e")));
+console.log(format("%s", new Date(0)), format("%s", () => 1), format("%s", new Map([[1, 2]])));
+console.log(format("%% %s %%", 1), format("%c styled", "css"), format("100%"), format("%"), format("%z %s", 1), format("%s%s", 1, 2, 3));
+console.log(format("%", 1), format("a%", 1), format("%%", 1), format("%x", 1), format("%s"));
+const circular = {}; circular.me = circular;
+console.log(format("%j", circular));
+console.log("%s is %d years", "Bob", 42, { extra: true });
+console.log("no placeholders", { a: 1 }, [1], "str", null, undefined);
+console.log({ first: "object" }, "%s", 1);
+console.log("%s");
+console.log("100%", 5);
+console.error("%s-%s", "err", { a: 1 });
+const list = ["%d items", 3, { x: 1 }];
+console.log(...list);
+console.log(util.formatWithOptions({ colors: true }, "%s %O", 1, { a: 1 }), util.formatWithOptions({ compact: false }, { a: 1 }));
+try { util.formatWithOptions(1, "x"); } catch (error) { console.log(error.code, error.message); }
+// as values
+const lib = { util };
+const pick = lib.util;
+console.log(pick.inspect({ a: 1 }), pick.format("%s", 1), typeof pick.inspect.custom, pick.inspect.custom === Symbol.for("nodejs.util.inspect.custom"));
+const { inspect: show, format: fmt } = pick;
+console.log([{ a: 1 }, [2]].map((v) => show(v)).join(), fmt.name, show.name, show.length, fmt.length);
+console.log(util.inspect.colors.red, util.inspect.styles.number, util.inspect.colors.grey, util.inspect.defaultOptions.depth);
+const plugged = { log: util.format };
+console.log(plugged.log("%s!", "ok"));
+util.inspect.defaultOptions.depth = 0;
+console.log({ a: { b: 1 } });
+util.inspect.defaultOptions.depth = 2;
+console.log({ a: { b: 1 } });
+console.dir({ a: { b: { c: { d: 1 } } } });
+console.dir({ a: { b: { c: { d: 1 } } } }, { depth: 0 });
+console.dir("text");
+console.dir();
+console.log();
+console.log(new String("boxed"), new Number(5), new Boolean(false));
+console.log(process.versions.node.length > 0, [undefined, null], [[]], [{}], { a: [] , b: {} });
+console.log(-0, [-0], 1e21, 0.1);

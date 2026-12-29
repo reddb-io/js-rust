@@ -76,6 +76,7 @@ mod tests {
     #[test]
     fn capture_rows_require_nullable_elements_and_exact_result_tags() {
         let mut module = Module {
+            lookup: Default::default(),
             ir_version: VERSION,
             source_file: "test.ts".into(),
             source_modules: vec![],

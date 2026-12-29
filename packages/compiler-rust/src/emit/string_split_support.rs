@@ -146,7 +146,10 @@ fn native_string_simple(method: u8, receiver: NativeValue, args: Vec<NativeValue
         12 => NativeValue::String(runtime::string_repeat(&subject, number(0, f64::NAN))),
         13 => NativeValue::String(runtime::string_char_at(&subject, number(0, 0.0))),
         14 => NativeValue::Number(runtime::string_char_code_at(&subject, number(0, 0.0))),
-        15 => NativeValue::Number(runtime::string_code_point_at(&subject, number(0, 0.0))),
+        15 => match runtime::string_code_point_at(&subject, number(0, 0.0)) {
+            point if point.is_nan() => NativeValue::Undefined,
+            point => NativeValue::Number(point),
+        },
         16 => NativeValue::Number(runtime::string_index_of(
             &subject,
             &text(0, "undefined"),

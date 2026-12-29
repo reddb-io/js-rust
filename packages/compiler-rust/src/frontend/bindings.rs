@@ -183,7 +183,9 @@ impl Lowerer<'_> {
                         || !element.property_name().is_nil()
                         || !element.initializer().is_nil()))
                 || (module && !element.initializer().is_nil())
-                || (nested_object && !element.initializer().is_nil())
+                || (nested_object
+                    && !element.initializer().is_nil()
+                    && !parameter_abi::is_javascript(*element))
                 || (!element.property_name().is_nil()
                     && element.property_name().kind() != SyntaxKind::ComputedPropertyName
                     && self.data_property_name(element.property_name()).is_none())
@@ -191,7 +193,7 @@ impl Lowerer<'_> {
             {
                 return Err(self.refuse(
                     *element,
-                    "object bindings require named data bindings, nested object patterns without defaults, and a terminal rest",
+                    "object bindings require named data bindings, supported nested patterns, and a terminal rest",
                 ));
             }
             if nested_object {
@@ -207,14 +209,18 @@ impl Lowerer<'_> {
         mutable: bool,
         module: bool,
     ) -> Result<Vec<Stmt>, String> {
-        if declaration.initializer().is_nil() || !declaration.type_().is_nil() {
-            return Err(self.refuse(
-                declaration,
-                "object bindings require an inferred initialized native data record",
-            ));
-        }
         // Validate the entire pattern before lowering any initializer or binding.
-        self.validate_object_binding_pattern(declaration.name(), module)?;
+        if declaration.initializer().is_nil()
+            || !declaration.type_().is_nil()
+            || self
+                .validate_object_binding_pattern(declaration.name(), module)
+                .is_err()
+        {
+            return self.destructuring_declaration(
+                declaration,
+                destructuring::Target::Declare { mutable, module },
+            );
+        }
         let initializer = declaration.initializer();
         let init = if initializer.kind() == SyntaxKind::ConditionalExpression {
             let inferred = self.ty(initializer)?;
@@ -372,7 +378,11 @@ impl Lowerer<'_> {
                     | Type::Object { .. }
                     | Type::Record { .. }
                     | Type::Array { .. }
-                    | Type::Classval { .. } => true,
+                    | Type::Classval { .. }
+                    | Type::Bytes { .. }
+                    | Type::Map { .. }
+                    | Type::Set { .. }
+                    | Type::Regex => true,
                     _ => false,
                 }
             }
@@ -394,7 +404,22 @@ impl Lowerer<'_> {
             None
         };
         let shape = if computed_binding { None } else { shape };
-        let init = if shape.is_none() {
+        // `const { byteLength } = chunk` keeps a typed array's numeric members
+        // typed, so arithmetic on the bindings stays numeric.
+        let numeric_view = matches!(init.ty(), Type::Bytes { .. })
+            && elements.iter().all(|element| {
+                let key = if element.property_name().is_nil() {
+                    element.name()
+                } else {
+                    element.property_name()
+                };
+                element.dot_dot_dot_token().is_nil()
+                    && element.initializer().is_nil()
+                    && element.name().kind() == SyntaxKind::Identifier
+                    && key.kind() == SyntaxKind::Identifier
+                    && matches!(key.text(), "length" | "byteLength" | "byteOffset")
+            });
+        let init = if shape.is_none() && !numeric_view {
             self.coerce(init, Type::Dyn, owner)?
         } else {
             init
@@ -415,36 +440,12 @@ impl Lowerer<'_> {
             init,
             loc: self.loc(owner),
         }];
-        if shape.is_none() {
+        if shape.is_none() && !numeric_view {
             self.ensure_exception_classes(owner)?;
             // RequireObjectCoercible runs even for {}. Do not enumerate keys
             // or use the object-rest layout fence: primitives are valid here.
-            body.push(Stmt::If {
-                cond: Expr::DynTest {
-                    value: Box::new(self.construction_read(&source, owner)),
-                    test: "nullish".into(),
-                    negated: false,
-                    r#type: Type::Bool,
-                    loc: self.loc(owner),
-                },
-                then: vec![Stmt::Throw {
-                    value: Expr::LibCall {
-                        r#fn: "error.new".into(),
-                        args: vec![Expr::StrLit {
-                            value: "Cannot destructure null or undefined".into(),
-                            r#type: Type::String,
-                            loc: self.loc(owner),
-                        }],
-                        r#type: Type::Object {
-                            class_name: "%TypeError".into(),
-                        },
-                        loc: self.loc(owner),
-                    },
-                    loc: self.loc(owner),
-                }],
-                else_: None,
-                loc: self.loc(owner),
-            });
+            let read = self.construction_read(&source, owner);
+            body.push(self.destructurable(read, pattern));
             if has_rest {
                 body.push(Stmt::Expression {
                     expr: Expr::LibCall {
@@ -530,6 +531,10 @@ impl Lowerer<'_> {
                 && let Some(value) = self.class_static_method_named(receiver, key, element)?
             {
                 value
+            } else if let Some(key) = &key
+                && numeric_view
+            {
+                self.bytes_operation(element, obj, key, vec![], Type::F64)
             } else if let Some(shape) = &shape {
                 let key = key.as_ref().unwrap();
                 if let Some(field) = shape.fields.iter().find(|field| field.name == *key) {
@@ -577,6 +582,28 @@ impl Lowerer<'_> {
                 self.dynamic_get(element, obj, key)
             };
             if name.kind() == SyntaxKind::ObjectBindingPattern {
+                let value = if element.initializer().is_nil() {
+                    value
+                } else {
+                    // Capture the property read once, including any getter. Only an
+                    // undefined result evaluates the default, before nested reads.
+                    let raw = self.coerce(value, Type::Dyn, element)?;
+                    let read = self.update_temp(raw, &mut body, element);
+                    let default = self.expected_expression(element.initializer(), Type::Dyn)?;
+                    Expr::Ternary {
+                        cond: Box::new(Expr::DynTest {
+                            value: Box::new(read.clone()),
+                            test: "undefined".into(),
+                            negated: false,
+                            r#type: Type::Bool,
+                            loc: self.loc(element),
+                        }),
+                        then: Box::new(default),
+                        else_: Box::new(read),
+                        r#type: Type::Dyn,
+                        loc: self.loc(element),
+                    }
+                };
                 body.extend(self.object_binding_value(name, value, mutable, module, element)?);
             } else if element.initializer().is_nil() {
                 body.push(self.publish_binding(name, value, mutable, module, element)?);
@@ -664,6 +691,11 @@ impl Lowerer<'_> {
         node: Node,
     ) -> Result<Stmt, String> {
         let symbol = self.symbol(name);
+        let value = if self.reassigned.opened.contains(&name.parent()) {
+            self.coerce(value, Type::Dyn, node)?
+        } else {
+            value
+        };
         if name.parent().kind() == SyntaxKind::BindingElement {
             let mut root = name.parent();
             while matches!(

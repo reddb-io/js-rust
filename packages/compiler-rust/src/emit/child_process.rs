@@ -18,7 +18,10 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
                 "cp.execFileNative" | "cp.execFilePromise" | "cp.execNative" | "cp.execPromise"
             );
             spawn_sync |= matches!(r#fn.as_str(), "cp.spawnSyncUtf8" | "bun.spawnSync");
-            exec_file_sync |= matches!(r#fn.as_str(), "cp.execFileSyncUtf8" | "cp.execFileSyncBuffer");
+            exec_file_sync |= matches!(
+                r#fn.as_str(),
+                "cp.execFileSyncUtf8" | "cp.execFileSyncBuffer"
+            );
             bun_stdin_write |= r#fn == "bun.stdinWrite";
             child_spawn |= r#fn == "cp.spawn";
             child_listener |= matches!(r#fn.as_str(), "child.on" | "child.once");
@@ -30,6 +33,14 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
             }
         }
     });
+    // `require("child_process")` read as an object makes its functions values,
+    // and a child process handle can be used without its static type.
+    if module.node_modules.contains("child_process") {
+        used = true;
+        spawn_sync = true;
+        child_spawn = true;
+    }
+    child_listener |= module.value_types().contains(&Type::Child);
     if bun_stdin_write {
         out.push_str("fn native_bun_stdin_write(child: runtime::JsChild, value: NativeValue) -> bool { match value { NativeValue::String(value) => runtime::child_stdin(&child).is_some_and(|writer| runtime::child_writer_write_string(&writer, &value)),\n");
         for (index, ty) in values::types(module).iter().enumerate() {
@@ -45,9 +56,10 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
     }
     if child_spawn {
         out.push_str(r#"
-fn native_child_stdio_mode(value: NativeValue, default: f64) -> f64 {
+fn native_child_stdio_mode(value: NativeValue, fd: f64) -> f64 {
     match value {
-        NativeValue::Undefined => default,
+        NativeValue::Undefined | NativeValue::Null => 3.0,
+        NativeValue::Number(value) if value == fd => 1.0,
         NativeValue::String(value) if value == "ignore" => 0.0,
         NativeValue::String(value) if value == "inherit" => 1.0,
         NativeValue::String(value) if value == "pipe" => 3.0,
@@ -91,9 +103,9 @@ fn native_child_spawn(command: runtime::JsString, args: runtime::JsArray<runtime
             runtime::throw_type_error("child_process.spawn stdio array requires three entries".into());
         }
         (
-            native_child_stdio_mode(modes[0].clone(), 3.0),
-            native_child_stdio_mode(modes[1].clone(), 3.0),
-            native_child_stdio_mode(modes[2].clone(), 3.0),
+            native_child_stdio_mode(modes[0].clone(), 0.0),
+            native_child_stdio_mode(modes[1].clone(), 1.0),
+            native_child_stdio_mode(modes[2].clone(), 2.0),
         )
     } else {
         let mode = native_child_stdio_mode(stdio, 3.0);
@@ -146,9 +158,14 @@ fn native_child_listener(child: runtime::JsChild, event: runtime::JsString, call
         "error" => {
             let invoke = callback.clone();
             let traced = callback.clone();
+            let arguments = runtime::child_spawn_arguments(&child);
             runtime::child_on_error(
                 &child,
-                std::rc::Rc::new(move |error| { let _ = native_value_call(invoke.clone(), vec![native_caught(runtime::caught_value(error))], "ChildProcess error listener"); }),
+                std::rc::Rc::new(move |error| {
+                    let error = native_caught(runtime::caught_value(error));
+                    native_spawn_error_arguments(&error, &arguments);
+                    let _ = native_value_call(invoke.clone(), vec![error], "ChildProcess error listener");
+                }),
                 std::rc::Rc::new(move |tracer| traced.trace_native(tracer)),
             );
         }
@@ -178,14 +195,30 @@ fn native_child_stdin_write_callback(child: runtime::JsChild, bytes: runtime::Js
 }
 "#);
     }
-    if spawn_sync || exec_file_sync {
+    if spawn_sync || exec_file_sync || child_listener {
         out.push_str(r#"
-fn native_sync_stdio_mode(value: NativeValue, default: f64) -> f64 {
+/// `spawnargs` completes the error of a command that did not start.
+fn native_spawn_error_arguments(error: &NativeValue, arguments: &Option<Vec<runtime::JsString>>) {
+    let syscall = native_value_get(error.clone(), runtime::string("syscall"));
+    if let Some(arguments) = arguments
+        && matches!(syscall, NativeValue::String(syscall) if syscall.to_utf8_lossy().starts_with("spawn"))
+    {
+        let arguments = arguments.iter().cloned().map(NativeValue::String).collect();
+        native_value_set(
+            error.clone(),
+            runtime::string("spawnargs"),
+            NativeValue::Array(runtime::array_new(arguments)),
+        );
+    }
+}
+fn native_sync_stdio_mode(value: NativeValue, fd: f64) -> f64 {
     match value {
-        NativeValue::Undefined => default,
+        NativeValue::Undefined | NativeValue::Null => 0.0,
         NativeValue::String(value) if value == "pipe" => 0.0,
         NativeValue::String(value) if value == "ignore" => 1.0,
         NativeValue::String(value) if value == "inherit" => 2.0,
+        NativeValue::Number(value) if value == fd => 2.0,
+        value if matches!(native_fs_option(Some(&value), "fd"), NativeValue::Number(value) if value == fd) => 2.0,
         _ => runtime::throw_type_error("child process stdio must be pipe, ignore, or inherit".into()),
     }
 }
@@ -244,40 +277,68 @@ fn native_spawn_sync_utf8(command: runtime::JsString, args: runtime::JsArray<run
     let (stdin_mode, stdout_mode, stderr_mode) = if native_value_test(&stdio, "array") {
         (
             native_sync_stdio_mode(native_value_get(stdio.clone(), runtime::string("0")), 0.0),
-            native_sync_stdio_mode(native_value_get(stdio.clone(), runtime::string("1")), 0.0),
-            native_sync_stdio_mode(native_value_get(stdio, runtime::string("2")), 0.0),
+            native_sync_stdio_mode(native_value_get(stdio.clone(), runtime::string("1")), 1.0),
+            native_sync_stdio_mode(native_value_get(stdio, runtime::string("2")), 2.0),
         )
     } else {
-        let mode = native_sync_stdio_mode(stdio, 0.0);
+        let mode = native_sync_stdio_mode(stdio, -1.0);
         (mode, mode, mode)
     };
     let shell = match native_value_get(options, runtime::string("shell")) {
-        NativeValue::Undefined | NativeValue::Boolean(false) => false,
-        NativeValue::Boolean(true) => true,
-        _ => runtime::throw_type_error("spawnSync shell must be a boolean".into()),
+        NativeValue::Undefined | NativeValue::Null | NativeValue::Boolean(false) => None,
+        NativeValue::Boolean(true) => Some(runtime::string(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" })),
+        NativeValue::String(shell) if shell.is_empty() => None,
+        NativeValue::String(shell) => Some(shell),
+        _ => runtime::throw_type_error("spawnSync shell must be a boolean or a string".into()),
     };
-    let (command, args) = if shell {
-        #[cfg(windows)]
-        {
-            (runtime::string("cmd.exe"), runtime::array_new(vec![runtime::string("/d"), runtime::string("/s"), runtime::string("/c"), command]))
+    let (command, args) = match shell {
+        Some(shell) => {
+            // The shell reads the file and its arguments as one command line.
+            let mut line = command.to_utf8_lossy().to_owned();
+            for argument in runtime::array_values(&args) {
+                line.push(' ');
+                line.push_str(&argument.to_utf8_lossy());
+            }
+            let flags: &[&str] = if cfg!(windows) { &["/d", "/s", "/c"] } else { &["-c"] };
+            let mut list = flags.iter().map(|flag| runtime::string(flag)).collect::<Vec<_>>();
+            list.push(runtime::string(&line));
+            (shell, runtime::array_new(list))
         }
-        #[cfg(not(windows))]
-        {
-            (runtime::string("sh"), runtime::array_new(vec![runtime::string("-c"), command]))
-        }
-    } else {
-        (command, args)
+        None => (command, args),
     };
     let result = runtime::child_spawn_sync_full_input(&command, &args, timeout, &kill_signal, stdin_mode, stdout_mode, stderr_mode, pairs.as_ref(), &cwd, input.as_ref(), max_buffer);
-    let error = runtime::spawn_result_error(&result);
-    let fields = vec![
-        (runtime::string("status"), runtime::spawn_result_status(&result).map(NativeValue::Number).unwrap_or(NativeValue::Null)),
-        (runtime::string("signal"), runtime::spawn_result_signal(&result).map(NativeValue::String).unwrap_or(NativeValue::Null)),
-        (runtime::string("stdout"), if stdout_mode == 1.0 || stdout_mode == 2.0 { NativeValue::Null } else if buffer_output { native_box_web_bytes(runtime::buffer_from_bytes(&runtime::spawn_result_stdout_bytes(&result))) } else { NativeValue::String(runtime::spawn_result_stdout(&result)) }),
-        (runtime::string("stderr"), if stderr_mode == 1.0 || stderr_mode == 2.0 { NativeValue::Null } else if buffer_output { native_box_web_bytes(runtime::buffer_from_bytes(&runtime::spawn_result_stderr_bytes(&result))) } else { NativeValue::String(runtime::spawn_result_stderr(&result)) }),
-        (runtime::string("error"), error.map(|error| native_caught(runtime::caught_value(error))).unwrap_or(NativeValue::Undefined)),
-    ];
-    NativeValue::Object(runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: fields, hash_index: NativeHashIndex::default() }))
+    let pid = runtime::spawn_result_pid(&result);
+    let output = |mode: f64, bytes: runtime::JsBytes<u8>, text: runtime::JsString| {
+        if mode != 0.0 {
+            NativeValue::Null
+        } else if buffer_output {
+            native_box_web_bytes(runtime::buffer_from_bytes(&bytes))
+        } else {
+            NativeValue::String(text)
+        }
+    };
+    let mut fields = Vec::new();
+    if let Some(error) = runtime::spawn_result_error(&result) {
+        let error = native_caught(runtime::caught_value(error));
+        native_spawn_error_arguments(&error, &Some(runtime::array_values(&args)));
+        fields.push((runtime::string("error"), error));
+    }
+    fields.push((runtime::string("status"), runtime::spawn_result_status(&result).map(NativeValue::Number).unwrap_or(NativeValue::Null)));
+    fields.push((runtime::string("signal"), runtime::spawn_result_signal(&result).map(NativeValue::String).unwrap_or(NativeValue::Null)));
+    // A command that did not start has no streams.
+    let (stdout, stderr) = if pid == 0.0 {
+        fields.push((runtime::string("output"), NativeValue::Null));
+        (NativeValue::Undefined, NativeValue::Undefined)
+    } else {
+        let stdout = output(stdout_mode, runtime::spawn_result_stdout_bytes(&result), runtime::spawn_result_stdout(&result));
+        let stderr = output(stderr_mode, runtime::spawn_result_stderr_bytes(&result), runtime::spawn_result_stderr(&result));
+        fields.push((runtime::string("output"), NativeValue::Array(runtime::array_new(vec![NativeValue::Null, stdout.clone(), stderr.clone()]))));
+        (stdout, stderr)
+    };
+    fields.push((runtime::string("pid"), NativeValue::Number(pid)));
+    fields.push((runtime::string("stdout"), stdout));
+    fields.push((runtime::string("stderr"), stderr));
+    native_literal_object(fields)
 }
 fn native_bun_spawn_sync(argv: runtime::JsArray<runtime::JsString>, stdin: f64, stdout: f64, stderr: f64) -> NativeValue {
     let length = runtime::array_len(&argv) as usize;
@@ -338,11 +399,11 @@ fn native_exec_file_sync(command: runtime::JsString, args: runtime::JsArray<runt
     let (stdin_mode, stdout_mode, stderr_mode) = if native_value_test(&stdio, "array") {
         (
             native_sync_stdio_mode(native_value_get(stdio.clone(), runtime::string("0")), 0.0),
-            native_sync_stdio_mode(native_value_get(stdio.clone(), runtime::string("1")), 0.0),
-            native_sync_stdio_mode(native_value_get(stdio, runtime::string("2")), 0.0),
+            native_sync_stdio_mode(native_value_get(stdio.clone(), runtime::string("1")), 1.0),
+            native_sync_stdio_mode(native_value_get(stdio, runtime::string("2")), 2.0),
         )
     } else {
-        let mode = native_sync_stdio_mode(stdio, 0.0);
+        let mode = native_sync_stdio_mode(stdio, -1.0);
         (mode, mode, mode)
     };
     let result = runtime::child_spawn_sync_full_input(&command, &args, timeout, &kill_signal, stdin_mode, stdout_mode, stderr_mode, pairs.as_ref(), &cwd, None, max_buffer);

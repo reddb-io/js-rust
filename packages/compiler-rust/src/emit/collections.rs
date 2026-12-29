@@ -46,7 +46,7 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
         .unwrap();
     }
     out.push_str("_ => None } }\n");
-    write!(out, "fn native_map_cursor(owner: &NativeValue) -> Option<NativeMapCursor> {{ match owner {{ {cursors} _ => None }} }}\n").unwrap();
+    writeln!(out, "fn native_map_cursor(owner: &NativeValue) -> Option<NativeMapCursor> {{ match owner {{ {cursors} _ => None }} }}").unwrap();
     out.push_str(include_str!("collection_iterator_support.rs"));
     for ty in needed {
         let Type::Map { key, .. } = &ty else {
@@ -137,6 +137,17 @@ pub(super) fn expression(
     module: &Emission<'_>,
 ) -> Option<String> {
     Some(match value {
+        Expr::DynFrom { value, .. } if matches!(value.as_ref(), Expr::ArrayGet { .. }) => {
+            let Expr::ArrayGet { arr, index, .. } = value.as_ref() else {
+                unreachable!("matched element read")
+            };
+            format!(
+                "{{ let array = {}; let index = {}; match runtime::array_get_present(&array, index) {{ Some(value) => {}, None => NativeValue::Undefined }} }}",
+                expr(arr, function, module),
+                expr(index, function, module),
+                values::boxed(&value.ty(), "value", module)
+            )
+        }
         Expr::ArrayGet { arr, index, .. } => {
             format!(
                 "{{ let array = {}; let index = {}; runtime::array_get(&array, index) }}",
@@ -173,7 +184,12 @@ pub(super) fn expression(
             let storage = "runtime::Gc::new(NativeMap { null_prototype: false, symbol_properties: None, entries: Vec::new(), hash_index: NativeHashIndex::default() })";
             if erased {
                 let view = typed_map_view(map_value, "map", module);
-                format!("{{ let map = {storage}; {entries} {view} }}")
+                // An empty map used directly as an iterator receiver has no
+                // insertions or variable annotation to constrain its key.
+                let key = rust_type((**key).clone(), module);
+                format!(
+                    "{{ let map: runtime::Gc<NativeMap<{key}, NativeValue>> = {storage}; {entries} {view} }}"
+                )
             } else {
                 format!(
                     "{{ let map: {} = {storage}; {entries} map }}",
@@ -613,7 +629,7 @@ pub(super) fn expression(
                         if matches!(arg.ty(), Type::Array { .. }) {
                             format!("runtime::array_concat_from(&result, &arg{i});")
                         } else if arg.ty() == Type::Dyn {
-                            format!("match arg{i} {{ NativeValue::Array(source) => {{ runtime::array_concat_from(&result, &source); }}, value => {{ runtime::array_push(&result, value); }} }}")
+                            format!("match native_array_to_dynamic(&arg{i}) {{ Some(source) => {{ runtime::array_concat_from(&result, &source); }}, None => {{ runtime::array_push(&result, arg{i}); }} }}")
                         } else {
                             format!(
                                 "runtime::array_push(&result, {});",

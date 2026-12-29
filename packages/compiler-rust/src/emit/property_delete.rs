@@ -17,6 +17,9 @@ impl runtime::NativeDeleteValue for NativeValue {
             properties.with_mut(|data| native_remove_property(data, key));
             return D::Deleted;
         }
+        if native_value_is_array(self) && native_getter_lookup(self, key).is_some() && !native_getter_delete(self, key) {
+            return D::NonConfigurable("[object Array]");
+        }
         match self {
             Self::Undefined | Self::Null => D::Nullish,
 "#);
@@ -31,6 +34,10 @@ impl runtime::NativeDeleteValue for NativeValue {
         );
     }
     out.push_str(r#"
+            Self::Regex(regex) => {
+                if *key == "lastIndex" { return D::NonConfigurable("[object RegExp]"); }
+                native_regex_properties(regex).delete_own_property(key)
+            }
             Self::Promise(promise) => {
                 runtime::promise_own_delete(promise, &native_promise_data_key(key));
                 D::Deleted

@@ -208,10 +208,13 @@ pub(super) fn direct_records(module: &Module) -> std::collections::HashSet<usize
         }
         // An erased record can be mutated, deleted from, or observed by
         // identity through the dynamic view. Keep the original property store
-        // instead of boxing a detached scalar-layout value. Union erasure can
-        // carry such a record too, so retain each represented record arm.
+        // instead of boxing a detached scalar-layout value. An erased array
+        // exposes its elements through the same dynamic record conversions.
         Expr::DynFrom { value, .. }
-            if matches!(value.ty(), Type::Record { .. } | Type::Union { .. }) =>
+            if matches!(
+                value.ty(),
+                Type::Record { .. } | Type::Union { .. } | Type::Array { .. }
+            ) =>
         {
             make_shared(&value.ty())
         }

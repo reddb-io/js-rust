@@ -22,6 +22,12 @@ pub trait NativeJsonValue: Clone {
     fn json_keys(&self) -> Vec<JsString>;
     fn json_call(&self, holder: &Self, args: &[Self]) -> Self;
     fn json_primitive_string(&self) -> JsString;
+    /// The result of a built-in `toJSON` such as `Date.prototype.toJSON`.
+    fn json_native(&self) -> Option<Self> { None }
+    /// The primitive inside a Number, String, Boolean or BigInt object.
+    fn json_unboxed(self) -> Self { self }
+    /// The class named by the circular-structure error.
+    fn json_constructor(&self) -> Option<JsString> { None }
     fn json_define(&self, _key: &JsString, _value: Self) {
         throw_type_error("js-rust: JSON reviver property creation is not ported by this adapter".into())
     }
@@ -56,9 +62,13 @@ fn native_json_prepare<V: NativeJsonValue>(
             | NativeJsonKind::Function
             | NativeJsonKind::BigInt
     ) {
-        let hook = value.json_get(&string("toJSON"));
-        if matches!(hook.json_kind(), NativeJsonKind::Function) {
-            value = hook.json_call(&value, &[V::json_from_node(JsonNode::String(key.clone()))]);
+        if let Some(converted) = value.json_native() {
+            value = converted;
+        } else {
+            let hook = value.json_get(&string("toJSON"));
+            if matches!(hook.json_kind(), NativeJsonKind::Function) {
+                value = hook.json_call(&value, &[V::json_from_node(JsonNode::String(key.clone()))]);
+            }
         }
     }
     if let Some(callback) = replacer {
@@ -68,7 +78,7 @@ fn native_json_prepare<V: NativeJsonValue>(
         );
     }
     NativeJsonSerialization {
-        value,
+        value: value.json_unboxed(),
         replacer: replacer.clone(),
         properties: properties.clone(),
     }
@@ -97,7 +107,7 @@ impl<V: NativeJsonValue> JsonValue for NativeJsonSerialization<V> {
                     .properties
                     .as_ref()
                     .map_or_else(|| self.value.json_keys(), |keys| keys.as_ref().clone());
-                json_write_native_object(identity, keys, writer, |key| {
+                json_write_native_object(identity, self.value.json_constructor(), keys, writer, |key| {
                     native_json_prepare(&self.value, key, &self.replacer, &self.properties)
                 });
             }
@@ -120,6 +130,7 @@ impl<V: NativeJsonValue> JsonValue for NativeJsonSerialization<V> {
 
 pub fn json_write_native_object<T: JsonValue>(
     identity: usize,
+    constructor: Option<JsString>,
     keys: Vec<JsString>,
     writer: &mut JsonWriter,
     read: impl Fn(&JsString) -> T,
@@ -134,6 +145,7 @@ pub fn json_write_native_object<T: JsonValue>(
     writer.stack.push(JsonSeen {
         identity,
         is_array: false,
+        constructor,
         edge: None,
     });
     writer.begin_object();
@@ -160,6 +172,7 @@ pub fn json_write_native_array<T: JsonValue>(
     writer.stack.push(JsonSeen {
         identity,
         is_array: true,
+        constructor: None,
         edge: None,
     });
     writer.begin_array();
@@ -180,7 +193,7 @@ pub fn native_json_stringify<V: NativeJsonValue>(args: Vec<V>) -> V {
         K::Array { length, .. } => {
             let mut keys = Vec::new();
             for index in 0..length {
-                let item = replacer.json_get(&string(&index.to_string()));
+                let item = replacer.json_get(&string(&index.to_string())).json_unboxed();
                 let key = match item.json_kind() {
                     K::String(value) => Some(value),
                     K::Number(_) => Some(item.json_primitive_string()),
@@ -202,7 +215,7 @@ pub fn native_json_stringify<V: NativeJsonValue>(args: Vec<V>) -> V {
         ),
         _ => (None, None),
     };
-    let space = args.get(2).cloned().unwrap_or_else(V::json_undefined);
+    let space = args.get(2).cloned().unwrap_or_else(V::json_undefined).json_unboxed();
     let indent = match space.json_kind() {
         K::Number(value) => JsString::from(" ".repeat(if value.is_nan() || value < 0.0 {
             0

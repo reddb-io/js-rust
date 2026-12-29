@@ -1,7 +1,7 @@
 import { globSync } from "node:fs";
 import { join, sep } from "node:path";
 
-const root = join(process.cwd(), "tests", "corpus", "fixtures", "glob-native");
+const root = join(import.meta.dirname, "..", "fixtures", "glob-native");
 console.log(globSync("**/*.txt", {
   cwd: root,
   exclude: ["**/target/**", "**/node_modules/**"],

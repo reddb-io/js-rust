@@ -76,6 +76,10 @@ fn net_poll_handles() -> NetPollHandles {
                     handles.unpollable = true;
                     return;
                 }
+                let NetStream::Tcp(stream) = stream else {
+                    handles.unpollable = true;
+                    return;
+                };
                 match stream.try_clone() {
                     Ok(stream) => handles.streams.push((stream, events)),
                     Err(_) => handles.unpollable = true,

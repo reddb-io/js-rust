@@ -65,10 +65,7 @@ pub fn fs_write_file_bytes_mode(path: &JsString, data: &JsBytes<u8>, mode: f64) 
     let mut file = options
         .open(path.to_utf8_lossy())
         .unwrap_or_else(|error| throw_fs_error("open", path, error));
-    let result = data.with(|data| {
-        let storage = data.storage.borrow();
-        file.write_all(&storage[data.offset..data.offset + data.length])
-    });
+    let result = bytes_read(data, |data| file.write_all(data));
     if let Err(error) = result {
         throw_fs_error("write", path, error);
     }

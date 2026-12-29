@@ -2,34 +2,149 @@
 // engine or source island participates in request or response processing.
 fn native_abort_controller_new() -> NativeValue {
     let signal = runtime::abort_controller_new::<NativeValue>();
-    NativeValue::Object(runtime::Gc::new(NativeMap {
-        null_prototype: false,
-        symbol_properties: None,
-        entries: vec![
-            (runtime::string("signal"), NativeValue::AbortSignal(signal.clone())),
-            (runtime::string("abort"), NativeValue::AbortControllerAbort(signal)),
-        ],
-        hash_index: NativeHashIndex::default(),
-    }))
+    let controller = native_literal_object(Vec::new());
+    // Both belong to the prototype, so neither is an enumerable own property.
+    for (key, value) in [
+        ("signal", NativeValue::AbortSignal(signal.clone())),
+        ("abort", NativeValue::AbortControllerAbort(signal)),
+    ] {
+        native_define_ordinary_data_descriptor(&controller, &runtime::string(key), runtime::DataDescriptor {
+            value: Some(value), writable: Some(true), enumerable: Some(false), configurable: Some(true),
+        });
+    }
+    controller
 }
 
-fn native_transform_stream_new() -> NativeValue {
-    let readable = runtime::web_stream_empty(runtime::bytes_empty::<u8>());
-    let writable = NativeValue::Object(runtime::Gc::new(NativeMap {
-        null_prototype: false,
-        symbol_properties: None,
-        entries: Vec::new(),
+fn native_text_decoder_label(value: NativeValue) -> f64 {
+    if matches!(value, NativeValue::Undefined) { return -1.0; }
+    let text = native_value_string(value);
+    let label = text.to_utf8_lossy();
+    lookup_text_decoder_encoding(&label).unwrap_or_else(|| {
+        runtime::throw_range_error_code(
+            format!("The \"{label}\" encoding is not supported"),
+            "ERR_ENCODING_NOT_SUPPORTED",
+        )
+    })
+}
+
+/// `decoder.decode(input, { stream })` on a decoder without a static type.
+fn native_text_decoder_decode(receiver: NativeValue, args: Vec<NativeValue>) -> NativeValue {
+    if !native_is_text_decoder(&receiver) {
+        runtime::throw_type_error_code(
+            "Value of \"this\" must be of type TextDecoder".into(),
+            "ERR_INVALID_THIS",
+        );
+    }
+    let field = |name: &str| {
+        native_value_get(
+            receiver.clone(),
+            runtime::JsString::from(format!("\0js-rust.textDecoder.{name}")),
+        )
+    };
+    let number = |name: &str| match field(name) {
+        NativeValue::Number(value) => value,
+        _ => unreachable!("js-rust: TextDecoder state"),
+    };
+    let input = match args.first() {
+        None | Some(NativeValue::Undefined) => runtime::bytes_alloc::<u8>(0.0),
+        Some(value) => native_value_view_bytes(value).unwrap_or_else(|| {
+            runtime::throw_type_error_code(
+                "The \"list\" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView.".into(),
+                "ERR_INVALID_ARG_TYPE",
+            )
+        }),
+    };
+    let stream = match args.get(1) {
+        None | Some(NativeValue::Undefined | NativeValue::Null) => false,
+        Some(options) => native_value_test(
+            &native_value_get(options.clone(), runtime::string("stream")),
+            "truthy",
+        ),
+    };
+    NativeValue::String(runtime::text_decode_selected(
+        number("handle"),
+        &input,
+        stream,
+        matches!(field("fatal"), NativeValue::Boolean(true)),
+        number("encoding"),
+    ))
+}
+
+fn native_transform_stream_new(source: NativeValue) -> NativeValue {
+    let readable = runtime::web_stream_manual();
+    let controller = NativeValue::WebBytesController(readable.clone());
+    let state = NativeValue::Object(runtime::Gc::new(NativeMap {
+        null_prototype: true, symbol_properties: None,
+        entries: vec![
+            (runtime::string("source"), source.clone()),
+            (runtime::string("controller"), controller.clone()),
+        ],
         hash_index: NativeHashIndex::default(),
     }));
+    let sink = NativeValue::Object(runtime::Gc::new(NativeMap {
+        null_prototype: true, symbol_properties: None,
+        entries: vec![
+            (runtime::string("write"), NativeValue::WritableMethod(Box::new(state.clone()), 4)),
+            (runtime::string("close"), NativeValue::WritableMethod(Box::new(state.clone()), 5)),
+            (runtime::string("abort"), NativeValue::WritableMethod(Box::new(state), 6)),
+        ],
+        hash_index: NativeHashIndex::default(),
+    }));
+    if !matches!(source, NativeValue::Undefined) {
+        let start = native_value_get(source.clone(), runtime::string("start"));
+        if !matches!(start, NativeValue::Undefined) {
+            let result = native_value_call_with_this(start, source, vec![controller], "TransformStream start");
+            if let NativeValue::Promise(promise) = result {
+                let started = runtime::promise_view_map(&promise, |_| runtime::bytes_empty());
+                runtime::web_stream_start(&readable, &started);
+            }
+        }
+    }
     NativeValue::Object(runtime::Gc::new(NativeMap {
         null_prototype: false,
         symbol_properties: None,
         entries: vec![
             (runtime::string("readable"), NativeValue::WebBytesStream(readable)),
-            (runtime::string("writable"), writable),
+            (runtime::string("writable"), native_writable_stream_new(sink)),
         ],
         hash_index: NativeHashIndex::default(),
     }))
+}
+
+fn native_transform_sink(state: NativeValue, method: u8, mut args: Vec<NativeValue>) -> NativeValue {
+    let source = native_value_get(state.clone(), runtime::string("source"));
+    let controller = native_value_get(state, runtime::string("controller"));
+    let NativeValue::WebBytesController(stream) = &controller else { unreachable!() };
+    if method == 6 {
+        runtime::web_stream_error(stream, runtime::caught_value(args.pop().unwrap_or(NativeValue::Undefined)));
+        return NativeValue::Undefined;
+    }
+    let name = if method == 4 { "transform" } else { "flush" };
+    let callback = if matches!(source, NativeValue::Undefined) { NativeValue::Undefined }
+        else { native_value_get(source.clone(), runtime::string(name)) };
+    let result = if matches!(callback, NativeValue::Undefined) {
+        if method == 4 {
+            let bytes = native_fetch_body_bytes(args.pop().unwrap_or(NativeValue::Undefined))
+                .unwrap_or_else(|| runtime::throw_type_error("Expected a byte chunk".into()));
+            runtime::web_stream_enqueue(stream, bytes);
+        }
+        NativeValue::Undefined
+    } else {
+        args.push(controller.clone());
+        native_value_call_with_this(callback, source, args, name)
+    };
+    if method == 5 {
+        if let NativeValue::Promise(promise) = &result {
+            runtime::promise_then_traced(promise, stream.clone(), |stream, outcome| match outcome {
+                Ok(_) if runtime::web_stream_readable(&stream) => runtime::web_stream_close(&stream),
+                Err(error) => runtime::web_stream_error(&stream, error),
+                _ => {}
+            });
+        } else if runtime::web_stream_readable(stream) {
+            runtime::web_stream_close(stream);
+        }
+    }
+    result
 }
 
 fn native_abort_signal_static(method: u8, args: Vec<NativeValue>) -> NativeValue {
@@ -41,7 +156,7 @@ fn native_abort_signal_static(method: u8, args: Vec<NativeValue>) -> NativeValue
             let delay = native_compare_number(&args[0]);
             NativeValue::AbortSignal(runtime::abort_signal_timeout(
                 delay,
-                NativeValue::String(runtime::string("TimeoutError")),
+                native_abort_reason("TimeoutError", "The operation was aborted due to timeout"),
             ))
         }
         1 => {
@@ -63,9 +178,12 @@ fn native_abort_signal_static(method: u8, args: Vec<NativeValue>) -> NativeValue
             if args.len() > 1 {
                 runtime::throw_type_error("AbortSignal.abort accepts at most one reason".into());
             }
-            NativeValue::AbortSignal(runtime::abort_signal_new_aborted(
-                args.first().cloned().unwrap_or(NativeValue::Undefined),
-            ))
+            NativeValue::AbortSignal(runtime::abort_signal_new_aborted(match args.first() {
+                None | Some(NativeValue::Undefined) => {
+                    native_abort_reason("AbortError", "This operation was aborted")
+                }
+                Some(reason) => reason.clone(),
+            }))
         }
         _ => unreachable!("native AbortSignal static method"),
     }
@@ -108,6 +226,64 @@ fn native_fetch_headers(value: NativeValue) -> runtime::JsArray<runtime::JsStrin
     };
     runtime::array_new(runtime::http_request_headers(&headers).into_iter()
         .flat_map(|(name, value)| [name, value]).collect())
+}
+
+/// `new URLSearchParams(init)`: a sequence of pairs, a record or a query string.
+fn native_search_params_from(init: NativeValue) -> NativeValue {
+    let params = runtime::search_params_new();
+    let iterator = |value: &NativeValue| {
+        native_value_symbol_get(value.clone(), runtime::symbol_well_known(runtime::WellKnownSymbol::Iterator))
+    };
+    let absent = |value: &NativeValue| matches!(value, NativeValue::Undefined | NativeValue::Null);
+    match &init {
+        NativeValue::Undefined | NativeValue::Null => {}
+        NativeValue::SearchParams(source) => {
+            for index in 0..runtime::search_params_size(source) as usize {
+                let index = index as f64;
+                runtime::search_params_append(
+                    &params,
+                    &runtime::search_params_key_at(source, index),
+                    &runtime::search_params_value_at(source, index),
+                );
+            }
+        }
+        _ if !native_constructor_result_is_object(&init) => {
+            return NativeValue::SearchParams(runtime::search_params_parse(&native_value_string(init)));
+        }
+        _ if absent(&iterator(&init)) => {
+            let NativeValue::Array(keys) = native_value_keys(init.clone()) else { unreachable!() };
+            for index in 0..runtime::array_len(&keys) as usize {
+                let key = native_value_string(runtime::array_get(&keys, index as f64));
+                let value = native_value_string(native_value_get(init.clone(), key.clone()));
+                runtime::search_params_append(&params, &key, &value);
+            }
+        }
+        _ => {
+            if !native_value_is_function(&iterator(&init)) {
+                runtime::throw_type_error_code("Query pairs must be iterable".into(), "ERR_ARG_NOT_ITERABLE");
+            }
+            let pairs = native_value_iterable_drained(init);
+            for index in 0..runtime::array_len(&pairs) as usize {
+                let pair = runtime::array_get(&pairs, index as f64);
+                let items = (native_constructor_result_is_object(&pair)
+                    && native_value_is_function(&iterator(&pair)))
+                .then(|| native_value_iterable_drained(pair))
+                .filter(|items| runtime::array_len(items) == 2.0)
+                .unwrap_or_else(|| {
+                    runtime::throw_type_error_code(
+                        "Each query pair must be an iterable [name, value] tuple".into(),
+                        "ERR_INVALID_TUPLE",
+                    )
+                });
+                runtime::search_params_append(
+                    &params,
+                    &native_value_string(runtime::array_get(&items, 0.0)),
+                    &native_value_string(runtime::array_get(&items, 1.0)),
+                );
+            }
+        }
+    }
+    NativeValue::SearchParams(params)
 }
 
 fn native_headers_new(init: NativeValue) -> NativeValue {

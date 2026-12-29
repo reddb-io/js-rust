@@ -62,13 +62,16 @@ pub(super) fn expression(
             "{{ let unported: NativeValue = runtime::throw_error_code(format!(\"js-rust: {{}} used as a function value is not ported\", native_value_string({})), \"JSR1031\"); #[allow(unreachable_code)] unported }}",
             arg()
         ),
+        "dyn.objectAssignArgs" => format!("native_object_assign_args({})", arg()),
         "dyn.arrayApply" => format!("native_array_apply_construct({})", arg()),
         "dyn.unportedConstruct" => format!(
             "{{ let unported: NativeValue = runtime::throw_error_code(format!(\"js-rust: {{}} is not ported\", native_value_string({})), \"JSR1031\"); #[allow(unreachable_code)] unported }}",
             arg()
         ),
-        "module.requireMain" => format!("native_require_main({})", arg()),
         "http2.constants" => "native_http2_constants()".into(),
+        "dyn.arrayPrototype" => "native_array_prototype_value()".into(),
+        "dyn.numberPrototype" => "native_primitive_prototype(false)".into(),
+        "dyn.stringPrototype" => "native_primitive_prototype(true)".into(),
         "dyn.objectPrototype" => "native_object_prototype_value()".into(),
         "dyn.errorPrototype" => "native_error_prototype_value()".into(),
         "dyn.expectUndefined" => format!(
@@ -78,6 +81,18 @@ pub(super) fn expression(
         "dyn.structuredClone" => format!("native_structured_clone({}, &mut Vec::new())", arg()),
         "dyn.getPrototypeOf" => format!("native_value_get_prototype({})", arg()),
         "dyn.asyncIterator" => format!("native_value_async_iterator({})", arg()),
+        "dyn.forAwaitIterator" => format!("native_value_for_await_iterator({})", arg()),
+        "dyn.forAwaitSync" => format!("native_value_for_await_sync(&({}))", arg()),
+        "dyn.forAwaitNext" | "dyn.forAwaitClose" => format!(
+            "native_async_iterator_{}(&({}), {})",
+            if r#fn == "dyn.forAwaitNext" {
+                "next"
+            } else {
+                "close"
+            },
+            arg(),
+            expr(&args[1], function, module)
+        ),
         _ => return None,
     })
 }

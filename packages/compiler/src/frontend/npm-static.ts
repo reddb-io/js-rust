@@ -60,7 +60,11 @@
  * the state, so a flagless compile after a flagged one sees a clean
  * slate. */
 
-import { thirdPartyDeclarationReason } from "./npm-static-declarations.js";
+import {
+  applyNpmStaticDeclarationOverloads,
+  applyNpmStaticDeclarationProperties,
+  thirdPartyDeclarationReason,
+} from "./npm-static-declarations.js";
 import type { NpmStaticDeclarationOverloads, NpmStaticDeclarationProperties } from "./npm-static-declarations.js";
 import { rewriteBundlerCjsExports } from "./npm-static-rewrite.js";
 import { RuntimeTypeBridge, resetRuntimeTypeBridgeFiles } from "./npm-static-types.js";
@@ -357,7 +361,19 @@ export function npmStaticFsShadow(): NpmStaticFsShadow | null {
             if (answer !== null && typeof answer === "object") {
               reportNpmStaticOffender(target.pkg, process.env["JS_RUST_TRACE_FENCE"] ? `${answer.degrade} [${path}]` : answer.degrade);
             } else {
-              rewritten = path.endsWith(".cjs") ? answer : types.append(path, answer ?? source, target.pkg);
+              // Project only declarations matched to this runtime file by loadProgram.
+              // Each pass reads the output of the previous one so its offsets apply.
+              const normalized = path.split("\\").join("/");
+              const overloads = declarationOverloads.get(normalized);
+              const properties = declarationProperties.get(normalized);
+              let text = answer ?? source;
+              if (overloads !== undefined) {
+                text = applyNpmStaticDeclarationOverloads(path, text, overloads)?.text ?? text;
+              }
+              if (properties !== undefined) {
+                text = applyNpmStaticDeclarationProperties(path, text, properties)?.text ?? text;
+              }
+              rewritten = path.endsWith(".cjs") ? (text === source ? null : text) : types.append(path, text, target.pkg);
             }
           }
         } catch {

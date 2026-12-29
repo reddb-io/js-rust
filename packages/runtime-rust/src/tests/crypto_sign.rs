@@ -55,8 +55,7 @@ fn rsa_sign_wrong_passphrase_does_not_finalize_the_signer() {
             &string("base64"),
         )
     }))
-    .err()
-    .expect("wrong password must fail");
+    .expect_err("wrong password must fail");
     assert_eq!(
         caught_error_code(&caught_from_panic(panic)).as_deref(),
         Some("ERR_OSSL_BAD_DECRYPT")

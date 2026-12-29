@@ -29,19 +29,11 @@ impl Lowerer<'_> {
                             | SyntaxKind::GreaterThanGreaterThanGreaterThanToken
                     )
             {
-                // Unchecked JavaScript index variables (`var i; i = this.leftover;
-                // g[i] = ...`, tweetnacl) are erased; numbers and canonical
-                // numeric strings index the view, undefined fails explicitly.
-                let javascript_key = parameter_abi::is_javascript(node)
-                    && matches!(
-                        source.kind(),
-                        SyntaxKind::Identifier
-                            | SyntaxKind::PropertyAccessExpression
-                            | SyntaxKind::ElementAccessExpression
-                            | SyntaxKind::PostfixUnaryExpression
-                            | SyntaxKind::PrefixUnaryExpression
-                    );
-                if !javascript_key {
+                // Unchecked JavaScript keys (`var i; i = this.leftover;
+                // g[i] = ...`, `table[c.charCodeAt(0)] = 1`) are erased; numbers
+                // and canonical numeric strings index the view, and any other
+                // value fails explicitly at run time.
+                if !parameter_abi::is_javascript(node) {
                     return Err(
                         self.refuse(node, "typed array writes require a represented numeric key")
                     );
@@ -58,7 +50,11 @@ impl Lowerer<'_> {
             return Err(self.refuse(node, "typed array writes require a represented numeric key"));
         };
         let arms = self.unions[union_id].arms.clone();
-        if arms.contains(&Type::F64) && arms.iter().all(|arm| matches!(arm, Type::F64 | Type::Undefined)) {
+        if arms.contains(&Type::F64)
+            && arms
+                .iter()
+                .all(|arm| matches!(arm, Type::F64 | Type::Undefined))
+        {
             // `var i;` later used as a loop index: the uninitialized slot
             // owns an undefined arm. A number key converts as usual; an
             // undefined key fails the numeric-index invariant explicitly.

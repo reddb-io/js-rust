@@ -139,8 +139,15 @@ impl CryptoDigest {
 /// The static lane never reaches the `None` arm — the frontend fences
 /// every other literal — but the island does: `createHash(alg)` takes a
 /// runtime string, so the island needs to ask rather than assert.
+/// OpenSSL matches digest names without case and also knows them by the
+/// signature scheme they belong to (`RSA-SHA256`).
+fn crypto_algorithm_name(algorithm: &JsString) -> String {
+    let name = algorithm.to_utf8_lossy().to_ascii_lowercase();
+    name.strip_prefix("rsa-").map(str::to_owned).unwrap_or(name)
+}
+
 fn crypto_digest_algorithm_opt(algorithm: &JsString) -> Option<CryptoDigest> {
-    match algorithm.to_utf8_lossy() {
+    match crypto_algorithm_name(algorithm).as_str() {
         "md5" => Some(CryptoDigest::Md5),
         "sha1" => Some(CryptoDigest::Ring(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY)),
         "sha256" => Some(CryptoDigest::Ring(&ring::digest::SHA256)),
@@ -189,10 +196,7 @@ fn crypto_hash_digest(algorithm: &JsString, data: &[u8], encoding: &JsString) ->
 /// Reads a Buffer/typed-array handle's bytes. Two handles can be read at
 /// once (both borrows are shared) even when they alias one storage.
 fn crypto_with_bytes<T>(data: &JsBytes<u8>, body: impl FnOnce(&[u8]) -> T) -> T {
-    data.with(|bytes| {
-        let storage = bytes.storage.borrow();
-        body(&storage[bytes.offset..bytes.offset + bytes.length])
-    })
+    bytes_read(data, body)
 }
 
 /// The HMAC counterpart of `CryptoDigest`. `ring::hmac` picks the block
@@ -218,7 +222,7 @@ impl CryptoHmac {
 /// The HMAC counterpart of `crypto_digest_algorithm_opt` — the two tables
 /// carry the same names.
 fn crypto_hmac_algorithm_opt(algorithm: &JsString) -> Option<CryptoHmac> {
-    match algorithm.to_utf8_lossy() {
+    match crypto_algorithm_name(algorithm).as_str() {
         "md5" => Some(CryptoHmac::Md5),
         "sha1" => Some(CryptoHmac::Ring(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY)),
         "sha256" => Some(CryptoHmac::Ring(ring::hmac::HMAC_SHA256)),
@@ -246,8 +250,16 @@ fn crypto_invalid_digest(algorithm: &JsString) -> ! {
     )
 }
 
+/// What a hash handle computes: `createHash` and `createHmac` hand out objects
+/// with the same methods, which differ in their result.
+#[derive(Clone)]
+enum CryptoHashKind {
+    Digest(CryptoDigest),
+    Hmac(CryptoHmac, Vec<u8>),
+}
+
 pub struct CryptoHashData {
-    algorithm: CryptoDigest,
+    kind: CryptoHashKind,
     data: Vec<u8>,
     finalized: bool,
 }
@@ -265,6 +277,9 @@ impl ClearEdges for CryptoHashData {
 
 impl Drop for CryptoHashData {
     fn drop(&mut self) {
+        if let CryptoHashKind::Hmac(_, key) = &mut self.kind {
+            key.fill(0);
+        }
         self.data.fill(0);
     }
 }
@@ -525,7 +540,19 @@ pub fn crypto_hash_new(algorithm: &JsString) -> JsCryptoHash {
         throw_error("Digest method not supported".to_owned());
     };
     Gc::new(CryptoHashData {
-        algorithm,
+        kind: CryptoHashKind::Digest(algorithm),
+        data: Vec::new(),
+        finalized: false,
+    })
+}
+
+/// `createHmac` as a value of the same type as a hash.
+pub fn crypto_hash_new_hmac(algorithm: &JsString, key: &JsBytes<u8>) -> JsCryptoHash {
+    let Some(algorithm) = crypto_hmac_algorithm_opt(algorithm) else {
+        crypto_invalid_digest(algorithm);
+    };
+    Gc::new(CryptoHashData {
+        kind: CryptoHashKind::Hmac(algorithm, crypto_with_bytes(key, <[u8]>::to_vec)),
         data: Vec::new(),
         finalized: false,
     })
@@ -598,8 +625,11 @@ pub fn crypto_hash_copy(hash: &JsCryptoHash) -> JsCryptoHash {
         if state.finalized {
             crypto_hash_finalized();
         }
+        if matches!(state.kind, CryptoHashKind::Hmac(..)) {
+            throw_type_error("hmac.copy is not a function".to_owned());
+        }
         Gc::new(CryptoHashData {
-            algorithm: state.algorithm,
+            kind: state.kind.clone(),
             data: state.data.clone(),
             finalized: false,
         })
@@ -608,11 +638,14 @@ pub fn crypto_hash_copy(hash: &JsCryptoHash) -> JsCryptoHash {
 
 fn crypto_hash_finish(hash: &JsCryptoHash) -> Vec<u8> {
     hash.with_mut(|state| {
-        if state.finalized {
-            crypto_hash_finalized();
+        let finalized = std::mem::replace(&mut state.finalized, true);
+        match &state.kind {
+            // A second digest of an HMAC is empty; one of a hash throws.
+            CryptoHashKind::Hmac(..) if finalized => Vec::new(),
+            CryptoHashKind::Hmac(algorithm, key) => algorithm.sign(key, &state.data),
+            CryptoHashKind::Digest(_) if finalized => crypto_hash_finalized(),
+            CryptoHashKind::Digest(algorithm) => algorithm.digest(&state.data),
         }
-        state.finalized = true;
-        state.algorithm.digest(&state.data)
     })
 }
 
@@ -817,11 +850,7 @@ fn crypto_random_fill_range(bytes: &JsBytes<u8>, offset: f64, size: f64) -> JsBy
     }
     let offset = offset as usize;
     let size = size as usize;
-    bytes.with(|data| {
-        let mut storage = data.storage.borrow_mut();
-        let start = data.offset + offset;
-        crypto_random_fill(&mut storage[start..start + size]);
-    });
+    bytes_update(bytes, offset, size, crypto_random_fill);
     bytes.clone()
 }
 
@@ -1055,10 +1084,7 @@ fn crypto_x509_validity(input: &[u8], want_to: bool) -> JsString {
 macro_rules! crypto_x509_exports {
     ($bytes:ident, $text:ident, $operation:ident $(, $argument:expr)?) => {
         pub fn $bytes(data: &JsBytes<u8>) -> JsString {
-            data.with(|bytes| {
-                let storage = bytes.storage.borrow();
-                $operation(&storage[bytes.offset..bytes.offset + bytes.length] $(, $argument)?)
-            })
+            bytes_read(data, |bytes| $operation(bytes $(, $argument)?))
         }
 
         pub fn $text(data: &JsString) -> JsString {

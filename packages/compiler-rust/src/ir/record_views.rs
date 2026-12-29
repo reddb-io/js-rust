@@ -27,9 +27,8 @@ fn field_match_score(source: &Record, target: &Record, checked: bool) -> (usize,
             .find(|old| same_field_name(&old.name, &field.name))
         {
             exact += usize::from(old.r#type == field.r#type);
-            retained += usize::from(
-                checked && old.r#type != Type::Dyn && field.r#type != Type::Dyn,
-            );
+            retained +=
+                usize::from(checked && old.r#type != Type::Dyn && field.r#type != Type::Dyn);
         }
     }
     (exact, retained)
@@ -199,14 +198,14 @@ fn view_pairs_with_mode(
     fn field_view_compatible_inner(
         source: &Type,
         target: &Type,
-        records: &[Record],
-        unions: &[Union],
         depth: usize,
         allow_callback_width: bool,
         allow_optional_widening: bool,
         active: &mut Vec<(Type, Type)>,
         checks: &mut ViewChecks<'_>,
     ) -> bool {
+        let records = checks.records;
+        let unions = checks.unions;
         if source == target {
             return true;
         }
@@ -291,8 +290,6 @@ fn view_pairs_with_mode(
                 return field_view_compatible_inner(
                     source_inner,
                     target_inner,
-                    records,
-                    unions,
                     depth + 1,
                     allow_callback_width,
                     allow_optional_widening,
@@ -307,8 +304,6 @@ fn view_pairs_with_mode(
                     field_view_compatible_inner(
                         source_arm,
                         target,
-                        records,
-                        unions,
                         depth + 1,
                         allow_callback_width,
                         allow_optional_widening,
@@ -345,8 +340,6 @@ fn view_pairs_with_mode(
                         || field_view_compatible_inner(
                             source_elem,
                             target_elem,
-                            records,
-                            unions,
                             depth + 1,
                             allow_callback_width,
                             allow_optional_widening,
@@ -381,8 +374,6 @@ fn view_pairs_with_mode(
                         field_view_compatible_inner(
                             target,
                             source,
-                            records,
-                            unions,
                             depth + 1,
                             allow_callback_width,
                             allow_optional_widening,
@@ -397,8 +388,6 @@ fn view_pairs_with_mode(
                     || field_view_compatible_inner(
                         source_ret,
                         target_ret,
-                        records,
-                        unions,
                         depth + 1,
                         allow_callback_width,
                         allow_optional_widening,
@@ -500,8 +489,6 @@ fn view_pairs_with_mode(
                         field_view_compatible_inner(
                             source,
                             arm,
-                            records,
-                            unions,
                             depth + 1,
                             allow_callback_width,
                             allow_optional_widening,
@@ -553,8 +540,6 @@ fn view_pairs_with_mode(
                             field_view_compatible_inner(
                                 &field.r#type,
                                 &other.r#type,
-                                records,
-                                unions,
                                 depth + 1,
                                 allow_callback_width,
                                 allow_optional_widening,
@@ -565,8 +550,6 @@ fn view_pairs_with_mode(
                         && field_view_compatible_inner(
                             &field.r#type,
                             target_index,
-                            records,
-                            unions,
                             depth + 1,
                             allow_callback_width,
                             allow_optional_widening,
@@ -606,8 +589,6 @@ fn view_pairs_with_mode(
                             field_view_compatible_inner(
                                 &field.r#type,
                                 &other.r#type,
-                                records,
-                                unions,
                                 depth + 1,
                                 allow_callback_width,
                                 allow_optional_widening,
@@ -619,8 +600,6 @@ fn view_pairs_with_mode(
                 && field_view_compatible_inner(
                     source_index,
                     target_index,
-                    records,
-                    unions,
                     depth + 1,
                     allow_callback_width,
                     allow_optional_widening,
@@ -630,8 +609,6 @@ fn view_pairs_with_mode(
                 && field_view_compatible_inner(
                     target_index,
                     source_index,
-                    records,
-                    unions,
                     depth + 1,
                     allow_callback_width,
                     allow_optional_widening,
@@ -674,8 +651,6 @@ fn view_pairs_with_mode(
                 return field_view_compatible_inner(
                     source_index,
                     target_index,
-                    records,
-                    unions,
                     depth + 1,
                     allow_callback_width,
                     allow_optional_widening,
@@ -707,8 +682,6 @@ fn view_pairs_with_mode(
                     field_view_compatible_inner(
                         &field.r#type,
                         index,
-                        records,
-                        unions,
                         depth + 1,
                         allow_callback_width,
                         allow_optional_widening,
@@ -742,8 +715,6 @@ fn view_pairs_with_mode(
                     field_view_compatible_inner(
                         index,
                         &field.r#type,
-                        records,
-                        unions,
                         depth + 1,
                         allow_callback_width,
                         allow_optional_widening,
@@ -807,8 +778,6 @@ fn view_pairs_with_mode(
                         Some(source_field) => field_view_compatible_inner(
                             &source_field.r#type,
                             &target_field.r#type,
-                            records,
-                            unions,
                             depth + 1,
                             allow_callback_width,
                             allow_optional_widening,
@@ -865,8 +834,6 @@ fn view_pairs_with_mode(
                             field_view_compatible_inner(
                                 source_arm,
                                 target_arm,
-                                records,
-                                unions,
                                 depth + 1,
                                 allow_callback_width,
                                 allow_optional_widening,
@@ -884,8 +851,14 @@ fn view_pairs_with_mode(
                         // features themselves {path, options}. Only compare
                         // names among already compatible alternatives. Stop
                         // on ties and bound recursion for cyclic graphs.
-                        fn same_fields(a: &Type, b: &Type, records: &[Record], depth: usize) -> bool {
-                            let (Type::Record { shape_id: a }, Type::Record { shape_id: b }) = (a, b)
+                        fn same_fields(
+                            a: &Type,
+                            b: &Type,
+                            records: &[Record],
+                            depth: usize,
+                        ) -> bool {
+                            let (Type::Record { shape_id: a }, Type::Record { shape_id: b }) =
+                                (a, b)
                             else {
                                 return false;
                             };
@@ -910,9 +883,11 @@ fn view_pairs_with_mode(
                                 })
                         }
                         for level in 0..=2 {
-                            match matches.iter().filter(|target| {
-                                same_fields(source_arm, target, records, level)
-                            }).count() {
+                            match matches
+                                .iter()
+                                .filter(|target| same_fields(source_arm, target, records, level))
+                                .count()
+                            {
                                 0 => break,
                                 1 => return true,
                                 _ => {}
@@ -925,7 +900,9 @@ fn view_pairs_with_mode(
                         // still fail, independent of declaration order.
                         if allow_optional_widening
                             && let Type::Record { shape_id } = source_arm
-                            && matches.iter().all(|arm| same_fields(source_arm, arm, records, 0))
+                            && matches
+                                .iter()
+                                .all(|arm| same_fields(source_arm, arm, records, 0))
                         {
                             let scores = matches.iter().map(|arm| {
                                 let Type::Record { shape_id: other } = arm else {
@@ -1017,8 +994,6 @@ fn view_pairs_with_mode(
         let result = field_view_compatible_inner(
             source,
             target,
-            checks.records,
-            checks.unions,
             0,
             allow_callback_width,
             allow_optional_widening,
@@ -1200,10 +1175,7 @@ fn view_pairs_with_mode(
                                 ),
                                 // A view exposes an absent optional key without
                                 // defining it or copying the shared property store.
-                                None => {
-                                    optional(&f.r#type, unions)
-                                        && !checks.has_set(&f.r#type)
-                                }
+                                None => optional(&f.r#type, unions) && !checks.has_set(&f.r#type),
                             }
                         }))
                     .then_some(to)
@@ -1282,9 +1254,25 @@ mod tests {
         let union = |union_id| Type::Union { union_id };
         let records = [
             record(0, &[("literal", rec(1)), ("value", Type::Dyn)]),
-            record(1, &[("children", Type::Array { elem: Box::new(Type::String) })]),
+            record(
+                1,
+                &[(
+                    "children",
+                    Type::Array {
+                        elem: Box::new(Type::String),
+                    },
+                )],
+            ),
             record(2, &[("literal", rec(3)), ("value", Type::Dyn)]),
-            record(3, &[("children", Type::Array { elem: Box::new(Type::Dyn) })]),
+            record(
+                3,
+                &[(
+                    "children",
+                    Type::Array {
+                        elem: Box::new(Type::Dyn),
+                    },
+                )],
+            ),
             record(4, &[("literal", rec(3)), ("value", Type::Undefined)]),
             record(5, &[("default", union(0))]),
             record(6, &[("default", union(1))]),
@@ -1299,8 +1287,14 @@ mod tests {
             (2, 7, false),
         ] {
             let unions = [
-                Union { id: 0, arms: vec![rec(0), Type::Undefined] },
-                Union { id: 1, arms: vec![rec(first), rec(second), Type::Undefined] },
+                Union {
+                    id: 0,
+                    arms: vec![rec(0), Type::Undefined],
+                },
+                Union {
+                    id: 1,
+                    arms: vec![rec(first), rec(second), Type::Undefined],
+                },
             ];
             assert_eq!(
                 dynamic_view_pairs(&rec(5), &rec(6), &records, &unions).is_some(),
@@ -1364,8 +1358,14 @@ mod tests {
             record(11, &[("step", Type::Union { union_id: 1 })]),
         ];
         let unions = [
-            Union { id: 0, arms: vec![obj(6), obj(9)] },
-            Union { id: 1, arms: vec![obj(9), obj(7), obj(8)] },
+            Union {
+                id: 0,
+                arms: vec![obj(6), obj(9)],
+            },
+            Union {
+                id: 1,
+                arms: vec![obj(9), obj(7), obj(8)],
+            },
         ];
         assert!(dynamic_view_pairs(&obj(10), &obj(11), &records, &unions).is_some());
         records[1] = record(1, &[("port", Type::Dyn), ("schema", Type::String)]);
@@ -1674,7 +1674,8 @@ mod tests {
         for dynamic in [true, false, true] {
             for i in 0..records.len() {
                 for j in 0..records.len() {
-                    let expected = ViewChecks::once(&records, &unions).pairs(&rec(i), &rec(j), dynamic);
+                    let expected =
+                        ViewChecks::once(&records, &unions).pairs(&rec(i), &rec(j), dynamic);
                     let actual = checks.pairs(&rec(i), &rec(j), dynamic);
                     assert_eq!(actual, expected, "r{i} -> r{j}, dynamic={dynamic}");
                 }

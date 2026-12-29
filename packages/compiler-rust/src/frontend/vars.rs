@@ -16,9 +16,7 @@ fn declarations(node: Node, out: &mut Vec<Node>) {
         && !node.flags().intersects(NodeFlags::LET | NodeFlags::CONST)
     {
         for declaration in node.declarations().nodes() {
-            if declaration.name().kind() == SyntaxKind::ObjectBindingPattern
-                && parameter_abi::is_javascript(declaration)
-            {
+            if declaration.name().kind() != SyntaxKind::Identifier {
                 // Hoist the individual names. The destructuring expression
                 // still runs once, at the original declaration site.
                 let mut names = Vec::new();
@@ -219,6 +217,21 @@ impl Lowerer<'_> {
                 return Ok(Type::Dyn);
             }
         }
+        if name.kind() == SyntaxKind::Identifier && parameter_abi::is_javascript(declaration) {
+            let symbol = self.symbol(name);
+            if symbol != 0
+                && self
+                    .checker
+                    .sym(source_frontend::prelude::SymbolId(symbol))
+                    .declarations
+                    .iter()
+                    .filter(|d| d.kind() == SyntaxKind::VariableDeclaration)
+                    .count()
+                    > 1
+            {
+                return Ok(Type::Dyn);
+            }
+        }
         if name.kind() != SyntaxKind::Identifier {
             return Err(self.refuse(declaration, "var destructuring is not ported"));
         }
@@ -228,19 +241,28 @@ impl Lowerer<'_> {
             return Ok(symbol);
         }
         let symbol = self.symbol(name);
+        if !declaration.initializer().is_nil()
+            && self
+                .error_prototype_owner(declaration.initializer())
+                .is_some()
+        {
+            self.var_types.insert(symbol, Type::Dyn);
+            self.native_dynamic_values.insert(symbol);
+            return Ok(Type::Dyn);
+        }
         if parameter_abi::is_javascript(declaration) && self.data_bindings.contains(&symbol) {
             if !declaration.initializer().is_nil()
-                && declaration.initializer().kind() == SyntaxKind::ArrayLiteralExpression {
-                return Ok(Type::Array { elem: Box::new(Type::Dyn) });
+                && declaration.initializer().kind() == SyntaxKind::ArrayLiteralExpression
+            {
+                return Ok(Type::Array {
+                    elem: Box::new(Type::Dyn),
+                });
             }
             return Ok(Type::Dyn);
         }
         let ty = self.storage_type(name)?;
         if matches!(&ty, Type::Map { key, value } if **key == Type::Dyn && **value == Type::Dyn) {
             return Ok(Type::Dyn);
-        }
-        if matches!(ty, Type::Map { .. }) {
-            return Err(self.refuse(declaration, "hoisted Map var storage is not ported"));
         }
         Ok(ty)
     }
@@ -307,7 +329,7 @@ impl Lowerer<'_> {
     // cannot contain undefined remains defined: every represented assignment
     // is checked against that declared type before it reaches the optional
     // storage cell. Mutable globals and captured cells remain call-observable.
-    pub(super) fn immutable_var_facts(&mut self) -> HashSet<u32> {
+    pub(super) fn immutable_var_facts(&mut self) -> Snapshot<HashSet<u32>> {
         let symbols = self.var_defined.iter().copied().collect::<Vec<_>>();
         let mut stable = HashSet::new();
         for symbol in symbols {
@@ -341,7 +363,7 @@ impl Lowerer<'_> {
                 stable.insert(symbol);
             }
         }
-        stable
+        stable.into()
     }
 
     pub(super) fn var_undefined(&self, ty: Type, node: Node) -> Result<Expr, String> {
@@ -354,6 +376,55 @@ impl Lowerer<'_> {
             ty,
             node,
         )
+    }
+
+    /// Hoisted functions reassigned in JavaScript need one live cell for
+    /// both calls and value expressions.
+    pub(super) fn hoist_mutable_functions(&mut self, files: &[Node]) -> Result<Vec<Stmt>, String> {
+        fn writes(node: Node, out: &mut Vec<Node>) {
+            if node.kind() == SyntaxKind::BinaryExpression
+                && node.operator_token().kind() == SyntaxKind::EqualsToken
+                && node.left().kind() == SyntaxKind::Identifier
+            {
+                out.push(node.left());
+            }
+            node.for_each_child(&mut |child| {
+                writes(child, out);
+                false
+            });
+        }
+        let mut body = Vec::new();
+        for file in files {
+            if !parameter_abi::is_javascript(*file) {
+                continue;
+            }
+            let mut targets = Vec::new();
+            writes(*file, &mut targets);
+            for target in targets {
+                let symbol = self.symbol(target);
+                let Some(decl) = self.functions.source_node(symbol) else {
+                    continue;
+                };
+                if decl.kind() != SyntaxKind::FunctionDeclaration
+                    || decl.parent() != *file
+                    || self.module_bindings.contains_key(&symbol)
+                {
+                    continue;
+                }
+                self.file = source_file_info(*file).file_name.to_string();
+                let name = decl.name();
+                let value = self.expression(name)?;
+                let value = self.coerce(value, Type::Dyn, name)?;
+                let local = self.module_binding(name, Type::Dyn, true);
+                body.push(Stmt::Assign {
+                    local_id: local.id,
+                    initializes_global: true,
+                    value,
+                    loc: self.loc(name),
+                });
+            }
+        }
+        Ok(body)
     }
 
     pub(super) fn hoist_module_vars(&mut self, files: &[Node]) -> Result<Vec<Stmt>, String> {
@@ -375,7 +446,11 @@ impl Lowerer<'_> {
                         "var/function binding collisions are not ported",
                     ));
                 }
-                if let Some(previous) = self.module_vars.get(&symbol) {
+                // Storage inference can record a type before a global exists.
+                // Only a real binding means this var was already instantiated.
+                if let Some(previous) = self.module_vars.get(&symbol)
+                    && self.module_bindings.contains_key(&symbol)
+                {
                     if *previous != ty {
                         return Err(
                             self.refuse(declaration, "var redeclarations need one native type")
@@ -451,21 +526,18 @@ impl Lowerer<'_> {
             node.declaration_list()
         };
         for declaration in list.declarations().nodes() {
-            if declaration.name().kind() == SyntaxKind::ObjectBindingPattern
-                && parameter_abi::is_javascript(declaration)
-            {
-                let mut names = Vec::new();
-                bindings::names(declaration.name(), &mut names);
-                if names
-                    .iter()
-                    .any(|name| !name.parent().initializer().is_nil())
-                {
-                    return Err(self.refuse(
-                        declaration,
-                        "hoisted object defaults require lazy initialization",
-                    ));
-                }
-                body.extend(self.object_binding_declaration(declaration, true, false)?);
+            if declaration.name().kind() != SyntaxKind::Identifier {
+                let typed = declaration.name().kind() == SyntaxKind::ObjectBindingPattern
+                    && parameter_abi::is_javascript(declaration)
+                    && !destructuring::has_defaults(declaration.name())
+                    && self
+                        .validate_object_binding_pattern(declaration.name(), false)
+                        .is_ok();
+                body.extend(if typed {
+                    self.object_binding_declaration(declaration, true, false)?
+                } else {
+                    self.destructuring_declaration(declaration, destructuring::Target::Assign)?
+                });
                 continue;
             }
             let symbol = self.symbol(declaration.name());
@@ -587,8 +659,7 @@ impl Lowerer<'_> {
     /// proves nothing; the call is otherwise an ordinary expression.
     fn guarded_every_literal(&mut self, node: Node, truth: bool) -> Option<HashSet<u32>> {
         let member = node.expression();
-        if member.kind() != SyntaxKind::PropertyAccessExpression
-            || member.name().text() != "every"
+        if member.kind() != SyntaxKind::PropertyAccessExpression || member.name().text() != "every"
         {
             return None;
         }
@@ -647,8 +718,7 @@ impl Lowerer<'_> {
                         && value.text() == name
                         && (unit.kind() == SyntaxKind::NullKeyword
                             && op == SyntaxKind::ExclamationEqualsToken
-                            || unit.kind() == SyntaxKind::Identifier
-                                && unit.text() == "undefined")
+                            || unit.kind() == SyntaxKind::Identifier && unit.text() == "undefined")
                 })
         }
         if !tests_presence(body, &parameter_name) {
@@ -786,13 +856,16 @@ impl Lowerer<'_> {
                 && let Ok(local) = self.binding(owner.expression())
                 && (local.r#type == Type::Dyn
                     || matches!(local.r#type, Type::Union { union_id }
-                        if self.unions[union_id].arms.iter().all(|arm| matches!(
-                            arm, Type::Record { .. } | Type::Null | Type::Undefined
-                        ))))
+                    if self.unions[union_id].arms.iter().all(|arm| matches!(
+                        arm, Type::Record { .. } | Type::Null | Type::Undefined
+                    ))))
                 && let Ok(Type::Record { .. }) = self.ty(owner)
             {
                 let value = self.condition_value(owner.expression())?;
-                if matches!(value.ty(), Type::Dyn | Type::Union { .. } | Type::Record { .. }) {
+                if matches!(
+                    value.ty(),
+                    Type::Dyn | Type::Union { .. } | Type::Record { .. }
+                ) {
                     let value = self.coerce(value, Type::Dyn, owner.expression())?;
                     return Ok(self.dynamic_get(
                         node,
@@ -939,6 +1012,14 @@ impl Lowerer<'_> {
         if let Expr::BoolLit { value, .. } = &cond {
             if *value {
                 let then = self.statement(node.then_statement())?;
+                // A folded feature probe has only one reachable branch.
+                // Preserve its terminal completion in the emitted IR.
+                if ir::always_returns(&then) {
+                    return Ok(Stmt::Block {
+                        body: then,
+                        loc: self.loc(node),
+                    });
+                }
                 return Ok(Stmt::If {
                     cond: Expr::BoolLit {
                         value: true,
@@ -955,6 +1036,14 @@ impl Lowerer<'_> {
             } else {
                 Some(self.statement(node.else_statement())?)
             };
+            if let Some(body) = &else_
+                && ir::always_returns(body)
+            {
+                return Ok(Stmt::Block {
+                    body: body.clone(),
+                    loc: self.loc(node),
+                });
+            }
             return Ok(Stmt::If {
                 cond: Expr::BoolLit {
                     value: false,

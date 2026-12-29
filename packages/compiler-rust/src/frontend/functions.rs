@@ -27,9 +27,9 @@ struct Demand {
 #[derive(Clone)]
 enum State {
     Discovered,
-    Queued(Signature),
-    Lowering(Signature),
-    Lowered(Signature),
+    Queued(Snapshot<Signature>),
+    Lowering(Snapshot<Signature>),
+    Lowered(Snapshot<Signature>),
 }
 
 #[derive(Clone, Default)]
@@ -37,10 +37,10 @@ pub(super) struct FunctionGraph {
     // Declaration discovery precedes lowering. Each speculative branch has
     // its own queue and demand edges but sees the same source inventory.
     definitions: std::sync::Arc<HashMap<u32, Definition>>,
-    states: HashMap<u32, State>,
-    pending: VecDeque<u32>,
-    edges: Vec<Demand>,
-    seen_edges: HashSet<(Option<u32>, u32, UseKind)>,
+    states: Snapshot<HashMap<u32, State>>,
+    pending: Snapshot<VecDeque<u32>>,
+    edges: Snapshot<Vec<Snapshot<Demand>>>,
+    seen_edges: Snapshot<HashSet<(Option<u32>, u32, UseKind)>>,
     current: Option<u32>,
 }
 
@@ -69,13 +69,15 @@ impl FunctionGraph {
 
     pub(super) fn demand(&mut self, symbol: u32, site: Loc, kind: UseKind) -> Option<Definition> {
         let definition = self.definitions.get(&symbol)?;
-        if self.seen_edges.insert((self.current, symbol, kind)) {
-            self.edges.push(Demand {
+        let edge = (self.current, symbol, kind);
+        if !self.seen_edges.contains(&edge) {
+            self.seen_edges.insert(edge);
+            self.edges.push(Snapshot::from(Demand {
                 caller: self.current,
                 target: symbol,
                 site,
                 kind,
-            });
+            }));
         }
         Some(definition.clone())
     }
@@ -89,7 +91,7 @@ impl FunctionGraph {
 
     pub(super) fn enqueue(&mut self, symbol: u32, signature: Signature) {
         assert!(matches!(self.states.get(&symbol), Some(State::Discovered)));
-        self.states.insert(symbol, State::Queued(signature));
+        self.states.insert(symbol, State::Queued(signature.into()));
         self.pending.push_back(symbol);
     }
 
@@ -97,7 +99,7 @@ impl FunctionGraph {
         let Some(state @ State::Queued(_)) = self.states.get_mut(&symbol) else {
             return false;
         };
-        *state = State::Queued(signature);
+        *state = State::Queued(signature.into());
         true
     }
 
@@ -111,16 +113,15 @@ impl FunctionGraph {
         self.states
             .insert(symbol, State::Lowering(signature.clone()));
         self.current = Some(symbol);
-        Some((symbol, signature))
+        Some((symbol, signature.into_inner()))
     }
 
     pub(super) fn finish(&mut self, symbol: u32) {
         assert_eq!(self.current, Some(symbol));
-        let Some(State::Lowering(signature)) = self.states.get(&symbol) else {
+        let Some(State::Lowering(signature)) = self.states.get(&symbol).cloned() else {
             unreachable!("lowering native function")
         };
-        self.states
-            .insert(symbol, State::Lowered(signature.clone()));
+        self.states.insert(symbol, State::Lowered(signature));
         self.current = None;
     }
 
@@ -297,7 +298,9 @@ impl Lowerer<'_> {
         let target_arms = &self.unions[*target].arms;
         if self.unions[*source].arms.iter().all(|arm| {
             target_arms.contains(arm) || matches!(arm, Type::Undefined | Type::Null | Type::Void)
-        }) && target_arms.iter().all(|arm| self.unions[*source].arms.contains(arm))
+        }) && target_arms
+            .iter()
+            .all(|arm| self.unions[*source].arms.contains(arm))
         {
             return true;
         }
@@ -403,7 +406,8 @@ impl Lowerer<'_> {
             (_, [implementation])
                 if definition.nodes.iter().all(|node| {
                     node.kind() == SyntaxKind::FunctionDeclaration
-                        && get_source_file_of_node(*node) == get_source_file_of_node(*implementation)
+                        && get_source_file_of_node(*node)
+                            == get_source_file_of_node(*implementation)
                 }) =>
             {
                 *implementation
@@ -525,9 +529,9 @@ impl Lowerer<'_> {
                 } else if ret != Type::Dyn
                     && parameter_abi::is_javascript(definition.nodes[0])
                     && matches!(&signature.return_type, Type::Union { union_id } if
-                        self.unions[*union_id].arms.iter().any(|arm| {
-                            arm == &ret || self.contextual_result_compatible(arm, &ret)
-                        }))
+                    self.unions[*union_id].arms.iter().any(|arm| {
+                        arm == &ret || self.contextual_result_compatible(arm, &ret)
+                    }))
                 {
                     // `key = _toPropertyKey(key)` (Babel): a JavaScript
                     // function returning `string | symbol` consumed by a

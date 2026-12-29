@@ -11,14 +11,16 @@ pub(crate) struct DeadLocalStats {
 }
 
 fn disposable(value: &Expr) -> bool {
-    matches!(
-        value,
+    match value {
         Expr::UnitLit { .. }
-            | Expr::NumLit { .. }
-            | Expr::StrLit { .. }
-            | Expr::BoolLit { .. }
-            | Expr::VarRef { .. }
-    )
+        | Expr::NumLit { .. }
+        | Expr::StrLit { .. }
+        | Expr::BoolLit { .. }
+        | Expr::VarRef { .. } => true,
+        // A class member's view of a binding its class captured.
+        Expr::LibCall { r#fn, .. } => r#fn == "class.capture",
+        _ => false,
+    }
 }
 
 fn protect_statement_bindings(body: &[Stmt], protected: &mut HashSet<String>) {
@@ -267,6 +269,7 @@ mod tests {
         Function {
             is_async: false,
             generator: None,
+            adopts: None,
             rest: false,
             name: "f".into(),
             params: vec![],

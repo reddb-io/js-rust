@@ -3,14 +3,17 @@
 // are Numbers, i64 is BigInt); imported functions call back into JavaScript.
 // `memory.buffer` aliases the instance's linear memory. Standalone Memory,
 // Table and Global constructors and instantiateStreaming throw JSR1031.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeTableOp { Get, Set, Grow }
+
 #[derive(Clone)]
 enum NativeWasm {
     Static(u8),
     Function(runtime::JsWasmInstance, u32),
     Memory(runtime::JsWasmInstance),
     MemoryGrow(runtime::JsWasmInstance),
-    Table(runtime::JsWasmInstance),
-    TableGet(runtime::JsWasmInstance),
+    Table(runtime::JsWasmInstance, u32),
+    TableMethod(runtime::JsWasmInstance, u32, NativeTableOp),
     Global(runtime::JsWasmInstance, u32),
     Module(std::rc::Rc<runtime::WasmModule>),
 }
@@ -21,8 +24,8 @@ impl NativeTrace for NativeWasm {
             NativeWasm::Function(instance, _)
             | NativeWasm::Memory(instance)
             | NativeWasm::MemoryGrow(instance)
-            | NativeWasm::Table(instance)
-            | NativeWasm::TableGet(instance)
+            | NativeWasm::Table(instance, _)
+            | NativeWasm::TableMethod(instance, ..)
             | NativeWasm::Global(instance, _) => tracer.edge(instance),
             NativeWasm::Static(_) | NativeWasm::Module(_) => {}
         }
@@ -76,7 +79,7 @@ fn native_webassembly_value() -> NativeValue {
 fn native_wasm_is_function(wasm: &NativeWasm) -> bool {
     matches!(
         wasm,
-        NativeWasm::Static(_) | NativeWasm::Function(..) | NativeWasm::MemoryGrow(_) | NativeWasm::TableGet(_)
+        NativeWasm::Static(_) | NativeWasm::Function(..) | NativeWasm::MemoryGrow(_) | NativeWasm::TableMethod(..)
     )
 }
 
@@ -85,9 +88,9 @@ fn native_wasm_same(left: &NativeWasm, right: &NativeWasm) -> bool {
         (NativeWasm::Static(a), NativeWasm::Static(b)) => a == b,
         (NativeWasm::Function(a, i), NativeWasm::Function(b, j)) => a.ptr_eq(b) && i == j,
         (NativeWasm::Memory(a), NativeWasm::Memory(b))
-        | (NativeWasm::Table(a), NativeWasm::Table(b))
-        | (NativeWasm::MemoryGrow(a), NativeWasm::MemoryGrow(b))
-        | (NativeWasm::TableGet(a), NativeWasm::TableGet(b)) => a.ptr_eq(b),
+        | (NativeWasm::MemoryGrow(a), NativeWasm::MemoryGrow(b)) => a.ptr_eq(b),
+        (NativeWasm::Table(a, i), NativeWasm::Table(b, j)) => a.ptr_eq(b) && i == j,
+        (NativeWasm::TableMethod(a, i, x), NativeWasm::TableMethod(b, j, y)) => a.ptr_eq(b) && i == j && x == y,
         (NativeWasm::Global(a, i), NativeWasm::Global(b, j)) => a.ptr_eq(b) && i == j,
         (NativeWasm::Module(a), NativeWasm::Module(b)) => std::rc::Rc::ptr_eq(a, b),
         _ => false,
@@ -111,11 +114,18 @@ fn native_wasm_to_value(value: runtime::WasmValue) -> NativeValue {
         runtime::WasmValue::I64(value) => NativeValue::BigInt(runtime::bigint_from_i64(value)),
         runtime::WasmValue::F32(value) => NativeValue::Number(f64::from(value)),
         runtime::WasmValue::F64(value) => NativeValue::Number(value),
+        runtime::WasmValue::ExternRef(None) => NativeValue::Null,
+        runtime::WasmValue::ExternRef(Some(value)) => value.get::<NativeValue>()
+            .expect("js-rust: wasm host reference ABI").clone(),
+        runtime::WasmValue::FuncRef(_) => native_wasm_unported("function reference outside its instance"),
     }
 }
 
 fn native_wasm_from_value(value: &NativeValue, ty: runtime::WasmType) -> runtime::WasmValue {
     match ty {
+        runtime::WasmType::ExternRef => runtime::WasmValue::ExternRef(
+            (!matches!(value, NativeValue::Null)).then(|| runtime::WasmExternRef::new(value.clone()))
+        ),
         runtime::WasmType::I32 => runtime::WasmValue::I32(runtime::to_int32(native_compare_number(value))),
         runtime::WasmType::F32 => runtime::WasmValue::F32(native_compare_number(value) as f32),
         runtime::WasmType::F64 => runtime::WasmValue::F64(native_compare_number(value)),
@@ -150,7 +160,7 @@ fn native_wasm_exports(instance: &runtime::JsWasmInstance) -> NativeValue {
     for export in runtime::wasm_instance_exports(instance) {
         let value = match export.kind {
             0 => native_wasm_function_value(instance, export.index),
-            1 => NativeValue::Wasm(NativeWasm::Table(instance.clone())),
+            1 => NativeValue::Wasm(NativeWasm::Table(instance.clone(), export.index)),
             2 => NativeValue::Wasm(NativeWasm::Memory(instance.clone())),
             _ => NativeValue::Wasm(NativeWasm::Global(instance.clone(), export.index)),
         };
@@ -199,7 +209,7 @@ fn native_wasm_instantiate(module: &std::rc::Rc<runtime::WasmModule>, imports: &
                         .upgrade()
                         .and_then(|callbacks| callbacks.borrow().get(slot).cloned())
                         .unwrap_or(NativeValue::Undefined);
-                    let args = args.iter().map(|value| native_wasm_to_value(*value)).collect();
+                    let args = args.iter().map(|value| native_wasm_to_value(value.clone())).collect();
                     let result = native_value_call(callee, args, "WebAssembly import");
                     match results {
                         [] => Vec::new(),
@@ -225,7 +235,7 @@ fn native_wasm_instantiate(module: &std::rc::Rc<runtime::WasmModule>, imports: &
                         import.module, import.name
                     ));
                 }
-                if !matches!(ty, runtime::WasmType::I64) && !matches!(value, NativeValue::Number(_)) {
+                if !matches!(ty, runtime::WasmType::I64 | runtime::WasmType::ExternRef) && !matches!(value, NativeValue::Number(_)) {
                     native_wasm_link_error(format!(
                         "WebAssembly.{operation}(): Import #{position} \"{}\" \"{}\": global import must be a number",
                         import.module, import.name
@@ -369,8 +379,8 @@ fn native_wasm_call(wasm: NativeWasm, args: Vec<NativeValue>) -> NativeValue {
             let results = runtime::wasm_call(&instance, index as usize, wasm_args);
             match results.as_slice() {
                 [] => NativeValue::Undefined,
-                [value] => native_wasm_to_value(*value),
-                values => NativeValue::Array(runtime::array_new(values.iter().map(|value| native_wasm_to_value(*value)).collect())),
+                [value] => native_wasm_to_value(value.clone()),
+                values => NativeValue::Array(runtime::array_new(values.iter().map(|value| native_wasm_to_value(value.clone())).collect())),
             }
         }
         NativeWasm::MemoryGrow(instance) => {
@@ -383,22 +393,57 @@ fn native_wasm_call(wasm: NativeWasm, args: Vec<NativeValue>) -> NativeValue {
                 None => runtime::throw_range_error("WebAssembly.Memory.grow(): Maximum memory size exceeded".into()),
             }
         }
-        NativeWasm::TableGet(instance) => {
-            let index = native_compare_number(args.first().unwrap_or(&NativeValue::Undefined));
-            match (index >= 0.0 && index.fract() == 0.0)
-                .then(|| runtime::wasm_table_get(&instance, index as usize))
-                .flatten()
-            {
-                Some(Some(function)) => native_wasm_function_value(&instance, function),
-                Some(None) => NativeValue::Null,
-                None => runtime::throw_range_error(format!(
-                    "WebAssembly.Table.get(): invalid address {} in funcref table of size {}",
-                    native_value_string(args.first().cloned().unwrap_or(NativeValue::Undefined)),
-                    runtime::wasm_table_length(&instance)
-                )),
+        NativeWasm::TableMethod(instance, table, op) => {
+            let name = match op {
+                NativeTableOp::Get => "get",
+                NativeTableOp::Set => "set",
+                NativeTableOp::Grow => "grow",
+            };
+            let raw = native_compare_number(args.first().unwrap_or(&NativeValue::Undefined));
+            if !raw.is_finite() || !(0.0..=4294967295.0).contains(&raw.trunc()) {
+                runtime::throw_type_error(format!("WebAssembly.Table.{name}(): Argument 0 must be convertible to a valid number"));
             }
+            let index = raw as u32;
+            let external = runtime::wasm_table_is_external(&instance, table);
+            let invalid = || -> ! {
+                let kind = if external { "externref" } else { "funcref" };
+                runtime::throw_range_error(format!(
+                    "WebAssembly.Table.{name}(): invalid address {index} in {kind} table of size {}",
+                    runtime::wasm_table_size(&instance, table)
+                ))
+            };
+            if op == NativeTableOp::Get {
+                return match runtime::wasm_table_read(&instance, table, index as usize) {
+                    Some(runtime::WasmValue::FuncRef(Some(function))) => native_wasm_function_value(&instance, function),
+                    Some(runtime::WasmValue::FuncRef(None)) => NativeValue::Null,
+                    Some(value) => native_wasm_to_value(value),
+                    None => invalid(),
+                };
+            }
+            if op == NativeTableOp::Set && index as usize >= runtime::wasm_table_size(&instance, table) {
+                invalid();
+            }
+            let value = if external {
+                native_wasm_from_value(args.get(1).unwrap_or(&NativeValue::Undefined), runtime::WasmType::ExternRef)
+            } else {
+                match args.get(1) {
+                    None | Some(NativeValue::Null) => runtime::WasmValue::FuncRef(None),
+                    Some(NativeValue::Wasm(NativeWasm::Function(owner, function))) if instance.ptr_eq(owner) =>
+                        runtime::WasmValue::FuncRef(Some(*function)),
+                    Some(NativeValue::Wasm(NativeWasm::Function(..))) => native_wasm_unported("cross-instance function references"),
+                    _ => runtime::throw_type_error(format!("WebAssembly.Table.{name}(): invalid funcref value")),
+                }
+            };
+            if op == NativeTableOp::Grow {
+                return match runtime::wasm_table_grow(&instance, table, index, value) {
+                    Some(previous) => NativeValue::Number(previous as f64),
+                    None => runtime::throw_range_error(format!("WebAssembly.Table.grow(): failed to grow table by {index}")),
+                };
+            }
+            if !runtime::wasm_table_write(&instance, table, index as usize, value) { invalid(); }
+            NativeValue::Undefined
         }
-        NativeWasm::Memory(_) | NativeWasm::Table(_) | NativeWasm::Global(..) | NativeWasm::Module(_) => {
+        NativeWasm::Memory(_) | NativeWasm::Table(..) | NativeWasm::Global(..) | NativeWasm::Module(_) => {
             runtime::throw_type_error("value is not a function".into())
         }
     }
@@ -413,11 +458,18 @@ fn native_wasm_get(wasm: &NativeWasm, key: &runtime::JsString) -> NativeValue {
         (NativeWasm::Function(_, index), "name") => NativeValue::String(runtime::string(&index.to_string())),
         (NativeWasm::Memory(instance), "buffer") => NativeValue::ArrayBuffer(runtime::wasm_memory_buffer(instance)),
         (NativeWasm::Memory(instance), "grow") => NativeValue::Wasm(NativeWasm::MemoryGrow(instance.clone())),
-        (NativeWasm::Table(instance), "length") => NativeValue::Number(runtime::wasm_table_length(instance) as f64),
-        (NativeWasm::Table(instance), "get") => NativeValue::Wasm(NativeWasm::TableGet(instance.clone())),
+        (NativeWasm::Table(instance, table), "length") => NativeValue::Number(runtime::wasm_table_size(instance, *table) as f64),
+        (NativeWasm::Table(instance, table), name @ ("get" | "set" | "grow")) => {
+            let op = match name {
+                "get" => NativeTableOp::Get,
+                "set" => NativeTableOp::Set,
+                _ => NativeTableOp::Grow,
+            };
+            NativeValue::Wasm(NativeWasm::TableMethod(instance.clone(), *table, op))
+        }
         (NativeWasm::Global(instance, index), "value") => native_wasm_to_value(runtime::wasm_global_get(instance, *index as usize)),
         (_, "then") => NativeValue::Undefined,
-        (NativeWasm::Memory(_) | NativeWasm::Table(_) | NativeWasm::Global(..) | NativeWasm::Module(_), _) => {
+        (NativeWasm::Memory(_) | NativeWasm::Table(..) | NativeWasm::Global(..) | NativeWasm::Module(_), _) => {
             NativeValue::Undefined
         }
         _ => NativeValue::Undefined,

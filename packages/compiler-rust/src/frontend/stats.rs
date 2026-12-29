@@ -306,8 +306,10 @@ impl Lowerer<'_> {
             "mode" => "stats.mode",
             "uid" => "stats.uid",
             "gid" => "stats.gid",
-            "atimeMs" | "atime" => "stats.atimeMs",
-            "mtimeMs" | "mtime" => "stats.mtimeMs",
+            "atimeMs" => "stats.atimeMs",
+            "mtimeMs" => "stats.mtimeMs",
+            "atime" => "stats.atimeDate",
+            "mtime" => "stats.mtimeDate",
             "dev" => "stats.dev",
             "ino" => "stats.ino",
             "blocks" => "stats.blocks",
@@ -328,38 +330,18 @@ impl Lowerer<'_> {
         if receiver.ty() != Type::Stats {
             return Err(self.refuse(node, "Stats property needs a represented snapshot"));
         }
-        let value = Expr::LibCall {
+        // The Date members are the Stats object's own cached Dates.
+        let result = if matches!(node.name().text(), "atime" | "mtime") {
+            Type::Dyn
+        } else {
+            Type::F64
+        };
+        Ok(Some(Expr::LibCall {
             r#fn: operation.into(),
             args: vec![receiver],
-            r#type: Type::F64,
+            r#type: result,
             loc: self.loc(node),
-        };
-        if matches!(node.name().text(), "atime" | "mtime") {
-            // Node caches a mutable Date on the Stats object. Materializing
-            // it on demand is safe only for a direct, non-escaping read.
-            let member = node.parent();
-            if member.kind() != SyntaxKind::PropertyAccessExpression
-                || member.expression() != node
-                || !matches!(member.name().text(), "getTime" | "toISOString" | "valueOf")
-                || member.parent().kind() != SyntaxKind::CallExpression
-                || member.parent().expression() != member
-                || !member.parent().arguments().is_empty()
-            {
-                return Err(self.refuse(node, "escaping Stats dates need cached Date identity"));
-            }
-            return Ok(Some(Expr::LibCall {
-                r#fn: "date.newValue".into(),
-                args: vec![Expr::LibCall {
-                    r#fn: "math.round".into(),
-                    args: vec![value],
-                    r#type: Type::F64,
-                    loc: self.loc(node),
-                }],
-                r#type: Type::Dyn,
-                loc: self.loc(node),
-            }));
-        }
-        Ok(Some(value))
+        }))
     }
 
     pub(super) fn stats_call(&mut self, node: Node) -> Result<Option<Expr>, String> {

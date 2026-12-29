@@ -13,6 +13,38 @@ impl Lowerer<'_> {
         }
     }
 
+    /// `F || (F = {})`, how TypeScript merges a namespace into a function or
+    /// class. A declaration is already bound, so the fallback never runs, and
+    /// its empty object has no representation as that function.
+    fn namespace_merge_fallback(&mut self, node: Node) -> bool {
+        let name = node.left();
+        let mut fallback = node.right();
+        while fallback.kind() == SyntaxKind::ParenthesizedExpression {
+            fallback = fallback.expression();
+        }
+        if name.kind() != SyntaxKind::Identifier
+            || fallback.kind() != SyntaxKind::BinaryExpression
+            || fallback.operator_token().kind() != SyntaxKind::EqualsToken
+            || fallback.right().kind() != SyntaxKind::ObjectLiteralExpression
+            || !fallback.right().properties().is_empty()
+        {
+            return false;
+        }
+        let symbol = self.symbol(name);
+        if symbol == 0 || self.symbol(fallback.left()) != symbol {
+            return false;
+        }
+        let declaration = self
+            .checker
+            .sym(source_frontend::prelude::SymbolId(symbol))
+            .value_declaration;
+        !declaration.is_nil()
+            && matches!(
+                declaration.kind(),
+                SyntaxKind::FunctionDeclaration | SyntaxKind::ClassDeclaration
+            )
+    }
+
     pub(super) fn logical(&mut self, node: Node, op: &str) -> Result<Expr, String> {
         // `(value as string) || fallback`: a type assertion has no runtime
         // effect, so an absent erased value must reach the fallback rather
@@ -32,6 +64,9 @@ impl Lowerer<'_> {
         } else {
             self.condition_value(node.left())?
         };
+        if op == "||" && self.namespace_merge_fallback(node) {
+            return Ok(left);
+        }
         if let Expr::BoolLit { value, .. } = left {
             if (op == "&&" && !value) || (op == "||" && value) {
                 return Ok(Expr::BoolLit {
@@ -41,7 +76,10 @@ impl Lowerer<'_> {
                 });
             }
             if (op == "&&" && value) || (op == "||" && !value) {
-                return self.expression(node.right());
+                // Folding the condition still selects a JavaScript value.
+                // A void call must run once and yield undefined here too.
+                let right = self.expression(node.right())?;
+                return Ok(self.logical_value(right, node.right()));
             }
         }
         let before = self.var_defined.clone();
@@ -59,6 +97,15 @@ impl Lowerer<'_> {
             && let Ok(ty @ Type::Array { .. }) = self.ty(node)
         {
             self.expected_expression(node.right(), ty)
+        } else if parameter_abi::is_javascript(node)
+            && matches!(op, "??" | "||")
+            && left.ty() == Type::Dyn
+            && node.right().kind() == SyntaxKind::ArrayLiteralExpression
+            && !node.right().elements().is_empty()
+        {
+            // An erased fallback can hold unrelated instances. The contextual
+            // element type must not project every row onto the first class.
+            self.dynamic_literal(node.right())
         } else {
             self.expression(node.right())
         };

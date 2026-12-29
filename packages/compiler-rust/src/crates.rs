@@ -101,17 +101,25 @@ fn library(root: &Path, name: &str, lib: &str, src: &str) -> Result<PathBuf, Str
     Ok(folder)
 }
 
+/// Symbols only help to read a native backtrace of the generated program.
+pub(crate) fn strip_option() -> &'static str {
+    if std::env::var_os("JS_RUST_KEEP_SYMBOLS").is_some() {
+        "strip=none"
+    } else {
+        "strip=symbols"
+    }
+}
+
 pub(crate) fn compile(
     source: String,
-    owners: Vec<Owner>,
+    stage: Stage,
     entry: &Path,
     work: &Path,
-    uses_runtime: bool,
     release: bool,
     limit: usize,
     compact: bool,
 ) -> Result<PathBuf, String> {
-    let plan = split::partition(&source, limit, &owners, compact)
+    let plan = split::partition(&source, limit, &stage.ranges, compact)
         .map_err(|e| format!("JSRN9001: crate partition: {e}"))?;
     let sqlite = source.contains("runtime::sqlite_");
     drop(source);
@@ -134,7 +142,7 @@ pub(crate) fn compile(
     let mut shared = String::from("ryu-js=\"=1.0.2\"\n");
     let mut patches = String::new();
     let mut lock_seed = Vec::new();
-    if uses_runtime {
+    if stage.uses_runtime {
         let runtime = fs::canonicalize(runtime).map_err(|e| e.to_string())?;
         let features = if sqlite {
             ", features=[\"sqlite\"]"
@@ -266,7 +274,7 @@ pub(crate) fn compile(
     if release {
         cargo.arg("--release");
     }
-    cargo.args(["--", "-C", "strip=symbols"]);
+    cargo.args(["--", "-C", strip_option()]);
     if cfg!(all(windows, target_env = "msvc")) {
         cargo.args(["-C", "link-arg=/STACK:16777216"]);
     }
@@ -400,7 +408,10 @@ mod profile_tests {
 
     #[test]
     fn compact_profile_limits_large_object_initializers_per_function() {
-        let write = format!("native_value_set(object.clone(), key, value);{}", " ".repeat(100));
+        let write = format!(
+            "native_value_set(object.clone(), key, value);{}",
+            " ".repeat(100)
+        );
         let init = format!("\npub fn init() {{ {} }}", write.repeat(3_100));
         assert!(super::dense_item(&init));
         let small = format!("\npub fn init() {{ {} }}", write.repeat(100));

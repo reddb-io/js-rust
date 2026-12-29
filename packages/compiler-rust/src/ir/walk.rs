@@ -13,6 +13,10 @@ impl Function {
     pub fn visit_expressions(&self, visitor: &mut impl FnMut(&Expr)) {
         statements(&self.body, visitor);
     }
+    /// The same traversal for a body that is not yet part of a function.
+    pub(crate) fn visit_body(body: &[Stmt], visitor: &mut impl FnMut(&Expr)) {
+        statements(body, visitor);
+    }
     /// An explicit receiver is a hidden backend parameter, never a source slot.
     pub fn reads_receiver(&self) -> bool {
         let mut found = false;

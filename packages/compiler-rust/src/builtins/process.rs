@@ -51,6 +51,22 @@ pub(super) fn apis() -> Vec<Api> {
     ];
     entries.push(Api::native(
         "process",
+        "geteuid",
+        Lowering::Direct,
+        vec![call!("process.geteuid", [], Type::F64, "process_geteuid")],
+        "Zero-argument native effective Unix user id call; the function property is undefined for Windows targets so ordinary presence guards retain Node semantics",
+        &["tests/corpus/rust-native-process/ids.cjs"],
+    ));
+    entries.push(Api::native(
+        "process",
+        "getegid",
+        Lowering::Direct,
+        vec![call!("process.getegid", [], Type::F64, "process_getegid")],
+        "Zero-argument native effective Unix group id call; the function property is undefined for Windows targets so ordinary presence guards retain Node semantics",
+        &["tests/corpus/rust-native-process/ids.cjs"],
+    ));
+    entries.push(Api::native(
+        "process",
         "getuid",
         Lowering::Direct,
         vec![call!("process.getuid", [], Type::F64, "process_getuid")],
@@ -84,14 +100,31 @@ pub(super) fn apis() -> Vec<Api> {
             "tests/corpus/rust-native-hrtime/bigint.cjs",
         ],
     ));
-    // Lowered by the frontend from the exact `process.versions.node` read;
-    // `process.versions` itself is not a registered member.
+    entries.push(Api::native(
+        "process",
+        "versions",
+        Lowering::Special,
+        vec![Builtin {
+            ir: "process.versions",
+            args: vec![],
+            result: Type::Dyn,
+            implementation: Implementation::NativeHelper("native_process_versions"),
+        }],
+        "The version table as a value; node is readable, other Node components throw JSR1031 when read and unknown names are undefined",
+        &["tests/corpus/rust-native-js-property-operators/process-versions-object.cjs"],
+    ));
+    // Lowered by the frontend from the exact `process.versions.node` read.
     entries.push(Api::native(
         "process",
         "versions.node",
         Lowering::Special,
-        vec![call!("process.versionsNode", [], String, "process_versions_node")],
-        "process.versions.node reads the target Node version; any other use of process.versions throws JSR1031",
+        vec![call!(
+            "process.versionsNode",
+            [],
+            String,
+            "process_versions_node"
+        )],
+        "process.versions.node reads the target Node version",
         &["tests/corpus/rust-native-process-versions/main.cjs"],
     ));
     entries.push(Api::native(
@@ -161,7 +194,7 @@ pub(super) fn apis() -> Vec<Api> {
             result: Type::Void,
             implementation: Implementation::Emitter("process"),
         }],
-        "Warning value and optional type/code/options metadata evaluated in source order and rendered to the native diagnostic stream; listener interception is not ported",
+        "Warning value and optional type/code/options metadata evaluated in source order, reported on the next tick in Node's format and emitted as the process 'warning' event",
         &["tests/corpus/rust-native-process/emit-warning.ts"],
     ));
     for op in [
@@ -185,6 +218,29 @@ pub(super) fn apis() -> Vec<Api> {
         entry.access = Access::Property;
         entries.push(entry);
     }
+    entries.push(Api::native(
+        "process",
+        "setSourceMapsEnabled",
+        Lowering::Direct,
+        vec![call!("process.setSourceMapsEnabled", [Type::Bool], Type::Void, "process_set_source_maps_enabled")],
+        "Stores the source-map preference for boolean arguments. Native frames have no JavaScript source maps to remap",
+        &["tests/corpus/rust-native-process/source-maps.cjs"],
+    ));
+    let mut source_maps = Api::native(
+        "process",
+        "sourceMapsEnabled",
+        Lowering::Property,
+        vec![call!(
+            "process.sourceMapsEnabled",
+            [],
+            Bool,
+            "process_source_maps_enabled"
+        )],
+        "Reads the current source-map preference",
+        &["tests/corpus/rust-native-process/source-maps.cjs"],
+    );
+    source_maps.access = Access::Property;
+    entries.push(source_maps);
     let mut pid = Api::native(
         "process",
         "pid",

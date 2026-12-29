@@ -1,0 +1,12 @@
+var EMPTY_SET;
+EMPTY_SET = Object.freeze(/* @__PURE__ */ new Set());
+const map = Object.freeze(new Map([["a", 1]]));
+EMPTY_SET.add(1);
+map.set("b", 2);
+console.log(EMPTY_SET.size, map.size);
+const pick = (flag) => flag ? EMPTY_SET : new Set([5]);
+console.log(pick(true).size, pick(false).has(5));
+const erase = (value) => value;
+const frozen = Object.freeze(erase(new Set([1])));
+frozen.add(2);
+console.log(frozen.size, String(erase(new Map())), `${erase(new Set())}`, "" + erase(Promise.resolve()));

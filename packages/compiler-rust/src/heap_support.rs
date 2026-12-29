@@ -1,3 +1,11 @@
+fn js_string_concat_number(prefix: &'static str, value: f64) -> runtime::JsString {
+    let suffix = js_string_number(value);
+    let mut result = String::with_capacity(prefix.len() + suffix.len());
+    result.push_str(prefix);
+    result.push_str(&suffix);
+    runtime::JsString::from(result)
+}
+
 // Typed owning edges used by generated records, maps and union elements.
 trait NativeTrace {
     fn trace_native(&self, tracer: &mut runtime::Tracer<'_>);

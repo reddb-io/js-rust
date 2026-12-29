@@ -44,11 +44,12 @@ pub fn signature(name: &str, args: &[Type], result: &Type, module: &Module) -> O
                     elem: Box::new(Type::String),
                 },
                 Type::Dyn,
-            ] && *result == if name == "cp.execFileSyncBuffer" {
-                Type::bytes()
-            } else {
-                Type::String
-            }
+            ] && *result
+                == if name == "cp.execFileSyncBuffer" {
+                    Type::bytes()
+                } else {
+                    Type::String
+                }
         }
         "cp.execFileNative" | "cp.execNative" => args == [dyn_array] && *result == Type::Child,
         "cp.execFilePromise" | "cp.execPromise" => {

@@ -38,19 +38,9 @@ pub(super) fn definitions(module: &Emission<'_>, out: &mut String) {
             writeln!(out, "NativeValue::V{index}(v) => {kind},").unwrap();
         }
     }
-    out.push_str("_ => K::Unsupported } }\nfn native_json_typed_keys(value: &NativeValue) -> Vec<runtime::JsString> { match value {\n");
-    for (index, ty) in values::types(module).iter().enumerate() {
-        if let Type::Record { shape_id } = ty
-            && !record_storage::shared(&module.records[*shape_id], module)
-        {
-            writeln!(
-                out,
-                "NativeValue::V{index}(..) => native_value_own_keys(value),"
-            )
-            .unwrap();
-        }
-    }
-    out.push_str("NativeValue::Promise(promise) => native_promise_keys(promise), _ => Vec::new() } }\n");
+    // Every other object serializes its own enumerable properties. Objects
+    // without a weak identity have none, so they cannot be part of a cycle.
+    out.push_str("_ if native_value_is_function(value) => K::Function, _ => K::Object { identity: native_value_identity(value).map_or(0, |key| key.identity()) } } }\n");
 }
 pub(super) fn expression(
     value: &Expr,

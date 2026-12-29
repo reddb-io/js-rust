@@ -3,6 +3,74 @@ use super::*;
 use helpers::Helper;
 
 impl Lowerer<'_> {
+    fn erased_array_callback(node: Node, values: &[Expr]) -> bool {
+        parameter_abi::is_javascript(node)
+            && values
+                .get(1)
+                .is_some_and(|callback| callback.ty() == Type::Dyn)
+    }
+
+    /// Call an iteration callback. An untyped value is called as JavaScript
+    /// calls it, with every argument and `undefined` as its receiver.
+    pub(super) fn array_callback_call(
+        &mut self,
+        node: Node,
+        helper: &Helper,
+        method: &str,
+        args: Vec<Expr>,
+        result: Type,
+    ) -> Result<Expr, String> {
+        let callback = helper.read(&helper.param(1));
+        if callback.ty() != Type::Dyn {
+            return Ok(Expr::CallValue {
+                callee: Box::new(callback),
+                args,
+                r#type: result,
+                loc: helper.loc(),
+            });
+        }
+        let receiver = self.coerce(
+            Expr::UnitLit {
+                unit: "undefined",
+                r#type: Type::Undefined,
+                loc: helper.loc(),
+            },
+            Type::Dyn,
+            node,
+        )?;
+        Ok(Expr::DynInvoke {
+            recv: Box::new(callback),
+            method: "call".into(),
+            callee_name: format!("Array.{method} callback"),
+            optional: false,
+            args: std::iter::once(receiver).chain(args).collect(),
+            r#type: Type::Dyn,
+            loc: helper.loc(),
+        })
+    }
+
+    pub(super) fn check_array_callback(helper: &mut Helper) {
+        // Bound callbacks can have erased signatures. Validate before
+        // iterating so even an empty or sparse array rejects a non-callable.
+        if helper.param(1).r#type == Type::Dyn {
+            helper.function.body.push(Stmt::If {
+                cond: Expr::DynTest {
+                    value: Box::new(helper.read(&helper.param(1))),
+                    test: "function".into(),
+                    negated: true,
+                    r#type: Type::Bool,
+                    loc: helper.loc(),
+                },
+                then: vec![numeric_binary::numeric_type_error(
+                    "callback is not a function",
+                    helper.loc(),
+                )],
+                else_: None,
+                loc: helper.loc(),
+            });
+        }
+    }
+
     pub(super) fn array_at(&mut self, node: Node) -> Result<Expr, String> {
         let member = node.expression();
         let symbol = self.symbol(member.name());
@@ -207,8 +275,8 @@ impl Lowerer<'_> {
                 && index == 0
                 && argument.kind() == SyntaxKind::Identifier)
                 .then(|| self.symbol(argument));
-            let boolean_predicate =
-                predicate_symbol.is_some_and(|symbol| self.primitive_symbol(symbol, "Boolean", None));
+            let boolean_predicate = predicate_symbol
+                .is_some_and(|symbol| self.primitive_symbol(symbol, "Boolean", None));
             let value = if boolean_predicate {
                 // `filter(Boolean)` and `find(Boolean)` are standard truthy
                 // idioms. Represent the global Boolean call as an ordinary
@@ -307,8 +375,8 @@ impl Lowerer<'_> {
             } else if matches!(name, "find" | "findIndex")
                 && index == 0
                 && !indices_are_defined
-                && let Some(predicate) = predicate_symbol
-                    .and_then(|symbol| self.functions.source_node(symbol))
+                && let Some(predicate) =
+                    predicate_symbol.and_then(|symbol| self.functions.source_node(symbol))
                 && predicate.kind() == SyntaxKind::FunctionDeclaration
                 && predicate.parent().kind() == SyntaxKind::SourceFile
                 && !predicate.body().is_nil()
@@ -392,7 +460,10 @@ impl Lowerer<'_> {
     /// mutations of later indices. Its callback result is intentionally
     /// discarded and the standard declaration exposes a void result.
     fn array_for_each_values(&mut self, node: Node, values: Vec<Expr>) -> Result<Expr, String> {
-        if !(2..=3).contains(&values.len()) || !matches!(values[1].ty(), Type::Func { .. }) {
+        if !(2..=3).contains(&values.len())
+            || (!Self::erased_array_callback(node, &values)
+                && !matches!(values[1].ty(), Type::Func { .. }))
+        {
             return Err(self.refuse(
                 node,
                 "array.forEach requires a represented native callback and optional thisArg",
@@ -405,6 +476,7 @@ impl Lowerer<'_> {
             Type::Void,
             self.loc(node),
         );
+        Self::check_array_callback(&mut helper);
         let array = helper.param(0);
         let length = helper.local("initial length", Type::F64, false);
         let index = helper.local("index", Type::F64, true);
@@ -555,6 +627,7 @@ impl Lowerer<'_> {
                 | Type::Dyn
                 | Type::Array { .. }
                 | Type::Set { .. }
+                | Type::Map { .. }
                 // Middleware composition folds functions into a function.
                 | Type::Func { .. }
         ) || matches!(initial_type, Type::Object { .. }
@@ -999,7 +1072,10 @@ impl Lowerer<'_> {
     /// `filter` snapshots the source length, skips holes and appends selected
     /// values densely while observing mutations of not-yet-visited indices.
     fn array_filter_values(&mut self, node: Node, values: Vec<Expr>) -> Result<Expr, String> {
-        if values.len() < 2 || !matches!(values[1].ty(), Type::Func { .. }) {
+        if values.len() < 2
+            || (!Self::erased_array_callback(node, &values)
+                && !matches!(values[1].ty(), Type::Func { .. }))
+        {
             return Err(self.refuse(node, "array.filter requires a represented native callback"));
         }
         let result_type = values[0].ty();
@@ -1007,6 +1083,29 @@ impl Lowerer<'_> {
             unreachable!("array sequence receiver")
         };
         let element_type = (**elem).clone();
+        // A declared or inferred predicate (`(value) => value !== undefined`)
+        // narrows the kept elements to some arms of the source's union.
+        let kept_type = match (&element_type, self.ty(node)) {
+            (Type::Union { union_id }, Ok(Type::Array { elem: kept }))
+                if *kept != element_type
+                    && match &*kept {
+                        Type::Union { union_id: kept } => self.unions[*kept]
+                            .arms
+                            .iter()
+                            .all(|arm| self.unions[*union_id].arms.contains(arm)),
+                        kept => self.unions[*union_id].arms.contains(kept),
+                    } =>
+            {
+                Some(*kept)
+            }
+            _ => None,
+        };
+        let result_type = match &kept_type {
+            Some(kept) => Type::Array {
+                elem: Box::new(kept.clone()),
+            },
+            None => result_type,
+        };
         self.ensure_exception_classes(node)?;
         let mut helper = Helper::new(
             "array_filter",
@@ -1014,6 +1113,7 @@ impl Lowerer<'_> {
             result_type.clone(),
             self.loc(node),
         );
+        Self::check_array_callback(&mut helper);
         let array = helper.param(0);
         let length = helper.local("initial length", Type::F64, false);
         let index = helper.local("index", Type::F64, true);
@@ -1062,6 +1162,13 @@ impl Lowerer<'_> {
             ],
             r#type: Type::Dyn,
             loc: helper.loc(),
+        };
+        let element = match kept_type {
+            Some(kept) => {
+                let value = self.coerce(element, Type::Dyn, node)?;
+                self.coerce(value, kept, node)?
+            }
+            None => element,
         };
         let done = Stmt::Return {
             value: Some(helper.read(&result)),
@@ -1141,7 +1248,8 @@ impl Lowerer<'_> {
         values: Vec<Expr>,
         method: &str,
     ) -> Result<Expr, String> {
-        if values.len() < 2 || !matches!(values[1].ty(), Type::Func { .. }) {
+        let erased = Self::erased_array_callback(node, &values);
+        if !erased && (values.len() < 2 || !matches!(values[1].ty(), Type::Func { .. })) {
             return Err(self.refuse(
                 node,
                 &format!("array.{method} requires a represented native callback"),
@@ -1158,6 +1266,7 @@ impl Lowerer<'_> {
         let array = helper.param(0);
         let length = helper.local("initial length", Type::F64, false);
         let index = helper.local("index", Type::F64, true);
+        Self::check_array_callback(&mut helper);
         helper.declare(&length, helper.length(&array));
         helper.declare(&index, helper.number(0.0));
         let array_value = self.coerce(helper.read(&array), Type::Dyn, node)?;

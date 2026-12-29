@@ -159,7 +159,7 @@ impl Lowerer<'_> {
         let mut socket = None;
         for property in options.properties() {
             if property.kind() == SyntaxKind::ShorthandPropertyAssignment {
-                match property.name().text().as_ref() {
+                match property.name().text() {
                     "hostname" => {
                         host = Some(self.expected_expression(property.name(), Type::String)?)
                     }
@@ -176,7 +176,7 @@ impl Lowerer<'_> {
             {
                 return Err(self.refuse(property, "Bun.connect requires named literal options"));
             }
-            match property.name().text().as_ref() {
+            match property.name().text() {
                 "hostname" => {
                     host = Some(self.expected_expression(property.initializer(), Type::String)?)
                 }
@@ -308,7 +308,7 @@ impl Lowerer<'_> {
         let path = self.expression(receiver)?;
         let path = self.coerce(path, Type::String, receiver)?;
         self.ensure_exception_classes(node)?;
-        let (operation, result) = match member.name().text().as_ref() {
+        let (operation, result) = match member.name().text() {
             "bytes" => ("bun.fileBytes", Type::bytes()),
             "exists" => ("bun.fileExists", Type::Bool),
             "text" => ("bun.fileText", Type::String),

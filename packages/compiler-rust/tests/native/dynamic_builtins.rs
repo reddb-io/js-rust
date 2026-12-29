@@ -3,7 +3,8 @@ use super::compact::check_js;
 
 #[test]
 fn methods_added_on_returned_subclasses() {
-    check_js(r#"
+    check_js(
+        r#"
 class Base {}
 class Special extends Base {
     label(n) { return 'item-' + n; }
@@ -56,12 +57,14 @@ replace(stack, new Other());
 console.log(stack.top.label, Object.hasOwn(stack, 'top'));
 stack.add(new First());
 console.log(stack.top.label);
-"#);
+"#,
+    );
 }
 
 #[test]
 fn dynamic_properties_and_iteration() {
-    check_js(r#"
+    check_js(
+        r#"
 class Base {
     set current(v) { this.slot = v; }
     get current() { return this.slot; }
@@ -90,24 +93,28 @@ function count(obj) {
 }
 console.log(count(undefined), count(null), count({a: 1, skip: 3}), calls);
 try { own(null); } catch (e) { console.log(e.name); }
-"#);
+"#,
+    );
 }
 
 #[test]
 fn querystring_parser_as_a_value() {
-    check_js(r#"
+    check_js(
+        r#"
 const qs = require('node:querystring');
 const parse = qs.parse;
 const q = parse('q=red+db&v=one&v=%2B&empty&__proto__=data');
 console.log(q.q, q.v.join(','), q.empty === '', q.__proto__);
 console.log(Object.getPrototypeOf(q) === null, Object.keys(q).join(','));
 console.log(Object.keys(parse(undefined)).length, qs.parse('n=42').n);
-"#);
+"#,
+    );
 }
 
 #[test]
 fn callable_prototype_chain() {
-    check_js(r#"
+    check_js(
+        r#"
 function Wrapper(value) {
     if (!(this instanceof Wrapper)) return new Wrapper(value);
     function result() { return result.value; }
@@ -126,12 +133,14 @@ try { Object.setPrototypeOf(Wrapper.prototype, a); } catch (err) { console.log(e
 Object.setPrototypeOf(a, null);
 console.log(Object.getPrototypeOf(a) === null, a instanceof Wrapper, a.read, a());
 console.log(b instanceof Wrapper, b.read());
-"#);
+"#,
+    );
 }
 
 #[test]
 fn copied_event_descriptors_use_call_receiver() {
-    check_js(r#"
+    check_js(
+        r#"
 const EventEmitter = require('events').EventEmitter;
 function copy(dst, src) {
     for (const key of Object.getOwnPropertyNames(src)) {
@@ -147,12 +156,14 @@ copy(second, EventEmitter.prototype);
 first.on('answer', function (v) { console.log(v, this === first); });
 console.log(second.emit('answer', 10), first.emit('answer', 42));
 console.log(first.listenerCount('answer'), second.listenerCount('answer'));
-"#);
+"#,
+    );
 }
 
 #[test]
 fn javascript_factory_preserves_callable_result() {
-    check_js(r#"
+    check_js(
+        r#"
 class Label {}
 function decorate(fn) {
     return function wrapper(value) { return fn(value); };
@@ -170,12 +181,14 @@ instance.alias = instance.version;
 console.log(typeof instance, instance instanceof Label);
 console.log(instance(4), instance.parent === Label, instance.alias);
 console.log(instance.make()(8));
-"#);
+"#,
+    );
 }
 
 #[test]
 fn array_join_and_optional_fields() {
-    check_js(r#"
+    check_js(
+        r#"
 /** @param {Array|String} input */
 function join(input) {
     var items;
@@ -218,12 +231,14 @@ console.log(classify(7), classify([]), classify({}));
 function encode(input) { return encodeURIComponent(input).replace(/%20/g, '+'); }
 function invoke(fn, value) { return fn.call(null, value); }
 console.log(invoke(encode, 42), invoke(encode, 'a b'), invoke(encode, false));
-"#);
+"#,
+    );
 }
 
 #[test]
 fn constructor_and_prototype_aliases() {
-    check_js(r#"
+    check_js(
+        r#"
 const http = require('node:http');
 const {constants} = require('node:zlib');
 console.log(http.METHODS.includes('GET'), http.METHODS.includes('INVALID'));
@@ -235,12 +250,14 @@ function install(ctor, name, fn) { ctor.prototype[name] = fn; }
 function invoke(obj, key) { return obj[key](7); }
 install(Box, 'increment', function (n) { return n + 1; });
 console.log(invoke(new Box(), 'increment'));
-"#);
+"#,
+    );
 }
 
 #[test]
 fn collection_iteration() {
-    check_js(r#"
+    check_js(
+        r#"
 function iterator(value) { return value[Symbol.iterator](); }
 function spread(value) { return [...value]; }
 console.log(spread('a😀b').length, spread('a😀b')[1], spread([1, 2]).join('-'));
@@ -290,12 +307,14 @@ console.log(text.next().value, text.next().value, text.next().value, text.next()
 const proto = Object.getPrototypeOf;
 console.log(proto(it) === proto(iterator(m)), proto(it) === proto(si));
 console.log(proto(proto(it)) === proto(proto(si)));
-"#);
+"#,
+    );
 }
 
 #[test]
 fn borrowed_builtins() {
-    check_js(r#"
+    check_js(
+        r#"
 function read(owner, name) { return owner[name]; }
 function has(owner, name) { return name in owner; }
 const { isArray } = Array;
@@ -313,12 +332,14 @@ const size = Object.getOwnPropertyDescriptor(Map.prototype, 'size');
 console.log(typeof size.get, size.enumerable, size.get.call(m));
 console.log(Object.prototype.hasOwnProperty.call(Map, 'prototype'));
 console.log(Object.keys(Map.prototype).length);
-"#);
+"#,
+    );
 }
 
 #[test]
 fn constructors_and_symbols() {
-    check_js(r#"
+    check_js(
+        r#"
 function create(Ctor) { return new Ctor('detail'); }
 const e = create(TypeError);
 console.log(e.name, e.message);
@@ -334,12 +355,14 @@ console.log(read(Store, id));
 put(Store, id, 43);
 console.log(read(Store, id));
 console.log(Object.keys(Store).length);
-"#);
+"#,
+    );
 }
 
 #[test]
 fn structured_stack() {
-    check_js(r#"
+    check_js(
+        r#"
 function collect() {
     const target = {};
     Error.captureStackTrace(target);
@@ -359,12 +382,14 @@ console.log(stack[0].isEval(), stack[0].isNative());
 console.log(Object.keys(target).length, target.stack === stack);
 Error.prepareStackTrace = original;
 Error.stackTraceLimit = limit;
-"#);
+"#,
+    );
 }
 
 #[test]
 fn date_mutation() {
-    check_js(r#"
+    check_js(
+        r#"
 function apply(d, key, n) { return d[key](n); }
 const d = new Date(2024, 1, 28);
 const alias = d;
@@ -378,5 +403,6 @@ console.log(new Date(apply(d, 'setUTCFullYear', 42)).getUTCFullYear());
 console.log(Number.isNaN(apply(d, 'setTime', Infinity)));
 console.log(Number.isNaN(apply(d, 'setUTCDate', 3)));
 console.log(apply(d, 'setUTCFullYear', 1970));
-"#);
+"#,
+    );
 }

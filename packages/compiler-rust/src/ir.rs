@@ -4,6 +4,7 @@ pub(crate) mod bigint;
 mod child_process;
 mod control_flow;
 mod filesystem_values;
+mod lookup;
 pub(crate) mod normalize;
 pub(crate) mod optimize;
 pub mod record_equivalence;
@@ -357,6 +358,8 @@ pub struct Loc {
     pub end: i32,
 }
 
+pub use lookup::Lookup;
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Module {
@@ -377,6 +380,8 @@ pub struct Module {
     /// Native-only function metadata keyed by IR name, outside the wire IR.
     #[serde(skip)]
     pub function_names: std::collections::BTreeMap<String, FunctionMetadata>,
+    #[serde(skip)]
+    pub lookup: Lookup,
 }
 
 #[derive(Clone, Debug)]
@@ -384,6 +389,8 @@ pub struct FunctionMetadata {
     pub name: String,
     pub length: usize,
     pub ordinary_prototype: bool,
+    /// The source text `Function.prototype.toString` returns.
+    pub source: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -419,11 +426,25 @@ pub struct Class {
     /// Full own non-data surface (methods/accessors), including undemanded bodies.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub method_names: Vec<String>,
+    /// Declared static methods and accessors. A body reached through an
+    /// untyped class value has a `%<class>.static.<name>$value`, `$getter` or
+    /// `$setter` function.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub static_names: Vec<StaticMember>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub symbol_methods: Vec<SymbolMethod>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub symbol_brand: Option<String>,
     pub loc: Loc,
+}
+
+/// A static name of a class, whose last declarations are either one method or
+/// the two halves of an accessor.
+#[derive(Clone, Debug, Serialize)]
+pub struct StaticMember {
+    pub name: String,
+    pub getter: bool,
+    pub setter: bool,
 }
 
 /// Program-lifetime live bindings. Initialization is the first top-level
@@ -444,6 +465,10 @@ pub struct Function {
     pub is_async: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generator: Option<GeneratorChannels>,
+    /// The payload an async function declares when its body returns the values
+    /// its promise resolves with: a returned promise is adopted, not awaited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adopts: Option<Type>,
     #[serde(skip)]
     pub rest: bool,
     pub name: String,
@@ -468,7 +493,7 @@ impl Function {
             }
         } else if self.is_async {
             Type::Promise {
-                inner: Box::new(self.return_type.clone()),
+                inner: Box::new(self.adopts.as_ref().unwrap_or(&self.return_type).clone()),
             }
         } else {
             self.return_type.clone()
@@ -511,6 +536,9 @@ pub enum Expr {
     #[serde(rename = "yieldExpr")]
     Yield {
         value: Box<Expr>,
+        /// An async generator awaited the value before yielding it.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        awaited: bool,
         r#type: Type,
         loc: Loc,
     },
@@ -574,6 +602,10 @@ pub enum Expr {
     DynIterN {
         value: Box<Expr>,
         count: usize,
+        /// What the TypeError for a value that is not iterable says, when
+        /// the source names that value.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
         r#type: Type,
         loc: Loc,
     },
@@ -1157,6 +1189,28 @@ fn number<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::
     }
 }
 
+/// Buffer's signed and floating-point accessors as `(writes, numeric kind)`.
+/// The unsigned and variable-width families have their own operations.
+pub fn buffer_numeric_access(method: &str) -> Option<(bool, &'static str)> {
+    let (write, name) = match method.strip_prefix("read") {
+        Some(name) => (false, name),
+        None => (true, method.strip_prefix("write")?),
+    };
+    let kind = match name {
+        "Int8" => "i8",
+        "Int16BE" => "i16be",
+        "Int16LE" => "i16le",
+        "Int32BE" => "i32be",
+        "Int32LE" => "i32le",
+        "FloatBE" => "f32be",
+        "FloatLE" => "f32le",
+        "DoubleBE" => "f64be",
+        "DoubleLE" => "f64le",
+        _ => return None,
+    };
+    Some((write, kind))
+}
+
 /// Validate the supported subset before either serialization or emission.
 /// Branches receive independent initialization facts; declarations are lexical.
 // The portable DataView ABI uses explicit numeric kinds; keep validation and
@@ -1186,10 +1240,20 @@ pub fn data_view_operation(method: &str) -> Option<(&'static str, bool, bool)> {
     Some((kind, set, byte))
 }
 
+/// Method names the class surface keeps for its own functions: the
+/// constructor, generated members, and the accessor functions.
+pub fn reserved_method_name(name: &str) -> bool {
+    name == "constructor"
+        || name.starts_with('%')
+        || name.starts_with("get:")
+        || name.starts_with("set:")
+}
+
 pub fn validate(module: &Module) -> Result<(), String> {
     if module.ir_version != VERSION || module.functions.is_empty() {
         return Err("invalid native module/version".into());
     }
+    let _validation = module.begin_validation();
     module.validate_layouts()?;
     let mut functions = HashMap::new();
     for function in &module.functions {
@@ -1200,15 +1264,32 @@ pub fn validate(module: &Module) -> Result<(), String> {
             return Err("duplicate function".into());
         }
     }
+    // Only the overrides that a virtual call can select share its ABI. Every
+    // other call names its target or finds it on the instance.
+    let mut virtual_calls = HashMap::<&str, std::collections::HashSet<&str>>::new();
+    for class in &module.classes {
+        for name in &class.methods {
+            virtual_calls.entry(name.as_str()).or_default();
+        }
+    }
+    module.visit_expressions(&mut |value| {
+        if let Expr::VirtualCall {
+            class_name, method, ..
+        } = value
+            && let Some((name, _)) = virtual_calls.get_key_value(method.as_str())
+            && let Some(class) = module.class(class_name)
+        {
+            let name = *name;
+            virtual_calls
+                .entry(name)
+                .or_default()
+                .insert(class.name.as_str());
+        }
+    });
     for class in &module.classes {
         let mut names = std::collections::HashSet::new();
         for name in &class.method_names {
-            if !names.insert(name)
-                || class.runtime
-                || name == "constructor"
-                || name.starts_with('%')
-                || name.contains(':')
-            {
+            if !names.insert(name) || class.runtime || reserved_method_name(name) {
                 return Err("invalid native method surface".into());
             }
         }
@@ -1220,9 +1301,7 @@ pub fn validate(module: &Module) -> Result<(), String> {
             if !names.insert(name)
                 || !class.method_names.contains(name)
                 || class.runtime
-                || name == "constructor"
-                || name.starts_with('%')
-                || name.contains(':')
+                || reserved_method_name(name)
                 || method
                     .captures
                     .as_ref()
@@ -1238,6 +1317,14 @@ pub fn validate(module: &Module) -> Result<(), String> {
                 .base
                 .as_ref()
                 .and_then(|base| module.method(base, name))
+                // A native base method is only called on a native receiver or
+                // through `super`, so an override keeps its own types.
+                .filter(|base| !base.name.starts_with("%native_builtin_"))
+                .filter(|_| {
+                    virtual_calls[name.as_str()].iter().any(|receiver| {
+                        *receiver != class.name && module.subclass(&class.name, receiver)
+                    })
+                })
                 && ((method.params.len() > base.params.len()
                     && method.params[base.params.len()..].iter().any(|parameter| {
                         parameter.r#type != Type::Dyn
@@ -1293,7 +1380,7 @@ pub fn validate(module: &Module) -> Result<(), String> {
         if !global_ids.insert(&global.id) {
             return Err(format!("duplicate global id: {}", global.id));
         }
-        if !module.valid_type(global.r#type.clone(), &mut vec![]) {
+        if !module.valid_root_type(&global.r#type) {
             return Err(format!("invalid global storage type: {global:?}"));
         }
         if module.initializer(&global.id).is_none() {
@@ -1314,8 +1401,8 @@ pub fn validate(module: &Module) -> Result<(), String> {
                 .inspect(|error| {
                     if std::env::var_os("JS_RUST_TRACE_VALIDATION").is_some() {
                         eprintln!(
-                            "js-rust: IR validation failed in {}: {error}",
-                            function.name
+                            "js-rust: IR validation failed in {} at {}:{}..{}: {error}",
+                            function.name, function.loc.file, function.loc.start, function.loc.end
                         );
                     }
                 })
@@ -1335,7 +1422,12 @@ pub fn validate(module: &Module) -> Result<(), String> {
 
 impl Module {
     pub fn method(&self, class: &str, name: &str) -> Option<&Function> {
-        self.resolve_method(class, name, |key| self.class(key), |key| self.functions.iter().find(|f| f.name == key))
+        self.resolve_method(
+            class,
+            name,
+            |key| self.class(key),
+            |key| self.functions.iter().find(|f| f.name == key),
+        )
     }
 
     pub(crate) fn resolve_method<'a>(
@@ -1354,10 +1446,6 @@ impl Module {
         }
         None
     }
-    pub fn class(&self, name: &str) -> Option<&Class> {
-        self.classes.iter().find(|class| class.name == name)
-    }
-
     pub fn subclass(&self, child: &str, parent: &str) -> bool {
         let mut next = Some(child);
         for _ in 0..=self.classes.len() {
@@ -1369,17 +1457,6 @@ impl Module {
         }
         false
     }
-    pub fn global(&self, id: &str) -> Option<&Global> {
-        self.globals.iter().find(|global| global.id == id)
-    }
-
-    pub fn initializer(&self, id: &str) -> Option<&Stmt> {
-        self.functions
-            .iter()
-            .flat_map(|f| &f.body)
-            .find(|stmt| matches!(stmt, Stmt::Assign { local_id, initializes_global: true, .. } if local_id == id))
-    }
-
     pub fn initializes(&self, stmt: &Stmt, _function: &Function, id: &str) -> bool {
         self.initializer(id)
             .is_some_and(|first| std::ptr::eq(first, stmt))
@@ -1665,6 +1742,7 @@ pub fn builtin_error_class(name: &str) -> bool {
             | "%URIError"
             | "%DOMException"
             | "%AggregateError"
+            | "%SuppressedError"
     )
 }
 
@@ -1739,13 +1817,12 @@ fn validate_function(
     if f.is_async && matches!(f.return_type, Type::Promise { .. }) {
         return Err("nested async body Promise return requires adoption lowering".into());
     }
-    if f.return_type != Type::Void && !module.valid_type(f.return_type.clone(), &mut vec![]) {
+    if f.return_type != Type::Void && !module.valid_root_type(&f.return_type) {
         return Err("invalid return layout".into());
     }
     let mut locals = HashMap::new();
     for local in &f.locals {
-        let supported =
-            local.r#type == Type::Caught || module.valid_type(local.r#type.clone(), &mut vec![]);
+        let supported = local.r#type == Type::Caught || module.valid_root_type(&local.r#type);
         if !supported {
             return Err(format!(
                 "invalid local layout in function {:?} at {}:{}..{}: {:?} ({}) has type {:?}",
@@ -1784,6 +1861,21 @@ fn validate_function(
         }
     }
     fn expr(
+        e: &Expr,
+        locals: &HashMap<&str, &Local>,
+        initialized: &std::collections::HashSet<String>,
+        functions: &HashMap<&str, &Function>,
+        module: &Module,
+    ) -> Result<(), String> {
+        checked(e, locals, initialized, functions, module).map_err(|error| {
+            if std::env::var_os("JS_RUST_TRACE_IR").is_none() || error.ends_with('\n') {
+                return error;
+            }
+            let shown = format!("{e:?}").chars().take(1500).collect::<String>();
+            format!("{error}: {shown}\n")
+        })
+    }
+    fn checked(
         e: &Expr,
         locals: &HashMap<&str, &Local>,
         initialized: &std::collections::HashSet<String>,
@@ -1971,7 +2063,7 @@ fn validate_function(
                         r#type,
                         Type::F64 | Type::String | Type::Bool | Type::Object { .. }
                     )
-                    || !module.valid_type(r#type.clone(), &mut vec![])
+                    || !module.valid_root_type(r#type)
                 {
                     return Err("invalid caught extraction".into());
                 }
@@ -1994,7 +2086,7 @@ fn validate_function(
                 Ok(())
             }
             Expr::DynFrom { value, r#type, .. } => {
-                if symbol_methods::contains_symbol_methods(&value.ty(), module) {
+                if module.has_symbol_methods(&value.ty()) {
                     return Err(
                         "erasing symbol methods requires a native descriptor contract".into(),
                     );
@@ -2029,9 +2121,7 @@ fn validate_function(
             }
             Expr::DynCheck { value, r#type, .. } => {
                 expr(value, locals, initialized, functions, module)?;
-                if value.ty() == Type::Dyn
-                    && *r#type != Type::Dyn
-                    && module.valid_type(r#type.clone(), &mut vec![])
+                if value.ty() == Type::Dyn && *r#type != Type::Dyn && module.valid_root_type(r#type)
                 {
                     Ok(())
                 } else {
@@ -2049,7 +2139,7 @@ fn validate_function(
                 }
                 if *r#type == Type::Dyn
                     && fields.iter().all(|f| {
-                        matches!(f.key.ty(), Type::String | Type::Symbol)
+                        matches!(f.key.ty(), Type::String | Type::Symbol | Type::Dyn)
                             && f.value.ty() == Type::Dyn
                     })
                 {
@@ -2103,7 +2193,9 @@ fn validate_function(
                             | "nullish"
                             | "object"
                             | "objectInstance"
+                            | "constructor"
                             | "array"
+                            | "arrayInstance"
                             | "bytes"
                             | "bytes.u8"
                             | "bytes.f32"
@@ -2258,6 +2350,91 @@ fn validate_function(
             }
             Expr::LibCall {
                 r#fn, args, r#type, ..
+            } if r#fn == "string.fromUnits" => {
+                if matches!(args.as_slice(), [Expr::StrLit { value, .. }] if value.len() % 4 == 0
+                    && value.bytes().all(|digit| digit.is_ascii_hexdigit()))
+                    && *r#type == Type::String
+                {
+                    Ok(())
+                } else {
+                    Err("invalid UTF-16 string literal".into())
+                }
+            }
+            Expr::LibCall {
+                r#fn, args, r#type, ..
+            } if r#fn == "class.extendFunction" => {
+                for arg in args {
+                    expr(arg, locals, initialized, functions, module)?;
+                }
+                if matches!(args.as_slice(), [class, function] if class.ty() == Type::Dyn && function.ty() == Type::Dyn)
+                    && *r#type == Type::Void
+                {
+                    Ok(())
+                } else {
+                    Err("invalid constructor function heritage".into())
+                }
+            }
+            Expr::LibCall {
+                r#fn, args, r#type, ..
+            } if matches!(r#fn.as_str(), "http.agentInit" | "https.agentInit") => {
+                for arg in args {
+                    expr(arg, locals, initialized, functions, module)?;
+                }
+                if matches!(args.as_slice(), [agent, options] if agent.ty() == Type::Dyn && options.ty() == Type::Dyn)
+                    && *r#type == Type::Void
+                {
+                    Ok(())
+                } else {
+                    Err("invalid Agent construction".into())
+                }
+            }
+            Expr::LibCall {
+                r#fn, args, r#type, ..
+            } if matches!(r#fn.as_str(), "http.agentMethod" | "https.agentMethod") => {
+                for arg in args {
+                    expr(arg, locals, initialized, functions, module)?;
+                }
+                if matches!(args.as_slice(), [Expr::StrLit { .. }, agent, options] if agent.ty() == Type::Dyn && options.ty() == Type::Dyn)
+                    && *r#type == Type::Dyn
+                {
+                    Ok(())
+                } else {
+                    Err("invalid Agent method call".into())
+                }
+            }
+            Expr::LibCall {
+                r#fn, args, r#type, ..
+            } if r#fn == "class.superFunction" => {
+                for arg in args {
+                    expr(arg, locals, initialized, functions, module)?;
+                }
+                if matches!(args.as_slice(), [object, arguments] if matches!(object.ty(), Type::Object { .. })
+                    && matches!(arguments.ty(), Type::Array { elem } if *elem == Type::Dyn))
+                    && *r#type == Type::Void
+                {
+                    Ok(())
+                } else {
+                    Err("invalid constructor function super call".into())
+                }
+            }
+            Expr::LibCall {
+                r#fn, args, r#type, ..
+            } if r#fn == "class.superMember" => {
+                for arg in args {
+                    expr(arg, locals, initialized, functions, module)?;
+                }
+                if matches!(args.as_slice(), [class, name, receiver] if matches!(class.ty(), Type::Classval { .. })
+                    && name.ty() == Type::String
+                    && receiver.ty() == Type::Dyn)
+                    && *r#type == Type::Dyn
+                {
+                    Ok(())
+                } else {
+                    Err("invalid super member read".into())
+                }
+            }
+            Expr::LibCall {
+                r#fn, args, r#type, ..
             } if r#fn == "class.setParent" => {
                 for arg in args {
                     expr(arg, locals, initialized, functions, module)?;
@@ -2342,17 +2519,26 @@ fn validate_function(
                         | "dyn.declaredFunctionKey"
                         | "dyn.objectValue"
                         | "dyn.sloppyReceiver"
+                        | "dyn.objectAssignArgs"
                         | "dyn.unportedValue"
                         | "dyn.unportedConstruct"
-                        | "module.requireMain"
+                        | "dyn.forInKeys"
                         | "http2.constants"
                         | "dyn.arrayApply"
+                        | "dyn.numberPrototype"
+                        | "dyn.stringPrototype"
+                        | "dyn.arrayPrototype"
                         | "dyn.objectPrototype"
                         | "dyn.errorPrototype"
                         | "dyn.expectUndefined"
                         | "dyn.structuredClone"
                         | "dyn.getPrototypeOf"
                         | "dyn.asyncIterator"
+                        | "dyn.forAwaitIterator"
+                        | "dyn.forAwaitSync"
+                        | "dyn.forAwaitNext"
+                        | "dyn.forAwaitClose"
+                        | "asyncGenerator.delegate"
                         | "util.promisify"
                         | "sqlite.betterConstructorValue"
                         | "sqlite.betterOpen"
@@ -2362,6 +2548,7 @@ fn validate_function(
                         | "url.newValueOptionalBase"
                         | "stream.legacyInit"
                         | "dyn.cachedNamespace"
+                        | "dyn.moduleConstant"
                         | "dyn.callableOrThrow"
                 ) =>
             {
@@ -2388,23 +2575,44 @@ fn validate_function(
                     "dyn.objectValue"
                     | "stream.legacyInit"
                     | "dyn.sloppyReceiver"
+                    | "dyn.objectAssignArgs"
                     | "dyn.unportedValue"
                     | "dyn.unportedConstruct"
-                    | "module.requireMain"
+                    | "dyn.forInKeys"
                     | "dyn.arrayApply" => arg_types == [Type::Dyn] && *r#type == Type::Dyn,
                     "dyn.expectUndefined" => arg_types == [Type::Dyn] && *r#type == Type::Undefined,
-                    "dyn.objectPrototype" | "dyn.errorPrototype" | "http2.constants" | "stream.legacyPrototype" => {
-                        arg_types.is_empty() && *r#type == Type::Dyn
+                    "dyn.numberPrototype"
+                    | "dyn.stringPrototype"
+                    | "dyn.arrayPrototype"
+                    | "dyn.objectPrototype"
+                    | "dyn.errorPrototype"
+                    | "http2.constants"
+                    | "stream.legacyPrototype" => arg_types.is_empty() && *r#type == Type::Dyn,
+                    "dyn.structuredClone" | "dyn.getPrototypeOf" => {
+                        arg_types == [Type::Dyn] && *r#type == Type::Dyn
                     }
-                    "dyn.structuredClone" | "dyn.getPrototypeOf" => arg_types == [Type::Dyn] && *r#type == Type::Dyn,
-                    "dyn.asyncIterator" => arg_types == [Type::Dyn] && *r#type == Type::Dyn,
+                    "dyn.asyncIterator" | "dyn.forAwaitIterator" => {
+                        arg_types == [Type::Dyn] && *r#type == Type::Dyn
+                    }
+                    "dyn.forAwaitSync" => arg_types == [Type::Dyn] && *r#type == Type::Bool,
+                    "dyn.forAwaitNext" | "dyn.forAwaitClose" => {
+                        arg_types == [Type::Dyn, Type::Bool]
+                            && matches!(r#type, Type::Promise { inner } if **inner == Type::Dyn)
+                    }
+                    "asyncGenerator.delegate" => {
+                        arg_types == [Type::Dyn]
+                            && matches!(r#type, Type::Promise { inner } if **inner == Type::Dyn)
+                    }
                     "util.promisify" => arg_types == [Type::Dyn] && *r#type == Type::Dyn,
                     "sqlite.betterConstructorValue" => arg_types.is_empty() && *r#type == Type::Dyn,
                     "dyn.callableOrThrow" => {
                         arg_types == [Type::Dyn, Type::String] && *r#type == Type::Dyn
                     }
                     "dyn.cachedNamespace" => {
-                        arg_types == [Type::String, Type::Dyn] && *r#type == Type::Dyn
+                        arg_types == [Type::String, Type::Dyn, Type::Dyn] && *r#type == Type::Dyn
+                    }
+                    "dyn.moduleConstant" => {
+                        arg_types == [Type::String, Type::String] && *r#type == Type::Dyn
                     }
                     "dyn.iterableToArray" | "dyn.arrayFrom" => {
                         arg_types == [Type::Dyn]
@@ -2436,8 +2644,28 @@ fn validate_function(
                 for arg in args {
                     expr(arg, locals, initialized, functions, module)?;
                 }
-                if args.len() == 2
-                    && args.iter().all(|a| a.ty() == Type::String)
+                let valid = match args.as_slice() {
+                    [pattern] => pattern.ty() == Type::Regex,
+                    [pattern, flags] => {
+                        matches!(pattern.ty(), Type::String | Type::Regex)
+                            && flags.ty() == Type::String
+                    }
+                    _ => false,
+                };
+                if valid && *r#type == Type::Regex {
+                    Ok(())
+                } else {
+                    Err("invalid native regex constructor".into())
+                }
+            }
+            Expr::LibCall {
+                r#fn, args, r#type, ..
+            } if matches!(r#fn.as_str(), "regex.constructValues" | "regex.callValues") => {
+                for arg in args {
+                    expr(arg, locals, initialized, functions, module)?;
+                }
+                if (1..=2).contains(&args.len())
+                    && args.iter().all(|arg| arg.ty() == Type::Dyn)
                     && *r#type == Type::Regex
                 {
                     Ok(())
@@ -2446,9 +2674,7 @@ fn validate_function(
                 }
             }
             Expr::BytesNew { source, r#type, .. } => {
-                if !matches!(r#type, Type::Bytes { .. })
-                    || !module.valid_type(r#type.clone(), &mut vec![])
-                {
+                if !matches!(r#type, Type::Bytes { .. }) || !module.valid_root_type(r#type) {
                     return Err("invalid native bytes type".into());
                 }
                 if let Some(source) = source {
@@ -2494,6 +2720,21 @@ fn validate_function(
                             args.len() <= 2
                                 && args.iter().all(|a| a.ty() == Type::F64)
                                 && *r#type == Type::bytes()
+                        }
+                        "dvGetBigUint64" | "dvGetBigInt64" => {
+                            receiver.ty() == Type::bytes()
+                                && (1..=2).contains(&args.len())
+                                && args[0].ty() == Type::F64
+                                && args.get(1).is_none_or(|a| a.ty() == Type::Bool)
+                                && *r#type == Type::Bigint
+                        }
+                        "dvSetBigUint64" | "dvSetBigInt64" => {
+                            receiver.ty() == Type::bytes()
+                                && (2..=3).contains(&args.len())
+                                && args[0].ty() == Type::F64
+                                && args[1].ty() == Type::Bigint
+                                && args.get(2).is_none_or(|a| a.ty() == Type::Bool)
+                                && *r#type == Type::Void
                         }
                         method if data_view_operation(method).is_some() => {
                             let (_, is_set, is_byte) = data_view_operation(method).unwrap();
@@ -2580,13 +2821,22 @@ fn validate_function(
                                 && args[0].ty() == Type::F64
                                 && *r#type == Type::Bigint
                         }
-                        "writeUIntBE" | "writeUIntLE" => {
+                        "writeUIntBE" | "writeUIntLE" | "writeIntBE" | "writeIntLE" => {
                             receiver.ty() == Type::bytes()
                                 && args.len() == 3
                                 && args.iter().all(|a| a.ty() == Type::F64)
                                 && *r#type == Type::F64
                         }
-                        "readUIntBE" | "readUIntLE" => {
+                        name if buffer_numeric_access(name).is_some() => {
+                            receiver.ty() == Type::bytes()
+                                && args.len()
+                                    == 1 + usize::from(
+                                        buffer_numeric_access(name).is_some_and(|(write, _)| write),
+                                    )
+                                && args.iter().all(|a| a.ty() == Type::F64)
+                                && *r#type == Type::F64
+                        }
+                        "readUIntBE" | "readUIntLE" | "readIntBE" | "readIntLE" => {
                             receiver.ty() == Type::bytes()
                                 && args.len() == 2
                                 && args.iter().all(|a| a.ty() == Type::F64)
@@ -2663,7 +2913,8 @@ fn validate_function(
                         && (*r#type
                             == (Type::Array {
                                 elem: Box::new(Type::String),
-                            }) || regex_captures::capture_array_layout(module, r#type).is_some())
+                            })
+                            || regex_captures::capture_array_layout(module, r#type).is_some())
                 } else if matches!(method.as_str(), "replace" | "replaceAll") {
                     receiver.ty() == Type::String
                         && args.len() == 2
@@ -2707,11 +2958,11 @@ fn validate_function(
                         class_name: class_name.clone(),
                     })
                     || !class.is_some_and(|class| {
-                        !class.js_name.is_empty()
+                        (!class.js_name.is_empty() || !class.runtime)
                             && (class.runtime
                                 || ctor.is_some_and(|f| {
                                     !f.is_async
-                                        && f.return_type == Type::Void
+                                        && matches!(f.return_type, Type::Void | Type::Dyn)
                                         && f.captures.is_none()
                                         && f.params.first().map(|p| &p.r#type)
                                             == Some(&Type::Object {
@@ -2758,8 +3009,21 @@ fn validate_function(
                 Ok(())
             }
             Expr::New { args, r#type, .. } | Expr::NewValue { args, r#type, .. } => {
-                let Type::Object { class_name } = r#type else {
-                    return Err("native construction needs an object result".into());
+                let callee_type;
+                let class_name = match r#type {
+                    Type::Object { class_name } => class_name,
+                    Type::Dyn => match e {
+                        Expr::NewValue { callee, .. } => {
+                            callee_type = callee.ty();
+                            let Type::Classval { class_name } = &callee_type else {
+                                return Err("native constructor value needs a class".into());
+                            };
+                            class_name
+                        }
+                        Expr::New { class_name, .. } => class_name,
+                        _ => unreachable!(),
+                    },
+                    _ => return Err("native construction needs an object result".into()),
                 };
                 match e {
                     Expr::New {
@@ -2784,9 +3048,9 @@ fn validate_function(
                     class_name: class_name.clone(),
                 };
                 if module.class(class_name).is_none()
-                    || *r#type != object
                     || ctor.is_async
-                    || ctor.return_type != Type::Void
+                    || !((*r#type == object && ctor.return_type == Type::Void)
+                        || (*r#type == Type::Dyn && ctor.return_type == Type::Dyn))
                     || ctor.captures.is_some()
                     || ctor.params.len()
                         != args.len() + 1 + module.class(class_name).unwrap().captures.len()
@@ -2937,6 +3201,7 @@ fn validate_function(
                     | "weakRef.constructorValue"
                     | "finalizationRegistry.constructorValue"
                     | "regex.constructorValue"
+                    | "function.constructorValue"
                     | "regex.globalValue"
                     | "legacy.unescapeGlobal"
                     | "array.spliceMethodValue"
@@ -2960,7 +3225,9 @@ fn validate_function(
                         Expr::StrLit { value: owner, .. },
                     ] if value.is_finite() && *value >= 0.0 && value.fract() == 0.0 => {
                         let receiver = match object.ty() {
-                            Type::Object { class_name } => Some(class_name),
+                            Type::Object { class_name } | Type::Classval { class_name } => {
+                                Some(class_name)
+                            }
                             _ => None,
                         };
                         module.class(owner).is_some_and(|class| {
@@ -2978,6 +3245,14 @@ fn validate_function(
             }
             Expr::LibCall {
                 r#fn, args, r#type, ..
+            } if r#fn == "class.repairPrototype" => {
+                if args.len() != 1 || args[0].ty() != Type::Dyn || *r#type != Type::Dyn {
+                    return Err("invalid native constructor prototype repair".into());
+                }
+                expr(&args[0], locals, initialized, functions, module)
+            }
+            Expr::LibCall {
+                r#fn, args, r#type, ..
             } if r#fn == "class.captureSet" => {
                 for arg in args {
                     expr(arg, locals, initialized, functions, module)?;
@@ -2990,7 +3265,9 @@ fn validate_function(
                         assigned,
                     ] if value.is_finite() && *value >= 0.0 && value.fract() == 0.0 => {
                         let receiver = match object.ty() {
-                            Type::Object { class_name } => Some(class_name),
+                            Type::Object { class_name } | Type::Classval { class_name } => {
+                                Some(class_name)
+                            }
                             _ => None,
                         };
                         module.class(owner).is_some_and(|class| {
@@ -3060,6 +3337,12 @@ fn validate_function(
                             && args[2].ty() == Type::String
                             && *r#type == Type::Void
                     }
+                    "error.suppressed" => {
+                        args.len() <= 3
+                            && args.iter().all(|arg| arg.ty() == Type::Dyn)
+                            && matches!(r#type, Type::Object { class_name } if class_name == "%SuppressedError")
+                            && builtin(r#type.clone())
+                    }
                     "error.aggregate" => {
                         (args.len() == 2 || (args.len() == 3 && args[2].ty() == Type::Dyn))
                             && args[0].ty() == Type::Dyn
@@ -3111,7 +3394,7 @@ fn validate_function(
                 r#type: Type::Map { key, value },
                 ..
             } => {
-                if !module.valid_type(e.ty(), &mut vec![]) {
+                if !module.valid_root_type(&e.ty()) {
                     return Err("invalid Map layout".into());
                 }
                 for pair in seed {
@@ -3246,7 +3529,7 @@ fn validate_function(
                 let Type::Set { elem } = r#type else {
                     return Err("non-Set construction".into());
                 };
-                if !elem.set_element() || !module.valid_type(r#type.clone(), &mut vec![]) {
+                if !elem.set_element() || !module.valid_root_type(r#type) {
                     return Err("invalid Set element type".into());
                 }
                 if let Some(seed) = seed {
@@ -3956,8 +4239,24 @@ fn validate_function(
                         Err("invalid AbortController constructor".into())
                     };
                 }
+                if r#fn == "web.textDecoderLabel" {
+                    if let [label] = args.as_slice()
+                        && label.ty() == Type::Dyn
+                        && *r#type == Type::F64
+                    {
+                        expr(label, locals, initialized, functions, module)?;
+                        return Ok(());
+                    }
+                    return Err("invalid TextDecoder label".into());
+                }
                 if r#fn == "web.transformStreamNew" {
-                    return if args.is_empty() && *r#type == Type::Dyn {
+                    for arg in args {
+                        expr(arg, locals, initialized, functions, module)?;
+                    }
+                    return if args.len() <= 1
+                        && args.iter().all(|arg| arg.ty() == Type::Dyn)
+                        && *r#type == Type::Dyn
+                    {
                         Ok(())
                     } else {
                         Err("invalid TransformStream constructor".into())
@@ -4095,7 +4394,7 @@ fn validate_function(
                     r#fn.as_str(),
                     "searchParams.newValue"
                         | "searchParams.parseValue"
-                        | "searchParams.fromRecord"
+                        | "searchParams.from"
                         | "searchParams.keysArray"
                         | "searchParams.valuesArray"
                         | "searchParams.entriesArray"
@@ -4105,7 +4404,7 @@ fn validate_function(
                     }
                     return if (*r#type == Type::Dyn
                         && ((r#fn == "searchParams.newValue" && args.is_empty())
-                            || (r#fn == "searchParams.fromRecord"
+                            || (r#fn == "searchParams.from"
                                 && args.len() == 1
                                 && args[0].ty() == Type::Dyn)
                             || (r#fn == "searchParams.parseValue"
@@ -4167,18 +4466,15 @@ fn validate_function(
                     }) { return Err("invalid native weak map operation".into()); }
                     return Ok(());
                 }
-                if matches!(r#fn.as_str(), "nodeStream.destroy" | "nodeStream.destroyed") {
+                if r#fn == "nodeStream.construct" {
                     for arg in args {
                         expr(arg, locals, initialized, functions, module)?;
                     }
-                    let owner = args.first().is_some_and(|arg| matches!(arg.ty(), Type::Object { ref class_name } if matches!(class_name.as_str(), "native_builtin_Transform" | "native_builtin_Duplex" | "native_builtin_Readable" | "native_builtin_Writable")));
-                    let valid = owner
-                        && if r#fn == "nodeStream.destroy" {
-                            (args.len() == 1 || (args.len() == 2 && args[1].ty() == Type::Dyn))
-                                && args[0].ty() == *r#type
-                        } else {
-                            args.len() == 1 && *r#type == Type::Bool
-                        };
+                    let valid = matches!(args.len(), 3 | 4)
+                        && matches!(args[0].ty(), Type::Object { class_name } if module.subclass(&class_name, "native_builtin_EventEmitter"))
+                        && matches!(&args[1], Expr::StrLit { value, .. } if crate::builtins::STREAM_CLASSES.contains(&value.as_str()))
+                        && args[2..].iter().all(|arg| arg.ty() == Type::Dyn)
+                        && *r#type == Type::Void;
                     return if valid {
                         Ok(())
                     } else {
@@ -4266,7 +4562,9 @@ fn validate_function(
                     }
                     let owner = matches!(args.first().map(Expr::ty), Some(Type::Object { class_name })
                         if module.subclass(&class_name, "native_builtin_EventEmitter"));
-                    let event = args.get(1).is_some_and(|arg| arg.ty() == Type::String);
+                    let event = args
+                        .get(1)
+                        .is_some_and(|arg| matches!(arg.ty(), Type::String | Type::Dyn));
                     let valid = match operation {
                         "On" | "Prepend" | "Once" | "PrependOnce" | "Off" => {
                             args.len() == 3 && args[2].ty() == Type::Dyn && *r#type == args[0].ty()
@@ -4297,7 +4595,10 @@ fn validate_function(
                         ))
                     };
                 }
-                if matches!(r#fn.as_str(), "als.new" | "als.get" | "als.run" | "als.enterWith") {
+                if matches!(
+                    r#fn.as_str(),
+                    "als.new" | "als.get" | "als.run" | "als.enterWith"
+                ) {
                     for arg in args {
                         expr(arg, locals, initialized, functions, module)?;
                     }
@@ -4518,6 +4819,19 @@ fn validate_function(
                         Err("invalid native Reflect.apply operation".into())
                     };
                 }
+                if r#fn == "map.subclassSeed" {
+                    for arg in args {
+                        expr(arg, locals, initialized, functions, module)?;
+                    }
+                    return if args.len() == 2
+                        && args.iter().all(|arg| arg.ty() == Type::Dyn)
+                        && *r#type == Type::Dyn
+                    {
+                        Ok(())
+                    } else {
+                        Err("invalid Map subclass entries".into())
+                    };
+                }
                 if r#fn == "dyn.classLayoutIs" {
                     for arg in args {
                         expr(arg, locals, initialized, functions, module)?;
@@ -4529,6 +4843,21 @@ fn validate_function(
                         Ok(())
                     } else {
                         Err("invalid native class layout test".into())
+                    };
+                }
+                if r#fn == "dyn.constructSpread" {
+                    for arg in args {
+                        expr(arg, locals, initialized, functions, module)?;
+                    }
+                    return if matches!(args.as_slice(), [constructor, values, name]
+                        if constructor.ty() == Type::Dyn
+                            && name.ty() == Type::String
+                            && matches!(values.ty(), Type::Array { elem } if *elem == Type::Dyn))
+                        && *r#type == Type::Dyn
+                    {
+                        Ok(())
+                    } else {
+                        Err("invalid spread construction".into())
                     };
                 }
                 if r#fn == "dyn.constructCallable" {
@@ -4653,6 +4982,21 @@ fn validate_function(
                         Err("invalid native SameValue comparison".into())
                     };
                 }
+                if r#fn == "dyn.destructurable" {
+                    for arg in args {
+                        expr(arg, locals, initialized, functions, module)?;
+                    }
+                    return if matches!(args.as_slice(), [value, undefined, null]
+                        if value.ty() == Type::Dyn
+                            && undefined.ty() == Type::String
+                            && null.ty() == Type::String)
+                        && *r#type == Type::Void
+                    {
+                        Ok(())
+                    } else {
+                        Err("invalid native destructuring source check".into())
+                    };
+                }
                 if matches!(
                     r#fn.as_str(),
                     "dyn.objectRestCheck" | "dyn.objectAssignSourceCheck"
@@ -4696,7 +5040,10 @@ fn validate_function(
                         Err("invalid native symbol presence".into())
                     };
                 }
-                if r#fn == "dyn.defineOrdinaryData" {
+                if matches!(
+                    r#fn.as_str(),
+                    "dyn.defineOrdinaryData" | "dyn.defineOrdinaryProperty"
+                ) {
                     for arg in args {
                         expr(arg, locals, initialized, functions, module)?;
                     }
@@ -4915,14 +5262,18 @@ fn validate_function(
                         | "text.decode"
                         | "text.decodeFatal"
                         | "text.decoderNew"
+                        | "text.encodingName"
                         | "text.decodeStream"
                         | "text.decodeSelected"
+                        | "text.encodeInto"
                 ) {
                     for arg in args {
                         expr(arg, locals, initialized, functions, module)?;
                     }
                     let valid = if r#fn == "text.decoderNew" {
-                        args.is_empty() && *r#type == Type::F64
+                        args.len() == 1 && args[0].ty() == Type::Bool && *r#type == Type::F64
+                    } else if r#fn == "text.encodingName" {
+                        args.len() == 1 && args[0].ty() == Type::F64 && *r#type == Type::String
                     } else if matches!(r#fn.as_str(), "text.decodeStream" | "text.decodeSelected") {
                         args.len() == if r#fn == "text.decodeSelected" { 5 } else { 4 }
                             && args[0].ty() == Type::F64
@@ -4931,6 +5282,11 @@ fn validate_function(
                             && args[3].ty() == Type::Bool
                             && (r#fn != "text.decodeSelected" || args[4].ty() == Type::F64)
                             && *r#type == Type::String
+                    } else if r#fn == "text.encodeInto" {
+                        args.len() == 2
+                            && args[0].ty() == Type::String
+                            && args[1].ty() == Type::bytes()
+                            && *r#type == Type::Dyn
                     } else if r#fn == "bytes.fromDyn" {
                         args.len() == 1 && args[0].ty() == Type::Dyn && *r#type == Type::bytes()
                     } else if r#fn == "buffer.fromDyn" {
@@ -4956,6 +5312,19 @@ fn validate_function(
                         Err("invalid native text codec operation".into())
                     };
                 }
+                if r#fn == "bytes.constructDyn" {
+                    for arg in args {
+                        expr(arg, locals, initialized, functions, module)?;
+                    }
+                    return if args.len() == 3
+                        && args.iter().all(|arg| arg.ty() == Type::Dyn)
+                        && *r#type == Type::bytes()
+                    {
+                        Ok(())
+                    } else {
+                        Err("invalid typed array construction".into())
+                    };
+                }
                 if r#fn == "buffer.byteLenStr" {
                     for arg in args {
                         expr(arg, locals, initialized, functions, module)?;
@@ -4968,6 +5337,29 @@ fn validate_function(
                     } else {
                         Err("invalid native Buffer byte length".into())
                     };
+                }
+                if r#fn == "string.search" {
+                    for arg in args {
+                        expr(arg, locals, initialized, functions, module)?;
+                    }
+                    if args.iter().map(Expr::ty).collect::<Vec<_>>() != [Type::String, Type::Dyn]
+                        || *r#type != Type::F64
+                    {
+                        return Err("invalid string search".into());
+                    }
+                    return Ok(());
+                }
+                if r#fn == "string.replaceCallback" {
+                    for arg in args {
+                        expr(arg, locals, initialized, functions, module)?;
+                    }
+                    if args.iter().map(Expr::ty).collect::<Vec<_>>()
+                        != [Type::String, Type::Dyn, Type::Dyn, Type::Bool]
+                        || *r#type != Type::String
+                    {
+                        return Err("invalid dynamic string replacement".into());
+                    }
+                    return Ok(());
                 }
                 if r#fn == "regex.replaceCaptures" {
                     for arg in args {
@@ -5178,7 +5570,9 @@ fn validate_function(
                                 | "timers.clearInterval"
                                 | "timers.clearImmediate"
                         ) {
-                            args.len() == 1 && args[0].ty() == Type::F64 && *r#type == Type::Void
+                            args.len() == 1
+                                && matches!(args[0].ty(), Type::F64 | Type::Dyn)
+                                && *r#type == Type::Void
                         } else if r#fn == "timers.setRef" {
                             args.len() == 2
                                 && args[0].ty() == Type::F64
@@ -5361,7 +5755,13 @@ fn validate_function(
                     "<" | "<=" | ">" | ">=" | "===" | "!==" => Type::Bool,
                     _ => return Err(format!("invalid numeric operator {op:?}")),
                 };
-                let operands = if matches!(op.as_str(), "===" | "!==") {
+                let operands = if !matches!(op.as_str(), "===" | "!==") {
+                    left.ty() == Type::F64 && right.ty() == Type::F64
+                } else if matches!(left.ty(), Type::Classval { .. }) {
+                    // Inherited static methods can compare a subclass receiver
+                    // with the declaring class. Both carry NativeClass handles.
+                    matches!(right.ty(), Type::Classval { .. })
+                } else {
                     left.ty() == right.ty()
                         && matches!(
                             left.ty(),
@@ -5373,14 +5773,11 @@ fn validate_function(
                                 | Type::Map { .. }
                                 | Type::Set { .. }
                                 | Type::Object { .. }
-                                | Type::Classval { .. }
                                 | Type::Bytes { .. }
                                 | Type::Promise { .. }
                                 | Type::CryptoSign
                                 | Type::Child
                         )
-                } else {
-                    left.ty() == Type::F64 && right.ty() == Type::F64
                 };
                 if !operands || *r#type != result {
                     return Err("invalid numeric binary types".into());
@@ -5451,9 +5848,15 @@ fn validate_function(
                     | "global.object"
                     | "global.navigator"
                     | "global.process"
+                    | "global.performance"
+                    | "global.structuredClone"
+                    | "global.iteratorConstructor"
+                    | "global.abortController"
                     | "global.fetch"
                     | "global.abortSignal"
+                    | "global.webcrypto"
                     | "global.readableStreamConstructor"
+                    | "global.transformStreamConstructor"
                     | "global.blobConstructor"
                     | "global.urlSearchParamsConstructor"
                     | "global.fileConstructor"
@@ -5500,7 +5903,6 @@ fn validate_function(
                     | "global.bufferConstructor"
                     | "global.bufferModule"
                     | "global.webAssembly"
-                    | "zlib.constants"
                     | "global.intl"
                     | "inspector.session.new"
                     | "function.call.value"
@@ -5638,12 +6040,54 @@ fn validate_function(
                 }
             }
             Expr::Intrinsic {
+                name, args, r#type, ..
+            } if matches!(
+                name.as_str(),
+                "module.link"
+                    | "module.request"
+                    | "module.register"
+                    | "module.finish"
+                    | "module.reset"
+                    | "module.require"
+                    | "module.main"
+            ) =>
+            {
+                for arg in args {
+                    expr(arg, locals, initialized, functions, module)?;
+                }
+                let types = args.iter().map(Expr::ty).collect::<Vec<_>>();
+                let file = |index: usize| matches!(args.get(index), Some(Expr::StrLit { .. }));
+                if match name.as_str() {
+                    "module.link" => {
+                        types == [Type::String, Type::Dyn] && file(0) && *r#type == Type::Void
+                    }
+                    "module.request" => types == [Type::F64, Type::F64] && *r#type == Type::Bool,
+                    "module.register" => {
+                        types == [Type::F64, Type::Dyn, Type::String, Type::Bool]
+                            && file(2)
+                            && *r#type == Type::Void
+                    }
+                    "module.finish" => types == [Type::F64, Type::Bool] && *r#type == Type::Void,
+                    "module.reset" => {
+                        matches!(args.as_slice(), [Expr::NumLit { .. }]) && *r#type == Type::Void
+                    }
+                    "module.require" => types == [Type::String] && file(0) && *r#type == Type::Dyn,
+                    _ => types.is_empty() && *r#type == Type::Dyn,
+                } {
+                    Ok(())
+                } else {
+                    Err("invalid CommonJS module intrinsic".into())
+                }
+            }
+            Expr::Intrinsic {
                 name,
                 args,
                 r#type: Type::Dyn,
                 ..
             } if name == "module.require.missing" => {
-                if matches!(args.as_slice(), [arg] if arg.ty() == Type::String) {
+                if matches!(args.as_slice(), [arg] if arg.ty() == Type::String)
+                    || matches!(args.as_slice(), [arg, Expr::StrLit { .. }] if arg.ty() == Type::String)
+                {
                     expr(&args[0], locals, initialized, functions, module)
                 } else {
                     Err("invalid missing CommonJS module intrinsic".into())
@@ -5686,6 +6130,17 @@ fn validate_function(
                     Err("invalid inspector session post intrinsic".into())
                 }
             }
+            Expr::Intrinsic { name, args, .. } if name == "promise.adopt" => {
+                for arg in args {
+                    expr(arg, locals, initialized, functions, module)?;
+                }
+                if matches!(args.as_slice(), [value] if matches!(value.ty(), Type::Dyn | Type::Promise { .. }))
+                {
+                    Ok(())
+                } else {
+                    Err("invalid adopted async result".into())
+                }
+            }
             Expr::Intrinsic {
                 name,
                 args,
@@ -5704,8 +6159,15 @@ fn validate_function(
                 }
             }
             Expr::Intrinsic {
-                name, args, r#type: Type::Promise { inner }, ..
-            } if matches!(name.as_str(), "crypto.subtle.importKey" | "crypto.subtle.sign" | "crypto.subtle.verify") => {
+                name,
+                args,
+                r#type: Type::Promise { inner },
+                ..
+            } if matches!(
+                name.as_str(),
+                "crypto.subtle.importKey" | "crypto.subtle.sign" | "crypto.subtle.verify"
+            ) =>
+            {
                 let arity = match name.as_str() {
                     "crypto.subtle.importKey" => 5,
                     "crypto.subtle.sign" => 3,
@@ -5714,7 +6176,10 @@ fn validate_function(
                 for arg in args.iter() {
                     expr(arg, locals, initialized, functions, module)?;
                 }
-                if args.len() == arity && args.iter().all(|a| a.ty() == Type::Dyn) && **inner == Type::Dyn {
+                if args.len() == arity
+                    && args.iter().all(|a| a.ty() == Type::Dyn)
+                    && **inner == Type::Dyn
+                {
                     Ok(())
                 } else {
                     Err("invalid native Web Crypto operation".into())
@@ -6059,7 +6524,8 @@ fn validate_function(
                 for arg in args {
                     expr(arg, locals, initialized, functions, module)?;
                 }
-                if args.len() == 1 && args[0].ty() == Type::Dyn {
+                if matches!(args.as_slice(), [value, options] if value.ty() == Type::Dyn && options.ty() == Type::Dyn)
+                {
                     Ok(())
                 } else {
                     Err("invalid native console.dir".into())
@@ -6693,7 +7159,7 @@ mod tests {
             arms: vec![Type::Stats, Type::Null, Type::Undefined],
         });
         let optional = Type::Union { union_id: 0 };
-        assert!(module.valid_type(optional.clone(), &mut vec![]));
+        assert!(module.valid_root_type(&optional));
         assert!(!module.valid_type(
             Type::Array {
                 elem: Box::new(optional.clone())
@@ -8058,6 +8524,7 @@ mod tests {
             methods: vec![],
             symbol_methods: vec![],
             symbol_brand: None,
+            static_names: vec![],
             method_names: vec![],
             loc: loc.clone(),
         });
@@ -8119,6 +8586,7 @@ mod tests {
             methods: vec![],
             symbol_methods: vec![],
             symbol_brand: None,
+            static_names: vec![],
             method_names: vec![],
             loc: loc.clone(),
         });
@@ -8132,6 +8600,7 @@ mod tests {
             methods: vec![],
             symbol_methods: vec![],
             symbol_brand: None,
+            static_names: vec![],
             method_names: vec![],
             loc: loc.clone(),
         });
@@ -8313,6 +8782,7 @@ mod tests {
                         loc: loc.clone(),
                     }),
                     count,
+                    message: None,
                     r#type: Type::Dyn,
                     loc: loc.clone(),
                 },
@@ -8585,12 +9055,14 @@ mod tests {
                 methods: vec!["value".into()],
                 symbol_methods: vec![],
                 symbol_brand: None,
+                static_names: vec![],
                 method_names: vec!["value".into()],
                 loc: loc.clone(),
             });
             m.functions.push(Function {
                 is_async: false,
                 generator: None,
+                adopts: None,
                 rest: false,
                 name: format!("%{name}.value"),
                 captures: None,
@@ -8622,6 +9094,7 @@ mod tests {
         m.functions.push(Function {
             is_async: false,
             generator: None,
+            adopts: None,
             rest: false,
             name: "dispatch".into(),
             captures: None,
@@ -8771,6 +9244,7 @@ mod tests {
             methods: vec![],
             symbol_methods: vec![],
             symbol_brand: None,
+            static_names: vec![],
             method_names: vec![],
             loc: loc.clone(),
         };
@@ -8923,6 +9397,7 @@ mod tests {
         m.functions.push(Function {
             is_async: false,
             generator: None,
+            adopts: None,
             rest: false,
             name: "%Detail.constructor".into(),
             params: vec![Param {
@@ -9858,6 +10333,7 @@ mod tests {
         m.functions.push(Function {
             is_async: false,
             generator: None,
+            adopts: None,
             rest: false,
             name: "module_thunk".into(),
             params: vec![],
@@ -10595,6 +11071,7 @@ mod tests {
             end: 1,
         };
         Module {
+            lookup: Default::default(),
             ir_version: VERSION,
             source_file: loc.file.clone(),
             source_modules: vec![],
@@ -10608,6 +11085,7 @@ mod tests {
                 Function {
                     is_async: false,
                     generator: None,
+                    adopts: None,
                     rest: false,
                     captures: None,
                     name: "__main".into(),
@@ -10633,6 +11111,7 @@ mod tests {
                 Function {
                     is_async: false,
                     generator: None,
+                    adopts: None,
                     rest: false,
                     captures: None,
                     name: "f0".into(),
@@ -10714,6 +11193,7 @@ mod tests {
             methods: vec![],
             symbol_methods: vec![],
             symbol_brand: None,
+            static_names: vec![],
             method_names: vec![],
             loc: loc.clone(),
         });
@@ -10740,6 +11220,7 @@ mod tests {
             rest: false,
             is_async: false,
             generator: None,
+            adopts: None,
             loc: loc.clone(),
         });
         for operation in ["get", "has", "delete", "set"] {
@@ -10845,7 +11326,7 @@ mod tests {
             let ty = Type::Set {
                 elem: Box::new(elem),
             };
-            assert_eq!(module.valid_type(ty.clone(), &mut vec![]), accepted);
+            assert_eq!(module.valid_root_type(&ty), accepted);
             let value = || Expr::SetNew {
                 seed: None,
                 r#type: ty.clone(),
@@ -11377,6 +11858,7 @@ mod tests {
             end: 1,
         };
         let m = Module {
+            lookup: Default::default(),
             records: vec![],
             unions: vec![],
             globals: vec![],
@@ -11389,6 +11871,7 @@ mod tests {
             functions: vec![Function {
                 is_async: false,
                 generator: None,
+                adopts: None,
                 rest: false,
                 captures: None,
                 name: "main".into(),
@@ -11456,6 +11939,7 @@ mod tests {
         m.functions.push(Function {
             is_async: false,
             generator: None,
+            adopts: None,
             rest: false,
             name: "invalid_caught_abi".into(),
             params: vec![Param {

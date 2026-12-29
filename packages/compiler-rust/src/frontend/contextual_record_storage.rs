@@ -380,6 +380,43 @@ impl Lowerer<'_> {
         }
     }
 
+    // A method-only interface uses a dynamic receiver so prototype methods
+    // stay live. Its declared call slots still describe what can reach a
+    // local function when a caller omits an argument.
+    fn optional_interface_methods(&mut self, result: TypeId) -> Vec<ir::Field> {
+        let symbol = self.checker.ty(result).symbol();
+        if symbol.0 == 0
+            || !self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(SymbolFlags::INTERFACE)
+        {
+            return Vec::new();
+        }
+        let properties = self.checker.get_properties_of_type(result).to_vec();
+        let mut methods = Vec::new();
+        for property in properties {
+            let member = self.checker.sym(property);
+            if !member.declarations.iter().any(|declaration| {
+                declaration.kind() == SyntaxKind::MethodSignature
+                    && declaration.parent().kind() == SyntaxKind::InterfaceDeclaration
+                    && declaration
+                        .parameters()
+                        .into_iter()
+                        .any(|parameter| !parameter.question_token().is_nil())
+            }) {
+                continue;
+            }
+            let name = member.name.to_string();
+            let source = self.checker.get_type_of_symbol(property);
+            if let Some(r#type @ Type::Func { .. }) = self.function_type(source) {
+                methods.push(ir::Field { name, r#type });
+            }
+        }
+        methods
+    }
+
     pub(super) fn plan_contextual_record_storage(&mut self, files: &[Node]) {
         self.plan_satisfies_record_storage(files);
         // A declaration contract also supplies the owning layout for a local
@@ -392,24 +429,29 @@ impl Lowerer<'_> {
             functions(*file, &mut found);
             for function in found {
                 let declared = self.declared(function).and_then(|hint| hint.ret.clone());
-                let checked = if declared.is_none() {
+                let checked_result = if declared.is_none() {
                     let signature = self.checker.get_signature_from_declaration(function);
-                    (signature.0 != 0)
-                        .then(|| self.checker.get_return_type_of_signature(signature))
-                        .and_then(|result| self.type_id(result))
+                    (signature.0 != 0).then(|| self.checker.get_return_type_of_signature(signature))
                 } else {
                     None
                 };
+                let checked = checked_result.and_then(|id| self.type_id(id));
                 let contract = match declared.or(checked) {
                     Some(Type::Promise { inner }) => *inner,
                     Some(contract) => contract,
                     None => continue,
                 };
-                let Type::Record { shape_id } = contract else {
-                    continue;
-                };
-                let result = self.records[shape_id].clone();
                 if function.body().is_nil() {
+                    continue;
+                }
+                let fields = match (contract, checked_result) {
+                    (Type::Record { shape_id }, _) => self.records[shape_id].fields.clone(),
+                    (Type::Dyn, Some(result)) if !function.type_().is_nil() => {
+                        self.optional_interface_methods(result)
+                    }
+                    _ => continue,
+                };
+                if fields.is_empty() {
                     continue;
                 }
                 let mut returns = Vec::new();
@@ -457,8 +499,7 @@ impl Lowerer<'_> {
                         let Some(name) = self.data_property_name(property.name()) else {
                             continue;
                         };
-                        let Some(field) = result.fields.iter().find(|field| field.name == name)
-                        else {
+                        let Some(field) = fields.iter().find(|field| field.name == name) else {
                             continue;
                         };
                         let source = if property.kind() == SyntaxKind::ShorthandPropertyAssignment {

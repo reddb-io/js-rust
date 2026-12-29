@@ -1,17 +1,4 @@
-fn native_file_write_stream_value(path: runtime::JsString, options: NativeValue) -> NativeValue {
-    // Node defaults to flags: 'w'; a string argument is only the encoding.
-    let flags = match options {
-        NativeValue::Undefined | NativeValue::Null | NativeValue::String(_) => NativeValue::Undefined,
-        options => native_value_get(options, runtime::string("flags")),
-    };
-    if !matches!(flags, NativeValue::Undefined)
-        && !matches!(flags, NativeValue::String(ref value) if value == "w")
-    {
-        runtime::throw_error_code("js-rust: createWriteStream currently requires flags: 'w'".into(), "JSR1031");
-    }
-    native_writer_value(runtime::file_writer_new(&path))
-}
-
+// The writable end of a child process pipe.
 fn native_writer_value(writer: runtime::JsChildWriter) -> NativeValue {
     NativeValue::Object(runtime::Gc::new(NativeMap {
         null_prototype: false,

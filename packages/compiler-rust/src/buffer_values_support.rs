@@ -170,6 +170,23 @@ fn native_buffer_from(
             }
         }
     }
+    // A `Uint8Array` subclass instance is copied like its typed array, after
+    // the `valueOf` hook its class declares.
+    if matches!(value, NativeValue::Instance(_))
+        && let Some(bytes) = native_byte_subclass_bytes(&value)
+    {
+        if native_byte_subclass_declares(&value, "valueOf") {
+            let method = native_value_get(value.clone(), runtime::string("valueOf"));
+            let result = native_value_call_with_this(method, value.clone(), vec![], "value.valueOf");
+            if !native_value_eq(&result, &value)
+                && !matches!(result, NativeValue::Null)
+                && (native_value_test(&result, "string") || native_value_test(&result, "object"))
+            {
+                return native_buffer_from(result, encoding, depth + 1);
+            }
+        }
+        return native_buffer_copy(&native_bytes_value(bytes)).expect("byte view copies");
+    }
     if let NativeValue::String(text) = &value {
         return runtime::buffer_from_string(text, &encoding);
     }

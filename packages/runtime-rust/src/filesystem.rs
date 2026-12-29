@@ -254,33 +254,8 @@ pub fn fs_read_file_bytes_promise(path: &JsString) -> JsPromise<JsBytes<u8>> {
     promise_from_sync(move || fs_read_file_bytes(&path))
 }
 
-/// Snapshot a regular file using Node's default file ReadStream chunk size.
-/// The compiler consumes this owning array directly for `for await`; no JS
-/// stream engine or background runtime is embedded in the native binary.
-pub fn fs_read_stream_chunks(path: &JsString) -> JsArray<JsBytes<u8>> {
-    const CHUNK_SIZE: usize = 64 * 1024;
-    let bytes = fs_read_all(path);
-    array_new(
-        bytes
-            .chunks(CHUNK_SIZE)
-            .map(|chunk| {
-                // File ReadStream chunks are Buffers.
-                let bytes = bytes_from_vec(chunk.to_vec());
-                bytes.with_mut(|data| data.buffer = true);
-                bytes
-            })
-            .collect(),
-    )
-}
-
 pub fn fs_write_file_bytes(path: &JsString, data: &JsBytes<u8>) {
-    let result = data.with(|data| {
-        let storage = data.storage.borrow();
-        std::fs::write(
-            path.to_utf8_lossy(),
-            &storage[data.offset..data.offset + data.length],
-        )
-    });
+    let result = bytes_read(data, |data| std::fs::write(path.to_utf8_lossy(), data));
     if let Err(error) = result {
         throw_fs_error("open", path, error);
     }
@@ -443,6 +418,9 @@ pub fn fs_readdir(path: &JsString) -> JsArray<JsString> {
         };
         names.push(JsString::from(entry.file_name().to_string_lossy().as_ref()));
     }
+    // libuv sorts a directory's entries by their bytes on POSIX hosts.
+    #[cfg(unix)]
+    names.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
     array_new(names)
 }
 
@@ -1055,9 +1033,16 @@ fn fs_rename_worker(pool: Arc<FsRenamePool>) {
 }
 
 pub fn fs_rename_async(from: &JsString, to: &JsString, callback: Box<dyn FnOnce(Option<JsError>)>) {
-    let id = NEXT_FS_RENAME_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-        .expect("js-rust: exhausted fs.rename request ids");
+    // Keep the checked increment on the runtime's Rust 1.88 minimum.
+    // AtomicU64::try_update is newer, and fetch_add would wrap on exhaustion.
+    let mut id = NEXT_FS_RENAME_ID.load(Ordering::Relaxed);
+    loop {
+        let next = id.checked_add(1).expect("js-rust: exhausted fs.rename request ids");
+        match NEXT_FS_RENAME_ID.compare_exchange_weak(id, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(current) => id = current,
+        }
+    }
     let owner = std::thread::current().id();
     FS_RENAME_CALLBACKS.with(|callbacks| {
         let previous = callbacks.borrow_mut().insert(
@@ -1275,10 +1260,7 @@ pub fn fs_write_file_bytes_mode(path: &JsString, data: &JsBytes<u8>, mode: f64) 
         .mode(fs_creation_mode(mode))
         .open(path.to_utf8_lossy())
         .unwrap_or_else(|error| throw_fs_error("open", path, error));
-    let result = data.with(|data| {
-        let storage = data.storage.borrow();
-        file.write_all(&storage[data.offset..data.offset + data.length])
-    });
+    let result = bytes_read(data, |data| file.write_all(data));
     if let Err(error) = result {
         throw_fs_error("write", path, error);
     }
@@ -1321,10 +1303,7 @@ pub fn fs_write_file_bytes_exclusive_mode(path: &JsString, data: &JsBytes<u8>, m
         Ok(file) => file,
         Err(error) => throw_fs_error("open", path, error),
     };
-    let result = data.with(|data| {
-        let storage = data.storage.borrow();
-        file.write_all(&storage[data.offset..data.offset + data.length])
-    });
+    let result = bytes_read(data, |data| file.write_all(data));
     if let Err(error) = result {
         throw_fs_error("write", path, error);
     }
@@ -1740,8 +1719,7 @@ pub fn file_handle_write_file_bytes(
     _encoding: &JsString,
 ) {
     let fd = file_handle_require_open(handle);
-    let input =
-        data.with(|data| data.storage.borrow()[data.offset..data.offset + data.length].to_vec());
+    let input = bytes_u8_values(data);
     use std::io::Write;
     with_open_file(fd, "write", |file| file.write_all(&input));
 }
@@ -1945,9 +1923,7 @@ pub fn fs_read_sync(fd: f64, bytes: &JsBytes<u8>, offset: f64, length: f64, posi
     let offset = offset as usize;
     let length = length as usize;
     use std::io::Read;
-    bytes.with(|data| {
-        let mut storage = data.storage.borrow_mut();
-        let output = &mut storage[data.offset + offset..data.offset + offset + length];
+    bytes_update(bytes, offset, length, |output| {
         with_open_file(fd, "read", |file| {
             with_preserved_position(file, position, |file| file.read(output))
         }) as f64
@@ -1968,9 +1944,9 @@ pub fn fs_read_fd_bytes(fd: f64) -> JsBytes<u8> {
     bytes_from_vec(output)
 }
 
-pub fn fs_read_fd(fd: f64, _encoding: &JsString) -> JsString {
+pub fn fs_read_fd(fd: f64, encoding: &JsString) -> JsString {
     let bytes = fs_read_fd_bytes(fd);
-    bytes_to_string(&bytes, &string("utf8"))
+    bytes_to_string_checked(&bytes, encoding)
 }
 
 #[cfg(test)]

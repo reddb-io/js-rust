@@ -1,0 +1,10 @@
+'use strict';
+const P = globalThis.Promise;
+const inputs = [];
+inputs.push(P.resolve('one'), 2, { then(resolve) { resolve('three'); } });
+P.all(inputs).then(values => console.log('mixed', values.join(',')));
+P.all([]).then(values => console.log('empty', values.length));
+P.all(new Set(['a', 'b'])).then(values => console.log('set', values.join(',')));
+P.all([P.reject('reason')]).catch(reason => console.log('rejected', reason));
+P.all(42).catch(error => console.log('invalid', error.name));
+console.log('sync');

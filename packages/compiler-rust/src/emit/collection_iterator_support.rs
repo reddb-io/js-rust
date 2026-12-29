@@ -14,7 +14,7 @@ fn native_collection_static(ctor: &NativeValue, key: &runtime::JsString) -> Nati
         Some("name") => NativeValue::String(runtime::string(if map { "Map" } else { "Set" })),
         Some("length") => NativeValue::Number(0.),
         Some("prototype") => native_builtin_prototype(if map { 59 } else { 68 }),
-        _ => NativeValue::Undefined,
+        _ => native_function_inherited(ctor, key).unwrap_or(NativeValue::Undefined),
     }
 }
 fn native_collection_method_call(op: u8, receiver: NativeValue, args: Vec<NativeValue>) -> NativeValue {

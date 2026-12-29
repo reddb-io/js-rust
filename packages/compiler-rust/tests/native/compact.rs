@@ -478,7 +478,8 @@ fn javascript_object_alias_and_concat() {
             if (!items) return '';
             return items.concat('x');
         }
-        console.log(add('a'), add(['a']).length);
+        console.log(add('a'), add(['a']).length, add(['long']).length);
+        console.log(add({ tag: 'own', concat(value) { return this.tag + value; } }));
     "#,
     );
 }

@@ -2321,7 +2321,6 @@ export function lowerServerProperty(lowerer: Lowerer, expr: ts.PropertyAccessExp
     }
   }
   if (httpReqFieldCollection(lowerer, expr.expression) !== null) {
-    const collection = httpReqFieldCollection(lowerer, expr.expression)!;
     const receiver = coerceToHandle(lowerer, (expr.expression as ts.PropertyAccessExpression).expression, HTTPREQ_T);
     const key: IrExpr = { kind: "strLit", value: expr.name.text, type: STRING, loc };
     return { kind: "libCall", fn: "http.reqHeader", args: [receiver, key], type: lowerer.envValueType(), loc };

@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, test } from "vitest";
-import { npmStaticIneligibleReason } from "./npm-static.js";
+import { npmStaticFsShadow, npmStaticIneligibleReason, setNpmStaticDeclarationOverloads, setNpmStaticPackages } from "./npm-static.js";
+import { parseNpmStaticDeclarationOverloads, parseNpmStaticDeclarationProperties } from "./npm-static-declarations.js";
 import { loadProgram } from "./program.js";
 
 test.each(["js", "cjs", "mjs"])("non-admitted %s implementations do not replace unreachable declarations with inferred types", async (extension) => {
@@ -114,4 +115,41 @@ test.each([
     await writeFile(entry, source);
     expect(npmStaticIneligibleReason("example", entry, entry, true)).toBe(reason);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("the npm-static shadow projects declaration hints on the matched runtime file and clears cached hints", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "js-rust-npm-static-projection-"));
+  const root = join(dir, "node_modules", "selected");
+  const path = join(root, "index.cjs");
+  const other = join(root, "other.cjs");
+  const declarations = "export class Chain { parent: Chain | null; name(): string; name(value: string): this; }";
+  const source = [
+    "class Chain {",
+    "  constructor() { this.parent = null; }",
+    "  name(value) { return value === undefined ? '' : this; }",
+    "}",
+    "module.exports = { Chain };",
+  ].join("\n");
+  try {
+    await mkdir(root, { recursive: true });
+    await writeFile(path, source);
+    await writeFile(other, source);
+    setNpmStaticPackages(["selected"]);
+    const shadow = npmStaticFsShadow()!;
+    expect(shadow.readFile(path)).toBeUndefined();
+    const normalized = path.split("\\").join("/");
+    setNpmStaticDeclarationOverloads(
+      new Map([[normalized, parseNpmStaticDeclarationOverloads("index.d.ts", declarations)]]),
+      new Map([[normalized, parseNpmStaticDeclarationProperties("index.d.ts", declarations)]]),
+    );
+    const projected = shadow.readFile(path);
+    expect(projected).toContain("@type {Chain | null}");
+    expect(projected?.match(/@overload/g)).toHaveLength(2);
+    expect(shadow.readFile(other)).toBeUndefined();
+    setNpmStaticDeclarationOverloads(new Map());
+    expect(shadow.readFile(path)).toBeUndefined();
+  } finally {
+    setNpmStaticPackages([]);
+    await rm(dir, { recursive: true, force: true });
+  }
 });

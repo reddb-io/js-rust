@@ -338,6 +338,14 @@ pub(super) fn snapshot(
         .ok_or("JSRN0002: missing checked entry")?;
     let source = source.to_string();
     Ok(program::with_type_checker_for_file(entry, move |checker| {
+        // The files whose expressions are projected below from this view.
+        let reassigned = reassigned_types::open_files(
+            checker,
+            files.iter().copied().filter(|file| {
+                let path = source_file_info(*file).file_name.to_string();
+                !is_declaration(&path) && !is_javascript(&path)
+            }),
+        );
         let edges = edges(checker, &files);
         let pairs = paired_paths(&edges, &demands.edges, &demands.files);
         let mut projection_paths = pairs
@@ -378,6 +386,7 @@ pub(super) fn snapshot(
             }
         }
         let mut lowerer = Lowerer::new(checker, source, console_prelude);
+        lowerer.install_reassigned(reassigned);
         lowerer.declaration_abi = true;
         // Collect owning interfaces before caching any exported signature.
         // A JS class may declare its implements clause only in the paired
@@ -479,10 +488,7 @@ pub(super) fn snapshot(
                             info.flags.intersects(SymbolFlags::INTERFACE)
                                 && info.flags.intersects(SymbolFlags::VALUE)
                                 && is_declaration(&file.file_name)
-                                && crate::project::standard_lib_name(
-                                    &file.file_name,
-                                )
-                                .is_none()
+                                && crate::project::standard_lib_name(&file.file_name).is_none()
                         }
                     };
                     let properties = lowerer.checker.get_properties_of_type(instance).to_vec();
@@ -884,7 +890,10 @@ pub(super) fn snapshot(
             // lose its imported parameter types in the implementation graph.
             // Keep only a unique, portable signature from the checked graph.
             if lowerer.declaration_abi
-                && matches!(node.kind(), SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression)
+                && matches!(
+                    node.kind(),
+                    SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+                )
                 && node.parent().kind() == SyntaxKind::BinaryExpression
                 && node.parent().operator_token().kind() == SyntaxKind::EqualsToken
                 && node.parent().right() == node
@@ -962,13 +971,13 @@ pub(super) fn snapshot(
         }
         Catalog {
             projections,
-            literal_choices: lowerer.literal_choices,
+            literal_choices: lowerer.literal_choices.into_inner(),
             edges,
             exports,
             members,
             records: lowerer.records.into_inner(),
             unions: lowerer.unions.into_inner(),
-            callables: lowerer.callables,
+            callables: lowerer.callables.into_inner(),
         }
     }))
 }
@@ -1154,9 +1163,9 @@ impl Lowerer<'_> {
     pub(super) fn checked_handler_signature(&mut self, node: Node) -> Option<Type> {
         let parameters = node.parameters();
         if parameters.is_empty()
-            || parameters.into_iter().any(|param| {
-                param.type_().is_nil() || !param.dot_dot_dot_token().is_nil()
-            })
+            || parameters
+                .into_iter()
+                .any(|param| param.type_().is_nil() || !param.dot_dot_dot_token().is_nil())
         {
             return None;
         }
@@ -1173,7 +1182,8 @@ impl Lowerer<'_> {
                 continue;
             }
             let ty = self.type_id(arm)?;
-            if !matches!(&ty, Type::Func { params, rest: false, .. } if params.len() == node.parameters().len()) {
+            if !matches!(&ty, Type::Func { params, rest: false, .. } if params.len() == node.parameters().len())
+            {
                 continue;
             }
             if compatible.is_some() {

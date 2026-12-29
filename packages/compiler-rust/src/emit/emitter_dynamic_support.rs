@@ -23,20 +23,7 @@ fn native_weak_map_invoke(recv: &NativeValue, method: &str, args: &[NativeValue]
         return None;
     }
     let owner = runtime::WeakKey::new(&receiver);
-    let key = match args.first().cloned().unwrap_or(NativeValue::Undefined) {
-        NativeValue::Record(_, value) => Some(runtime::WeakKey::new(&value)),
-        NativeValue::Object(value) => Some(runtime::WeakKey::new(&value)),
-        NativeValue::Instance(value) => Some(runtime::WeakKey::new(&value)),
-        value if native_value_is_function(&value) => {
-            native_function_properties(&value).map(|store| runtime::WeakKey::new(&store))
-        }
-        NativeValue::Undefined
-        | NativeValue::Null
-        | NativeValue::Number(_)
-        | NativeValue::Boolean(_)
-        | NativeValue::String(_) => None,
-        _ => runtime::throw_type_error("js-rust: WeakMap key representation is not ported".into()),
-    };
+    let key = args.first().and_then(native_value_weak_key);
     Some(match method {
         "get" => key
             .as_ref()
@@ -60,28 +47,56 @@ fn native_weak_map_invoke(recv: &NativeValue, method: &str, args: &[NativeValue]
         }
     })
 }
+fn native_weak_set_invoke(recv: &NativeValue, method: &str, args: &[NativeValue]) -> Option<NativeValue> {
+    let table = native_weak_set_table(recv)?;
+    match method {
+        "add" => {
+            let key = args.first().cloned().unwrap_or(NativeValue::Undefined);
+            if native_value_weak_key(&key).is_none() {
+                runtime::throw_type_error("Invalid value used in weak set".into());
+            }
+            native_weak_map_invoke(&table, "set", &[key, NativeValue::Boolean(true)])?;
+            Some(recv.clone())
+        }
+        "has" | "delete" => native_weak_map_invoke(&table, method, args),
+        _ => None,
+    }
+}
 fn native_emitter_method(recv: &NativeValue, method: &str) -> bool {
+    if native_weak_set_table(recv).is_some() {
+        return matches!(method, "add" | "has" | "delete");
+    }
     if native_weak_map_owner(recv).is_some() {
         return matches!(method, "get" | "set" | "has" | "delete");
     }
     native_emitter_owner(recv)
         .is_some_and(|owner| !native_class_has_method(owner.with(|object| object.class), method))
-        && matches!(
-            method,
-            "on" | "addListener"
-                | "once"
-                | "prependListener"
-                | "prependOnceListener"
-                | "off"
-                | "removeListener"
-                | "emit"
-                | "listenerCount"
-        )
+        && NATIVE_EMITTER_METHODS.contains(&method)
 }
+fn native_emitter_key(value: &NativeValue) -> runtime::EmitterKey {
+    match value {
+        NativeValue::Symbol(symbol) => runtime::EmitterKey::Symbol(symbol.clone()),
+        other => runtime::EmitterKey::String(native_value_string(other.clone())),
+    }
+}
+
+fn native_emitter_key_value(key: &runtime::EmitterKey) -> NativeValue {
+    match key {
+        runtime::EmitterKey::String(name) => NativeValue::String(name.clone()),
+        runtime::EmitterKey::Symbol(symbol) => NativeValue::Symbol(symbol.clone()),
+    }
+}
+
 fn native_emitter_invoke(recv: &NativeValue, method: &str, args: &[NativeValue]) -> Option<NativeValue> {
     native_emitter_invoke_impl(recv, method, args, false)
 }
 fn native_emitter_invoke_impl(recv: &NativeValue, method: &str, args: &[NativeValue], borrowed: bool) -> Option<NativeValue> {
+    if let Some(value) = native_process_listener(recv, method, args) {
+        return Some(value);
+    }
+    if let Some(value) = native_weak_set_invoke(recv, method, args) {
+        return Some(value);
+    }
     if let Some(value) = native_weak_map_invoke(recv, method, args) {
         return Some(value);
     }
@@ -99,15 +114,9 @@ fn native_emitter_invoke_impl(recv: &NativeValue, method: &str, args: &[NativeVa
             _ => native_function_properties(recv),
         }
     }) {
-        if NATIVE_EMITTER_UNPORTED.contains(&method) {
-            runtime::throw_error_code(
-                format!("js-rust: EventEmitter.prototype.{method} on an ordinary object is not ported"),
-                "JSR1031",
-            );
-        }
         let create = matches!(
             method,
-            "on" | "addListener" | "once" | "prependListener" | "prependOnceListener"
+            "on" | "addListener" | "once" | "prependListener" | "prependOnceListener" | "setMaxListeners"
         );
         // No registry yet: nothing is listening, so `emit`, `off` and
         // `listenerCount` see an empty one without creating own state.
@@ -115,57 +124,189 @@ fn native_emitter_invoke_impl(recv: &NativeValue, method: &str, args: &[NativeVa
     } else {
         return None;
     };
-    let event = match args.first() {
-        Some(NativeValue::String(event)) => event.clone(),
-        Some(other) => native_value_string(other.clone()),
-        None => runtime::string("undefined"),
-    };
-    match method {
+    let event = || native_emitter_key(args.first().unwrap_or(&NativeValue::Undefined));
+    let list = |values: Vec<NativeValue>| NativeValue::Array(runtime::array_new(values));
+    Some(match method {
         "on" | "addListener" | "once" | "prependListener" | "prependOnceListener" => {
             let callback = args.get(1).cloned().unwrap_or(NativeValue::Undefined);
-            if !native_value_is_function(&callback) {
-                runtime::throw_type_error("The listener argument must be of type function".into());
-            }
             let once = matches!(method, "once" | "prependOnceListener");
             let prepend = matches!(method, "prependListener" | "prependOnceListener");
-            runtime::emitter_on(&emitter, event, callback, 0, once, prepend);
-            Some(recv.clone())
+            native_emitter_add(recv, &emitter, event(), callback, once, prepend);
+            recv.clone()
         }
         "off" | "removeListener" => {
             let callback = args.get(1).cloned().unwrap_or(NativeValue::Undefined);
-            runtime::emitter_off_matching(&emitter, &event, |stored| native_value_eq(stored, &callback));
-            Some(recv.clone())
+            native_emitter_off(recv, &emitter, event(), callback);
+            recv.clone()
         }
-        "listenerCount" => Some(NativeValue::Number(
-            runtime::emitter_snapshot(&emitter, &event).len() as f64,
-        )),
-        _ => {
-            let payloads = args.iter().skip(1).cloned().collect::<Vec<_>>();
-            let listeners = runtime::emitter_snapshot(&emitter, &event);
-            let handled = !listeners.is_empty();
-            if !handled && event == "error" {
-                if let Some(payload) = payloads.first() {
-                    if matches!(payload, NativeValue::Instance(object) if object.with(|object| object.error.is_some())) {
-                        runtime::throw_value(payload.clone());
+        "removeAllListeners" => {
+            let every = matches!(args.first(), None | Some(NativeValue::Undefined));
+            let event = event();
+            runtime::emitter_remove_all(&emitter, &event, every);
+            if every {
+                node_stream_listeners_cleared(recv, None);
+            } else if let runtime::EmitterKey::String(name) = &event {
+                node_stream_listeners_cleared(recv, Some(name));
+            }
+            recv.clone()
+        }
+        "listenerCount" => NativeValue::Number(runtime::emitter_listener_count(&emitter, &event())),
+        "listeners" => list(
+            runtime::emitter_snapshot(&emitter, &event()).into_iter().map(|listener| listener.callback).collect(),
+        ),
+        "rawListeners" => list(
+            runtime::emitter_snapshot(&emitter, &event())
+                .into_iter()
+                .map(|listener| {
+                    if listener.once {
+                        runtime::throw_error_code(
+                            "js-rust: EventEmitter.prototype.rawListeners of a once listener is not ported".into(),
+                            "JSR1031",
+                        );
                     }
-                }
-                runtime::throw_error("Unhandled error.".into());
-            }
-            for listener in listeners {
-                if !runtime::emitter_listener_should_invoke(&listener) {
-                    continue;
-                }
-                if listener.once {
-                    runtime::emitter_remove_registration(&emitter, &event, listener.registration);
-                }
-                native_value_call_with_this(listener.callback, recv.clone(), payloads.clone(), "EventEmitter listener");
-            }
-            Some(NativeValue::Boolean(handled))
+                    listener.callback
+                })
+                .collect(),
+        ),
+        "eventNames" => {
+            list(runtime::emitter_event_keys(&emitter).iter().map(native_emitter_key_value).collect())
         }
-    }
+        "getMaxListeners" => NativeValue::Number(runtime::emitter_get_max(&emitter)),
+        "setMaxListeners" => {
+            match args.first() {
+                Some(NativeValue::Number(limit)) => runtime::emitter_set_max(&emitter, *limit),
+                other => runtime::throw_type_error_code(
+                    format!(
+                        "The \"setMaxListeners\" argument must be of type number. Received {}",
+                        native_util_inherits_received(other.unwrap_or(&NativeValue::Undefined))
+                    ),
+                    "ERR_INVALID_ARG_TYPE",
+                ),
+            }
+            recv.clone()
+        }
+        _ => NativeValue::Boolean(native_emitter_emit(
+            recv,
+            &emitter,
+            event(),
+            args.iter().skip(1).cloned().collect(),
+        )),
+    })
 }
 
-const NATIVE_EMITTER_METHODS: [&str; 9] = [
+fn native_emitter_listener(callback: &NativeValue) {
+    if !native_value_is_function(callback) {
+        runtime::throw_type_error_code(
+            format!(
+                "The \"listener\" argument must be of type function. Received {}",
+                native_util_inherits_received(callback)
+            ),
+            "ERR_INVALID_ARG_TYPE",
+        );
+    }
+}
+fn native_emitter_add(
+    recv: &NativeValue,
+    emitter: &runtime::JsEventEmitter<NativeValue>,
+    event: runtime::EmitterKey,
+    callback: NativeValue,
+    once: bool,
+    prepend: bool,
+) {
+    native_emitter_listener(&callback);
+    let observed = runtime::string("newListener");
+    if runtime::emitter_listener_count(emitter, &observed) > 0.0 {
+        native_emitter_emit(recv, emitter, observed.into(), vec![native_emitter_key_value(&event), callback.clone()]);
+    }
+    runtime::emitter_on(emitter, event.clone(), callback, 0, once, prepend);
+    if let runtime::EmitterKey::String(name) = &event { node_stream_listener_added(recv, name); }
+}
+fn native_emitter_off(
+    recv: &NativeValue,
+    emitter: &runtime::JsEventEmitter<NativeValue>,
+    event: runtime::EmitterKey,
+    callback: NativeValue,
+) {
+    native_emitter_listener(&callback);
+    let removed = runtime::emitter_off_matching(emitter, &event, |stored| native_value_eq(stored, &callback));
+    if removed {
+        native_emitter_removed(recv, emitter, &event, callback);
+    }
+    if let runtime::EmitterKey::String(name) = &event { node_stream_listener_removed(recv, name); }
+}
+fn native_emitter_removed(
+    recv: &NativeValue,
+    emitter: &runtime::JsEventEmitter<NativeValue>,
+    event: &runtime::EmitterKey,
+    callback: NativeValue,
+) {
+    let observed = runtime::string("removeListener");
+    if runtime::emitter_listener_count(emitter, &observed) > 0.0 {
+        native_emitter_emit(recv, emitter, observed.into(), vec![native_emitter_key_value(event), callback]);
+    }
+}
+fn native_emitter_emit(
+    recv: &NativeValue,
+    emitter: &runtime::JsEventEmitter<NativeValue>,
+    event: runtime::EmitterKey,
+    payloads: Vec<NativeValue>,
+) -> bool {
+    let error = matches!(&event, runtime::EmitterKey::String(name) if name == "error");
+    if error {
+        let monitor = runtime::EmitterKey::Symbol(native_error_monitor());
+        if runtime::emitter_listener_count(emitter, &monitor) > 0.0 {
+            native_emitter_emit(recv, emitter, monitor, payloads.clone());
+        }
+    }
+    let listeners = runtime::emitter_snapshot(emitter, &event);
+    if listeners.is_empty() {
+        if error {
+            native_emitter_unhandled(payloads.into_iter().next().unwrap_or(NativeValue::Undefined));
+        }
+        return false;
+    }
+    for listener in listeners {
+        if !runtime::emitter_listener_should_invoke(&listener) {
+            continue;
+        }
+        if listener.once {
+            runtime::emitter_remove_registration(emitter, &event, listener.registration);
+            native_emitter_removed(recv, emitter, &event, listener.callback.clone());
+            if let runtime::EmitterKey::String(name) = &event { node_stream_listener_removed(recv, name); }
+        }
+        native_value_call_with_this(listener.callback, recv.clone(), payloads.clone(), "EventEmitter listener");
+    }
+    true
+}
+fn native_emitter_unhandled(payload: NativeValue) -> ! {
+    if native_value_is_error(&payload) {
+        runtime::throw_value(payload);
+    }
+    let error = runtime::error_new_code(
+        "Error",
+        runtime::string(&format!("Unhandled error. ({})", native_value_inspect(payload.clone()))),
+        "ERR_UNHANDLED_ERROR",
+    );
+    let error = native_caught(runtime::caught_value(error));
+    native_value_set(error.clone(), runtime::string("context"), payload);
+    runtime::throw_value(error)
+}
+/// `EventEmitter.call(this)`: the object gets listeners of its own.
+fn native_event_emitter_call(receiver: NativeValue) -> NativeValue {
+    let (NativeValue::Object(object) | NativeValue::Record(_, object)) = &receiver else {
+        runtime::throw_error_code(
+            "js-rust: calling EventEmitter without an object to initialize is not ported".into(),
+            "JSR1031",
+        );
+    };
+    let key = runtime::WeakKey::new(object);
+    if runtime::weak_map_get::<NativeObjectEmitter>(&key, &key).is_none() {
+        runtime::weak_map_set(&key, &key, NativeObjectEmitter(runtime::emitter_new::<NativeValue>()));
+    }
+    NativeValue::Undefined
+}
+
+const NATIVE_EMITTER_METHODS: [&str; 15] = [
     "on",
     "addListener",
     "once",
@@ -175,14 +316,15 @@ const NATIVE_EMITTER_METHODS: [&str; 9] = [
     "removeListener",
     "emit",
     "listenerCount",
+    "setMaxListeners",
+    "getMaxListeners",
+    "removeAllListeners",
+    "listeners",
+    "rawListeners",
+    "eventNames",
 ];
 fn native_emitter_method_name(index: u8) -> &'static str {
-    let index = index as usize;
-    if index < NATIVE_EMITTER_METHODS.len() {
-        NATIVE_EMITTER_METHODS[index]
-    } else {
-        NATIVE_EMITTER_UNPORTED[index - NATIVE_EMITTER_METHODS.len()]
-    }
+    NATIVE_EMITTER_METHODS[index as usize]
 }
 /// `this.emit` read as a value on an EventEmitter instance: a callable bound
 /// to the instance's native emitter (so `.bind`, `.call` and storing work).
@@ -222,14 +364,6 @@ impl runtime::HeapValue for NativeObjectEmitter {
         tracer.edge(&self.0);
     }
 }
-const NATIVE_EMITTER_UNPORTED: [&str; 6] = [
-    "setMaxListeners",
-    "getMaxListeners",
-    "removeAllListeners",
-    "listeners",
-    "rawListeners",
-    "eventNames",
-];
 // The cached stream namespace owns a distinct prototype. Its parent
 // supplies the existing EventEmitter surface to util.inherits subclasses.
 fn native_legacy_stream_prototype() -> NativeValue {
@@ -268,8 +402,7 @@ fn native_event_emitter_prototype_store() -> runtime::Gc<NativeRecordData> {
                     symbol_properties: None,
                     // Reflectable own data properties. Avoid capturing the
                     // shared prototype as the owner of a borrowed listener.
-                    entries: NATIVE_EMITTER_METHODS.iter().chain(NATIVE_EMITTER_UNPORTED.iter())
-                        .enumerate().map(|(index, name)| (
+                    entries: NATIVE_EMITTER_METHODS.iter().enumerate().map(|(index, name)| (
                             runtime::string(name),
                             NativeValue::EmitterMethod(Box::new(NativeValue::Undefined), index as u8)
                         )).collect(),
@@ -315,10 +448,7 @@ fn native_ordinary_emitter_property(value: &NativeValue, name: &str) -> Option<N
         return None;
     };
     // Reject unrelated keys before inspecting the receiver or its prototypes.
-    let index = NATIVE_EMITTER_METHODS
-        .iter()
-        .chain(NATIVE_EMITTER_UNPORTED.iter())
-        .position(|method| *method == name)?;
+    let index = NATIVE_EMITTER_METHODS.iter().position(|method| *method == name)?;
     let key = runtime::string(name);
     let mut current = object.clone();
     loop {

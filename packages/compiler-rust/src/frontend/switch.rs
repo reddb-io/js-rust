@@ -15,7 +15,6 @@ impl Lowerer<'_> {
     pub(super) fn exhaustive_literal_switch(&mut self, node: Node) -> bool {
         let clauses = node.case_block().clauses().nodes();
         if clauses
-            .clone()
             .into_iter()
             .any(|clause| clause.kind() == SyntaxKind::DefaultClause)
         {

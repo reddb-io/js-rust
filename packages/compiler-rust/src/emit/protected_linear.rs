@@ -158,9 +158,11 @@ fn segment(
         if let Some(result) = plan.result {
             let result = expr(result, function, module);
             let boxed = values::box_value(&function.return_type, "returned", module);
-            output.push_str(&format!("let returned = {result}; let returned = {boxed}; native_promise_plain(&returned); let _ = runtime::promise_fulfill(&target, returned);"));
+            output.push_str(&format!("let returned = {result}; let returned = {boxed}; native_promise_settle(&target, returned);"));
         } else {
-            output.push_str("let returned = NativeValue::Undefined; native_promise_plain(&returned); let _ = runtime::promise_fulfill(&target, returned);");
+            output.push_str(
+                "let returned = NativeValue::Undefined; native_promise_settle(&target, returned);",
+            );
         }
     }
 }
@@ -188,7 +190,7 @@ pub(super) fn definitions(
         let fallback = expr(fallback, function, module);
         let boxed = values::box_value(&function.return_type, "value", module);
         format!(
-            "let _ = reason; let value = {fallback}; let value = {boxed}; native_promise_plain(&value); let _ = runtime::promise_fulfill(target, value);"
+            "let _ = reason; let value = {fallback}; let value = {boxed}; native_promise_settle(target, value);"
         )
     } else {
         "let _ = runtime::promise_reject(target, reason);".into()

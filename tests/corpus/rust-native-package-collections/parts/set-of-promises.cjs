@@ -1,0 +1,12 @@
+const task = Promise.resolve(4);
+const running = new Set([task]);
+running.add(Promise.resolve(5));
+console.log(running.size, running.has(task), running.has(Promise.resolve(4)));
+running.delete(task);
+console.log(running.size);
+const sets = new Set([new Set([1]), new Set([2])]);
+for (const s of sets) console.log(s.size, [...s][0]);
+const flags = new Set([true]);
+flags.add(false); flags.add(true);
+console.log(flags.size, flags.has(false));
+Promise.all([...running]).then((values) => console.log(values.join()));

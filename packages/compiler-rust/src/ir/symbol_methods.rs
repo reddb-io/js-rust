@@ -9,6 +9,7 @@ pub enum SymbolMethodKey {
     /// `[Symbol.dispose]()` (the ACP SDK's disposable registrations).
     Dispose,
     AsyncDispose,
+    HasInstance,
     InspectCustom,
     /// A unique, immutable source binding. The frontend evaluates the binding
     /// at class definition and never erases this prototype surface.
@@ -29,6 +30,7 @@ impl SymbolMethodKey {
             "toStringTag" => Some(Self::ToStringTag),
             "dispose" => Some(Self::Dispose),
             "asyncDispose" => Some(Self::AsyncDispose),
+            "hasInstance" => Some(Self::HasInstance),
             _ => None,
         }
     }
@@ -39,6 +41,7 @@ impl SymbolMethodKey {
             Self::ToStringTag => "toStringTag".into(),
             Self::Dispose => "dispose".into(),
             Self::AsyncDispose => "asyncDispose".into(),
+            Self::HasInstance => "hasInstance".into(),
             Self::InspectCustom => "inspectCustom".into(),
             Self::Unique(id) => format!("unique:{id}"),
         }
@@ -169,6 +172,7 @@ mod tests {
             end: 0,
         };
         Module {
+            lookup: Default::default(),
             ir_version: VERSION,
             source_file: loc.file.clone(),
             source_modules: vec![],
@@ -185,6 +189,7 @@ mod tests {
                 fields: vec![],
                 captures: vec![],
                 methods: vec![],
+                static_names: vec![],
                 method_names: vec!["iterator".into()],
                 symbol_methods: vec![SymbolMethod {
                     key: SymbolMethodKey::Iterator,
@@ -201,6 +206,7 @@ mod tests {
                 captures: None,
                 is_async: false,
                 generator: None,
+                adopts: None,
                 rest: false,
                 return_type: Type::Void,
                 body: vec![],
@@ -276,6 +282,7 @@ mod tests {
             captures: None,
             is_async: false,
             generator: None,
+            adopts: None,
             rest: false,
             return_type: Type::Void,
             body: vec![],

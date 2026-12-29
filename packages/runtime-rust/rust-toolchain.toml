@@ -5,5 +5,5 @@
 # end users are never forced onto this pin. Bump deliberately: a floating
 # stable under `-D warnings` breaks unrelated PRs when a new lint lands.
 [toolchain]
-channel = "1.98.0"
+channel = "1.101.0"
 components = ["clippy", "rustfmt"]

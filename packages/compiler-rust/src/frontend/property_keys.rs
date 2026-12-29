@@ -4,8 +4,7 @@ use super::*;
 #[derive(PartialEq)]
 enum KeyContext {
     StringOnly,
-    Literal,
-    DynamicRead,
+    Dynamic,
 }
 
 impl Lowerer<'_> {
@@ -55,13 +54,13 @@ impl Lowerer<'_> {
         self.represented_property_key(node, KeyContext::StringOnly)
     }
 
-    /// Literals and writes require an already represented string or symbol key.
+    /// The key of a literal's own property or of a write.
     pub(super) fn dynamic_property_key_expression(&mut self, node: Node) -> Result<Expr, String> {
-        self.represented_property_key(node, KeyContext::Literal)
+        self.represented_property_key(node, KeyContext::Dynamic)
     }
 
     pub(super) fn dynamic_read_key_expression(&mut self, node: Node) -> Result<Expr, String> {
-        self.represented_property_key(node, KeyContext::DynamicRead)
+        self.represented_property_key(node, KeyContext::Dynamic)
     }
 
     fn represented_property_key(
@@ -96,24 +95,31 @@ impl Lowerer<'_> {
             {
                 let file = source_frontend::prelude::get_source_file_of_node(declaration);
                 let text = source_frontend::prelude::source_file_text(file);
-                let start = source_frontend::prelude::get_token_pos_of_node(declaration, file, false).max(0) as usize;
-                let source = text.get(start..declaration.end().max(0) as usize)
+                let start = source_frontend::prelude::get_token_pos_of_node(
+                    declaration,
+                    file,
+                    false,
+                )
+                .max(0) as usize;
+                let source = text
+                    .get(start..declaration.end().max(0) as usize)
                     .ok_or_else(|| self.refuse(node, "function key source is unavailable"))?;
                 return Ok(Expr::LibCall {
                     r#fn: "dyn.declaredFunctionKey".into(),
-                    args: vec![self.coerce(value, Type::Dyn, node)?, Expr::StrLit {
-                        value: source.into(),
-                        r#type: Type::String,
-                        loc: self.loc(node),
-                    }],
+                    args: vec![
+                        self.coerce(value, Type::Dyn, node)?,
+                        Expr::StrLit {
+                            value: source.into(),
+                            r#type: Type::String,
+                            loc: self.loc(node),
+                        },
+                    ],
                     r#type: Type::String,
                     loc: self.loc(node),
                 });
             }
-            if (context != KeyContext::StringOnly && value.ty() == Type::Symbol)
-                || (context == KeyContext::DynamicRead && value.ty() == Type::Dyn)
-            {
-                // DynKeyGet owns primitive ToPropertyKey conversion and
+            if context == KeyContext::Dynamic && matches!(value.ty(), Type::Symbol | Type::Dyn) {
+                // The operation owns primitive ToPropertyKey conversion and
                 // symbol dispatch. A checked string cast would reject numeric
                 // loop indices carried by JavaScript/any local storage.
                 Ok(value)
@@ -126,11 +132,9 @@ impl Lowerer<'_> {
                 // value so DynKeyGet dispatches symbols instead of
                 // demanding a string.
                 self.coerce(value, Type::Dyn, node)
-            } else if value.ty() == Type::Dyn {
-                // ToPropertyKey of an erased primitive (`x[i] = v` with a
-                // numeric JavaScript index): stringify instead of demanding
-                // an already-string key; canonical numeric strings still
-                // address typed-array elements.
+            } else if matches!(value.ty(), Type::Dyn | Type::Record { .. }) {
+                // ToPropertyKey stringifies erased primitives and calls a
+                // record's own toString. A checked string cast skips both.
                 self.string_value(value, node, strings::Context::Template)
             } else if value.ty() == Type::F64 {
                 // Object keys use NumberToString, not Map's numeric identity.

@@ -39,41 +39,6 @@ fn split_pattern_without_captures(pattern: &[u8], unicode_sets: bool) -> bool {
     !escaped && class_depth == 0 && group_depth == 0
 }
 
-#[cfg(test)]
-mod tests {
-    use super::split_pattern_without_captures;
-
-    #[test]
-    fn split_pattern_distinguishes_assertions_from_captures() {
-        for pattern in [
-            r",(?=\s*[a-zA-Z0-9_-]+=)",
-            r"(?:a|(?=b)c)",
-            r"(?<!x)(?:y)(?!z)",
-            r"[()]+\(x\)",
-        ] {
-            assert!(
-                split_pattern_without_captures(pattern.as_bytes(), false),
-                "{pattern}"
-            );
-        }
-        for pattern in [
-            r"(a)",
-            r"(?:a(b))",
-            r"(?=(a))",
-            r"(?<name>a)",
-            r"(?:a",
-            r"(?:a))",
-        ] {
-            assert!(
-                !split_pattern_without_captures(pattern.as_bytes(), false),
-                "{pattern}"
-            );
-        }
-        assert!(split_pattern_without_captures(br"[[a-z]--[()]]", true));
-        assert!(!split_pattern_without_captures(br"[[a-z]--[()]](x)", true));
-    }
-}
-
 impl Lowerer<'_> {
     // TypeScript gives split() a string[] result even for alternatives with
     // nonparticipating captures. Preserve these slots through inferred bindings.
@@ -300,8 +265,68 @@ impl Lowerer<'_> {
         if args.len() > 2 {
             return Err(self.refuse(node, "RegExp constructor arity is not ported"));
         }
+        // RegExp(re) reuses re, whereas new RegExp(re) copies its source
+        // and flags and starts with lastIndex zero. Evaluate the source once.
+        let copy = args.first().is_some_and(|arg| {
+            arg.kind() == SyntaxKind::RegularExpressionLiteral || self.ty(*arg) == Ok(Type::Regex)
+        });
+        // Neither argument is known to be text: an undefined one takes its
+        // default and a RegExp pattern lends its source and flags.
+        if args
+            .iter()
+            .any(|arg| matches!(self.ty(*arg), Ok(Type::Dyn | Type::Union { .. })))
+            && !args
+                .iter()
+                .any(|arg| arg.kind() == SyntaxKind::SpreadElement)
+        {
+            let values = args
+                .iter()
+                .map(|arg| {
+                    let value = self.expression(*arg)?;
+                    self.coerce(value, Type::Dyn, *arg)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let construct = node.kind() == SyntaxKind::NewExpression;
+            return Ok(Some(Expr::Sequence {
+                stmts: vec![Stmt::Expression {
+                    expr: Expr::LibCall {
+                        r#fn: "regex.requireGlobal".into(),
+                        args: vec![],
+                        r#type: Type::Void,
+                        loc: self.loc(node),
+                    },
+                    loc: self.loc(node),
+                }],
+                result: Box::new(Expr::LibCall {
+                    r#fn: if construct {
+                        "regex.constructValues"
+                    } else {
+                        "regex.callValues"
+                    }
+                    .into(),
+                    args: values,
+                    r#type: Type::Regex,
+                    loc: self.loc(node),
+                }),
+                r#type: Type::Regex,
+                loc: self.loc(node),
+            }));
+        }
         let mut values = Vec::new();
         for i in 0..2 {
+            if copy && i == 0 {
+                values.push(self.expected_expression(args[0], Type::Regex)?);
+                continue;
+            }
+            if copy
+                && i == 1
+                && (args.len() == 1
+                    || (args[1].kind() == SyntaxKind::Identifier
+                        && args[1].text() == "undefined"
+                        && self.ty(args[1]) == Ok(Type::Undefined)))
+            {
+                break;
+            }
             values.push(if let Some(arg) = args.get(i) {
                 if arg.kind() == SyntaxKind::Identifier && arg.text() == "undefined" {
                     let unit = self.expression(*arg)?;
@@ -313,6 +338,13 @@ impl Lowerer<'_> {
                         r#type: Type::String,
                         loc: self.loc(node),
                     }
+                } else if i == 1 && arg.kind() == SyntaxKind::ConditionalExpression {
+                    let value = self.expression(*arg)?;
+                    self.primitive_string_argument(
+                        Some(value),
+                        crate::string_builtins::Argument::Text(""),
+                        *arg,
+                    )?
                 } else {
                     self.expected_expression(*arg, Type::String)?
                 }
@@ -334,12 +366,18 @@ impl Lowerer<'_> {
                 },
                 loc: self.loc(node),
             }],
-            result: Box::new(Expr::LibCall {
-                r#fn: "regex.new".into(),
-                args: values,
-                r#type: Type::Regex,
-                loc: self.loc(node),
-            }),
+            result: Box::new(
+                if copy && values.len() == 1 && node.kind() == SyntaxKind::CallExpression {
+                    values.remove(0)
+                } else {
+                    Expr::LibCall {
+                        r#fn: "regex.new".into(),
+                        args: values,
+                        r#type: Type::Regex,
+                        loc: self.loc(node),
+                    }
+                },
+            ),
             r#type: Type::Regex,
             loc: self.loc(node),
         }))
@@ -445,7 +483,8 @@ impl Lowerer<'_> {
         }))
     }
     pub(super) fn erased_regex_exec(&mut self, node: Node) -> bool {
-        if node.is_nil() || !parameter_abi::is_javascript(node)
+        if node.is_nil()
+            || !parameter_abi::is_javascript(node)
             || node.kind() != SyntaxKind::PropertyAccessExpression
             || node.name().text() != "exec"
         {
@@ -539,6 +578,15 @@ impl Lowerer<'_> {
         let result = match method {
             "source" | "flags" => Type::String,
             "lastIndex" => Type::F64,
+            _ if parameter_abi::is_javascript(node) => {
+                let receiver = self.coerce(receiver, Type::Dyn, receiver_node)?;
+                let key = Expr::StrLit {
+                    value: method.into(),
+                    r#type: Type::String,
+                    loc: self.loc(node.name()),
+                };
+                return Ok(Some(self.dynamic_get(node, receiver, key)));
+            }
             _ => return Err(self.refuse(node, "RegExp property is not ported")),
         };
         Ok(Some(Expr::RegexIntrinsic {
@@ -610,6 +658,20 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         if member.name().text() != "lastIndex" {
+            if parameter_abi::is_javascript(node) {
+                let receiver = self.expression(member.expression())?;
+                let receiver = self.coerce(receiver, Type::Dyn, member.expression())?;
+                let key = Expr::StrLit {
+                    value: member.name().text().into(),
+                    r#type: Type::String,
+                    loc: self.loc(member.name()),
+                };
+                let value = self.expression(node.right())?;
+                let value = self.coerce(value, Type::Dyn, node.right())?;
+                return self
+                    .checked_dynamic_property_set(node, receiver, key, value)
+                    .map(Some);
+            }
             return Err(self.refuse(node, "only numeric RegExp.lastIndex writes are ported"));
         }
         let receiver_node = member.expression();
@@ -639,7 +701,7 @@ impl Lowerer<'_> {
 
 /// A `var`/`let` binding no expression in its file writes after its
 /// declaration initializer (protobufjs's `var setCommentSplitRe = /.../`).
-fn never_reassigned(declaration: Node) -> bool {
+pub(super) fn never_reassigned(declaration: Node) -> bool {
     let name = declaration.name();
     if name.kind() != SyntaxKind::Identifier {
         return false;
@@ -676,4 +738,39 @@ fn never_reassigned(declaration: Node) -> bool {
         found
     }
     !written(get_source_file_of_node(declaration), &text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_pattern_without_captures;
+
+    #[test]
+    fn split_pattern_distinguishes_assertions_from_captures() {
+        for pattern in [
+            r",(?=\s*[a-zA-Z0-9_-]+=)",
+            r"(?:a|(?=b)c)",
+            r"(?<!x)(?:y)(?!z)",
+            r"[()]+\(x\)",
+        ] {
+            assert!(
+                split_pattern_without_captures(pattern.as_bytes(), false),
+                "{pattern}"
+            );
+        }
+        for pattern in [
+            r"(a)",
+            r"(?:a(b))",
+            r"(?=(a))",
+            r"(?<name>a)",
+            r"(?:a",
+            r"(?:a))",
+        ] {
+            assert!(
+                !split_pattern_without_captures(pattern.as_bytes(), false),
+                "{pattern}"
+            );
+        }
+        assert!(split_pattern_without_captures(br"[[a-z]--[()]]", true));
+        assert!(!split_pattern_without_captures(br"[[a-z]--[()]](x)", true));
+    }
 }

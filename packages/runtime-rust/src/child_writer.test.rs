@@ -218,7 +218,7 @@ fn child_writer_sync_error_observes_listener_attached_after_write() {
             writer.sync_stdin = Some(std::process::ChildStdin::from(OwnedFd::from(stdin)))
         });
         drop(peer);
-        assert!(!child_writer_write(&writer, vec![65]));
+        assert!(!child_writer_write(&writer, vec![65], None));
         assert!(!child_writer_writable(&writer));
         let errors = Rc::new(RefCell::new(Vec::new()));
         let seen = errors.clone();

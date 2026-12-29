@@ -245,7 +245,7 @@ impl Lowerer<'_> {
         {
             return None;
         }
-        let args = self.checker.get_type_arguments(id).to_vec();
+        let args = self.generic_arguments(id);
         if args.len() != 1 {
             return None;
         }
@@ -259,12 +259,19 @@ impl Lowerer<'_> {
         let elem = self.aggregate_slot_type(args[0]).unwrap_or(Type::Dyn);
         // Portable Sets keep heterogeneous union values in the owning tagged
         // slot. Membership consumes values; no unchecked element is projected.
-        let elem = if matches!(elem, Type::Bigint | Type::Union { .. }) {
+        let elem = if matches!(
+            elem,
+            Type::Bigint | Type::Union { .. } | Type::Bool | Type::Null | Type::Undefined
+        ) {
             Type::Dyn
         } else if !elem.set_element()
             && matches!(
                 elem,
-                Type::Object { .. } | Type::Array { .. } | Type::Bytes { .. }
+                Type::Object { .. }
+                    | Type::Array { .. }
+                    | Type::Bytes { .. }
+                    | Type::Promise { .. }
+                    | Type::Set { .. }
             )
             && self.dynamic_erasure_reason(&elem).is_none()
         {
@@ -479,6 +486,23 @@ impl Lowerer<'_> {
                 callee,
                 args: vec![receiver, key],
                 r#type: result,
+                loc: self.loc(node),
+            });
+        }
+        if matches!(method, "values" | "keys" | "entries")
+            && arguments.is_empty()
+            && parameter_abi::is_javascript(node)
+        {
+            // `keys.values().next().value` (@smithy/core's union codec): the
+            // live iterator comes from the erased view of the same Set.
+            let receiver = self.coerce(receiver, Type::Dyn, node)?;
+            return Ok(Expr::DynInvoke {
+                recv: Box::new(receiver),
+                method: method.into(),
+                callee_name: method.into(),
+                optional: false,
+                args: vec![],
+                r#type: Type::Dyn,
                 loc: self.loc(node),
             });
         }

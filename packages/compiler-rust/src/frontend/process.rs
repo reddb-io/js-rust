@@ -219,7 +219,7 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
-        if event.is_none() && args.len() == 2 {
+        if event.is_none_or(|event| event.starts_with("SIG")) && args.len() == 2 {
             if node.parent().kind() != SyntaxKind::ExpressionStatement {
                 return Err(self.refuse(
                     node,
@@ -367,7 +367,18 @@ impl Lowerer<'_> {
             info.name.as_ref(),
             // A `Duplex` annotation (ws's `@param {Duplex} socket`) is usually
             // a net.Socket at runtime: the same open owner as Readable/Writable.
-            "Readable" | "Writable" | "Duplex" | "ReadStream" | "WriteStream"
+            "Readable"
+                | "Writable"
+                | "Duplex"
+                | "ReadStream"
+                | "WriteStream"
+                | "Deflate"
+                | "Inflate"
+                | "Gzip"
+                | "Gunzip"
+                | "DeflateRaw"
+                | "InflateRaw"
+                | "Unzip"
         ) && info
             .flags
             .intersects(SymbolFlags::CLASS | SymbolFlags::INTERFACE)
@@ -379,9 +390,15 @@ impl Lowerer<'_> {
                     declaration.kind(),
                     SyntaxKind::ClassDeclaration | SyntaxKind::InterfaceDeclaration
                 ) && file.file_name.contains("/@types/node/")
-                    && ["/stream.d.ts", "/tty.d.ts", "/fs.d.ts", "/process.d.ts"]
-                        .iter()
-                        .any(|suffix| file.file_name.ends_with(suffix))
+                    && [
+                        "/stream.d.ts",
+                        "/tty.d.ts",
+                        "/fs.d.ts",
+                        "/process.d.ts",
+                        "/zlib.d.ts",
+                    ]
+                    .iter()
+                    .any(|suffix| file.file_name.ends_with(suffix))
             })
     }
 
@@ -461,7 +478,10 @@ impl Lowerer<'_> {
         if (2..=3).contains(&arguments.len())
             && parameter_abi::is_javascript(node)
             && arguments[1].kind() == SyntaxKind::StringLiteral
-            && matches!(arguments[1].text().to_ascii_lowercase().as_str(), "utf8" | "utf-8")
+            && matches!(
+                arguments[1].text().to_ascii_lowercase().as_str(),
+                "utf8" | "utf-8"
+            )
         {
             arguments.remove(1);
         }
@@ -586,7 +606,7 @@ impl Lowerer<'_> {
             return Ok(Some(write));
         };
         let callback = self.expression(callback_node)?;
-        let Type::Func { params, ret, rest } = callback.ty() else {
+        let Type::Func { rest, .. } = callback.ty() else {
             return Err(self.refuse(
                 callback_node,
                 "process stream completion callback needs a native function representation",
@@ -598,21 +618,29 @@ impl Lowerer<'_> {
                 "process stream completion callback with a rest parameter is not ported",
             ));
         }
+        // Evaluate the callback before writing, but queue it only after the
+        // sink accepts the chunk. Node passes one null argument on success.
+        let callback = self.coerce(callback, Type::Dyn, callback_node)?;
+        let callback_local = self.construction_local(Type::Dyn, false);
         let write_local = self.construction_local(write.ty(), false);
-        let callback_local = self.construction_local(callback.ty(), false);
-        let mut callback_args = Vec::with_capacity(params.len());
-        for ty in &params {
-            let undefined = Expr::UnitLit {
-                unit: "undefined",
-                r#type: Type::Undefined,
-                loc: self.loc(callback_node),
-            };
-            callback_args.push(self.coerce(undefined, ty.clone(), callback_node)?);
-        }
-        let callback_call = Expr::CallValue {
-            callee: Box::new(self.construction_read(&callback_local, callback_node)),
-            args: callback_args,
-            r#type: (*ret).clone(),
+        let success = Expr::UnitLit {
+            unit: "null",
+            r#type: Type::Null,
+            loc: self.loc(node),
+        };
+        let queue_callback = Expr::LibCall {
+            r#fn: "process.nextTick".into(),
+            args: vec![
+                self.construction_read(&callback_local, callback_node),
+                Expr::ArrayLit {
+                    elems: vec![self.coerce(success, Type::Dyn, node)?],
+                    r#type: Type::Array {
+                        elem: Box::new(Type::Dyn),
+                    },
+                    loc: self.loc(node),
+                },
+            ],
+            r#type: Type::Void,
             loc: self.loc(node),
         };
         let stmts = vec![
@@ -628,7 +656,7 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             },
             Stmt::Expression {
-                expr: callback_call,
+                expr: queue_callback,
                 loc: self.loc(callback_node),
             },
         ];
@@ -686,25 +714,24 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
-        // Other component versions have no native equivalent.
+        // The table as a value. Reading a component other than `node` refuses.
         if self.process_member(node, "versions") {
-            let loc = self.loc(node);
             return Ok(Some(Expr::LibCall {
-                r#fn: "dyn.unportedConstruct".into(),
-                args: vec![Expr::DynFrom {
-                    value: Box::new(Expr::StrLit {
-                        value: "process.versions other than process.versions.node".into(),
-                        r#type: Type::String,
-                        loc: loc.clone(),
-                    }),
-                    r#type: Type::Dyn,
-                    loc: loc.clone(),
-                }],
+                r#fn: "process.versions".into(),
+                args: vec![],
                 r#type: Type::Dyn,
-                loc,
+                loc: self.loc(node),
             }));
         }
-        for name in ["version", "arch", "platform", "execPath", "pid", "argv"] {
+        for name in [
+            "version",
+            "arch",
+            "platform",
+            "execPath",
+            "pid",
+            "argv",
+            "sourceMapsEnabled",
+        ] {
             if self.process_member(node, name) {
                 let property =
                     builtins::property("process", name).expect("registered process property");

@@ -96,7 +96,7 @@ impl Lowerer<'_> {
         let value = self.expression(source)?;
         let local = self.construction_local(value.ty(), false);
         let before = self.var_defined.clone();
-        let mut after: Option<HashSet<u32>> = None;
+        let mut after: Option<Snapshot<HashSet<u32>>> = None;
         let mut branches = Vec::new();
         for (tag, (input, output)) in inputs.iter().zip(projections).enumerate() {
             self.var_defined = before.clone();

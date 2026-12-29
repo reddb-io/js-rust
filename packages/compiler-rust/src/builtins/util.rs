@@ -4,6 +4,19 @@ pub(super) fn apis() -> Vec<Api> {
     let mut apis = vec![
         Api::native(
             "util",
+            "stripVTControlCharacters",
+            Lowering::Direct,
+            vec![Builtin {
+                ir: "util.stripVTControlCharacters",
+                args: vec![Type::String],
+                result: Type::String,
+                implementation: Implementation::NativeHelper("native_strip_vt_control_characters"),
+            }],
+            "Removes VT control sequences from strings",
+            &["tests/corpus/rust-native-process/source-maps.cjs"],
+        ),
+        Api::native(
+            "util",
             "inherits",
             Lowering::Direct,
             vec![Builtin {
@@ -51,40 +64,6 @@ pub(super) fn apis() -> Vec<Api> {
         ),
         Api::native(
             "util",
-            "inspect",
-            Lowering::Direct,
-            vec![
-                Builtin {
-                    ir: "util.inspectWithOptions",
-                    args: vec![Type::Dyn, Type::Dyn],
-                    result: Type::String,
-                    implementation: Implementation::Emitter("values"),
-                },
-                Builtin {
-                    ir: "util.inspect",
-                    args: vec![Type::Dyn],
-                    result: Type::String,
-                    implementation: Implementation::Emitter("values"),
-                },
-            ],
-            "Engine-free diagnostic rendering for represented JavaScript values; returns an owning string and does not execute user inspection hooks",
-            &["tests/corpus/5350-util-inspect/main.cjs"],
-        ),
-        Api::native(
-            "util",
-            "formatWithOptions",
-            Lowering::Direct,
-            vec![Builtin {
-                ir: "util.formatWithOptionsValue",
-                args: vec![Type::Dyn, Type::Dyn],
-                result: Type::String,
-                implementation: Implementation::Emitter("values"),
-            }],
-            "Engine-free two-argument formatWithOptions used by diagnostic hooks; evaluates the options value and renders one represented value with Node-style inspection",
-            &["tests/corpus/5409-util-format-with-options-value/main.cjs"],
-        ),
-        Api::native(
-            "util",
             "debuglog",
             Lowering::Direct,
             vec![Builtin {
@@ -97,6 +76,40 @@ pub(super) fn apis() -> Vec<Api> {
             &["tests/corpus/5345-util-debuglog/main.cjs"],
         ),
     ];
+    const INSPECT: &[&str] = &["tests/corpus/rust-native-inspect/main.cjs"];
+    const FORMAT: &[&str] = &["tests/corpus/rust-native-inspect/format.cjs"];
+    for (member, ir, helper, fixtures) in [
+        (
+            "inspect",
+            "util.inspect",
+            "native_util_inspect_call",
+            INSPECT,
+        ),
+        ("format", "util.format", "native_util_format_call", FORMAT),
+        (
+            "formatWithOptions",
+            "util.formatWithOptions",
+            "native_util_format_with_options_call",
+            FORMAT,
+        ),
+    ] {
+        apis.push(Api::native(
+            "util",
+            member,
+            Lowering::Direct,
+            vec![Builtin {
+                ir,
+                // Every call passes its arguments as one list.
+                args: vec![Type::Array {
+                    elem: Box::new(Type::Dyn),
+                }],
+                result: Type::String,
+                implementation: Implementation::NativeHelper(helper),
+            }],
+            "Node's text of any represented value, with its options, custom inspection functions, cycles and layout; builtin objects whose state is not represented throw JSR1031",
+            fixtures,
+        ));
+    }
     for (member, ir) in [
         ("isArrayBuffer", "utilTypes.isArrayBuffer"),
         ("isSharedArrayBuffer", "utilTypes.isSharedArrayBuffer"),

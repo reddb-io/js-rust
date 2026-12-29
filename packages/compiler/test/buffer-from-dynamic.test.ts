@@ -78,23 +78,23 @@ describe.each(["dev", "release"] as const)("native Buffer.from (%s)", optimizati
     await differentialProgram("3399-buffer-from-dynamic-copy.js", "01ff03\n07ff03 010203\n0405\n", optimization);
   });
 
-  test("Rust Buffer.from coerces native dynamic array elements to bytes", async () => {
-    await differentialProgram("3400-buffer-from-dynamic-array.js", "01ff03010002000005000000\n\nTypeError Cannot convert a BigInt value to a number\nTypeError Cannot convert a Symbol value to a number\n", optimization);
+  test("Rust Buffer.from coerces dynamic array and Float64Array elements to bytes", async () => {
+    await differentialProgram("3400-buffer-from-dynamic-array.js", "01ff03010002000005000000\n\n02ff0000\nTypeError Cannot convert a BigInt value to a number\nTypeError Cannot convert a Symbol value to a number\n", optimization);
   });
 
   test("Rust Buffer.from handles native dynamic array-like and serialized Buffer objects", async () => {
     await differentialProgram("3401-buffer-from-dynamic-arraylike.js", "01ff0005\n07\n\n\n030507\n\nRangeError Array buffer allocation failed\n", optimization);
   });
 
-  test("Rust retains the explicit non-u8 typed-array dynamic-boundary refusal", async () => {
+  test("Rust retains the explicit Uint32Array dynamic-boundary refusal", async () => {
     const result = await compile(resolve("tests/fixtures/buffer-from-dynamic/typed-refusal.js"), {
       backend: "rust", allowEngine: false, optimization,
     });
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.diagnostics).toHaveLength(2);
-    expect(result.diagnostics.every(diagnostic => diagnostic.code === "JSR3003" &&
-      diagnostic.message.includes("[JSR1101] converting typed values to 'unknown'"))).toBe(true);
+    expect(result.diagnostics).toHaveLength(1);
+    expect(result.diagnostics[0]?.code).toBe("JSR3003");
+    expect(result.diagnostics[0]?.message).toContain("[JSR1101] converting typed values to 'unknown'");
   });
 
   test("Rust Buffer.from observes native valueOf with bound this and recursive accepted values", async () => {

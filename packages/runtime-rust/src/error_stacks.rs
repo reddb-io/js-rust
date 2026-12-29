@@ -19,7 +19,20 @@ impl std::fmt::Display for SourceStackFrame {
 
 struct ErrorStackCapture {
     frames: Vec<SourceStackFrame>,
-    formatted: Option<JsString>,
+    formatted: std::cell::OnceCell<JsString>,
+}
+
+impl ErrorStackCapture {
+    fn format(&self, header: impl FnOnce() -> JsString) -> JsString {
+        self.formatted.get_or_init(|| {
+            let mut text = JsStringBuilder::new();
+            text.push_str(&header());
+            for frame in &self.frames {
+                text.push_str(&format!("\n    at {frame}"));
+            }
+            text.finish()
+        }).clone()
+    }
 }
 
 thread_local! {
@@ -31,7 +44,7 @@ thread_local! {
 struct NativeErrorStack {
     identity: usize,
     alive: Box<dyn Fn() -> bool>,
-    capture: ErrorStackCapture,
+    capture: Rc<ErrorStackCapture>,
 }
 
 pub fn error_capture_stack_gc_if_active<T: Trace + ClearEdges + 'static>(error: &Gc<T>, constructor: &str) {
@@ -39,7 +52,7 @@ pub fn error_capture_stack_gc_if_active<T: Trace + ClearEdges + 'static>(error: 
 }
 
 pub fn error_capture_stack_gc<T: Trace + ClearEdges + 'static>(error: &Gc<T>, exclude: Option<&str>) {
-    let capture = source_stack_capture(exclude);
+    let capture = Rc::new(source_stack_capture(exclude));
     NATIVE_ERROR_STACKS.with(|stacks| {
         let mut stacks = stacks.borrow_mut();
         stacks.retain(|entry| (entry.alive)());
@@ -52,30 +65,25 @@ pub fn error_capture_stack_gc<T: Trace + ClearEdges + 'static>(error: &Gc<T>, ex
     });
 }
 
-pub fn error_stack_gc<T: Trace + ClearEdges + 'static>(error: &Gc<T>, header: impl FnOnce() -> JsString) -> JsString {
-    let frames = NATIVE_ERROR_STACKS.with(|stacks| {
+fn native_error_capture<T: Trace + ClearEdges + 'static>(error: &Gc<T>) -> Option<Rc<ErrorStackCapture>> {
+    NATIVE_ERROR_STACKS.with(|stacks| {
         let mut stacks = stacks.borrow_mut();
         stacks.retain(|entry| (entry.alive)());
-        let Some(entry) = stacks.iter().find(|entry| entry.identity == error.identity()) else {
-            throw_error_code("js-rust JSR1031: Error.stack requires an original-source native capture".to_owned(), "JSR1031");
-        };
-        match &entry.capture.formatted {
-            Some(formatted) => Err(formatted.clone()),
-            None => Ok(entry.capture.frames.clone()),
-        }
-    });
-    let frames = match frames { Ok(frames) => frames, Err(formatted) => return formatted };
-    let mut text = header().to_string();
-    for frame in frames {
-        let location = format!("{}:{}:{}", frame.file, frame.line, frame.column);
-        if frame.name.is_empty() { text.push_str(&format!("\n    at {location}")); }
-        else { text.push_str(&format!("\n    at {} ({location})", frame.name)); }
-    }
-    let formatted = string(&text);
-    NATIVE_ERROR_STACKS.with(|stacks| {
-        if let Some(entry) = stacks.borrow_mut().iter_mut().find(|entry| entry.identity == error.identity()) { entry.capture.formatted = Some(formatted.clone()); }
-    });
-    formatted
+        stacks.iter().find(|entry| entry.identity == error.identity()).map(|entry| entry.capture.clone())
+    })
+}
+
+pub fn error_stack_gc<T: Trace + ClearEdges + 'static>(error: &Gc<T>, header: impl FnOnce() -> JsString) -> JsString {
+    let Some(capture) = native_error_capture(error) else {
+        throw_error_code("js-rust JSR1031: Error.stack requires an original-source native capture".to_owned(), "JSR1031");
+    };
+    capture.format(header)
+}
+
+/// The source frames recorded when this error was constructed, if its
+/// program records them.
+pub fn error_captured_frames<T: Trace + ClearEdges + 'static>(error: &Gc<T>) -> Option<Vec<SourceStackFrame>> {
+    native_error_capture(error).map(|capture| capture.frames.clone())
 }
 
 pub struct SourceStackGuard { depth: usize }
@@ -106,7 +114,7 @@ pub fn source_stack_frames(exclude: Option<&str>, limit: usize) -> Vec<SourceSta
 fn source_stack_capture(exclude: Option<&str>) -> ErrorStackCapture {
     ErrorStackCapture {
         frames: source_stack_frames(exclude, 10),
-        formatted: None,
+        formatted: std::cell::OnceCell::new(),
     }
 }
 
@@ -139,19 +147,10 @@ pub fn error_stack(error: &JsError) -> JsString {
     ERROR_STACKS.with(|stacks| {
         let mut stacks = stacks.borrow_mut();
         stacks.retain(|(identity, _)| identity.strong_count() != 0);
-        let Some((_, capture)) = stacks.iter_mut().find(|(identity, _)| identity.as_ptr() == Rc::as_ptr(&error.identity)) else {
+        let Some((_, capture)) = stacks.iter().find(|(identity, _)| identity.as_ptr() == Rc::as_ptr(&error.identity)) else {
             throw_error_code("js-rust JSR1031: Error.stack requires an original-source native capture".to_owned(), "JSR1031");
         };
-        if let Some(formatted) = &capture.formatted { return formatted.clone(); }
-        let mut text = error_to_string(error).to_string();
-        for frame in &capture.frames {
-            let location = format!("{}:{}:{}", frame.file, frame.line, frame.column);
-            if frame.name.is_empty() { text.push_str(&format!("\n    at {location}")); }
-            else { text.push_str(&format!("\n    at {} ({location})", frame.name)); }
-        }
-        let formatted = string(&text);
-        capture.formatted = Some(formatted.clone());
-        formatted
+        capture.format(|| error_to_string(error))
     })
 }
 

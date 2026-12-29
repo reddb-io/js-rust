@@ -26,11 +26,16 @@ fn native_stack_store(target: &NativeValue, value: NativeValue) -> NativeValue {
     value
 }
 
-fn native_stack_format(target: NativeValue, frames: &[runtime::SourceStackFrame]) -> NativeValue {
+/// `None` when the construction site was not recorded: programs that only
+/// read the stack of an erased value keep no source frames.
+fn native_stack_format(
+    target: NativeValue,
+    frames: Option<&[runtime::SourceStackFrame]>,
+) -> NativeValue {
     let result = if let Some(hook) = native_stack_option("prepareStackTrace")
         && native_value_is_function(&hook)
     {
-        let sites = frames.iter().map(|frame| {
+        let sites = frames.unwrap_or_default().iter().map(|frame| {
             let site = native_ordinary_object_construct(Vec::new());
             let frame = std::rc::Rc::new(frame.clone());
             for method in ["getFileName", "getScriptNameOrSourceURL", "getLineNumber", "getColumnNumber",
@@ -47,8 +52,14 @@ fn native_stack_format(target: NativeValue, frames: &[runtime::SourceStackFrame]
             vec![target.clone(), NativeValue::Array(runtime::array_new(sites))], "Error.prepareStackTrace")
     } else {
         let mut text = native_value_string(native_error_prototype_to_string(target.clone())).to_string();
-        for frame in frames {
-            text.push_str(&format!("\n    at {frame}"));
+        match frames {
+            Some(frames) => {
+                for frame in frames {
+                    text.push_str(&format!("\n    at {frame}"));
+                }
+            }
+            None if matches!(native_stack_option("stackTraceLimit"), Some(NativeValue::Number(limit)) if limit < 1.0) => {}
+            None => text.push_str("\n    at <anonymous>"),
         }
         NativeValue::String(runtime::string(&text))
     };

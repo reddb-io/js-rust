@@ -44,6 +44,8 @@ type PromiseReaction<T> = Box<dyn FnOnce(Result<T, Caught>)>;
 struct PendingPromiseReaction<T: HeapValue> {
     callback: PromiseReaction<T>,
     trace: Option<PromiseTrace>,
+    /// Runs with the settlement instead of in its own job.
+    immediate: bool,
 }
 type PromiseFinalizer = Box<dyn Fn(bool) -> bool>;
 type AsyncTrampolineTask = Box<dyn FnOnce()>;
@@ -250,7 +252,7 @@ where
             let map = traced_map.clone();
             promise_then_internal(&source, Box::new(move |outcome| {
                 callback(promise_view_map_outcome(outcome, map.as_ref()));
-            }), Some(trace));
+            }), Some(trace), false);
         }),
         poll: Rc::new(move || {
             let polled_source = polled_source.upgrade().expect("js-rust: cleared Promise handle");
@@ -354,11 +356,12 @@ where
     F: FnOnce() -> T + 'static,
 {
     let result = promise_new();
-    let guard = result.clone();
     let target = result.clone();
-    promise_run_segment(&guard, move || {
-        let value = operation();
-        let _ = promise_fulfill(&target, value);
+    async_work(operation, move |outcome| {
+        let _ = match outcome {
+            Ok(value) => promise_fulfill(&target, value),
+            Err(reason) => promise_reject(&target, reason),
+        };
     });
     result
 }
@@ -552,15 +555,42 @@ pub fn promise_all_void(entries: &JsArray<JsPromise<()>>) -> JsPromise<()> {
 }
 
 fn promise_schedule<T: HeapValue>(reaction: PendingPromiseReaction<T>, outcome: Result<T, Caught>) {
+    if reaction.immediate {
+        (reaction.callback)(outcome);
+        return;
+    }
     timer_queue_microtask(Box::new(move || {
-        let PendingPromiseReaction { callback, trace } = reaction;
+        let PendingPromiseReaction { callback, trace, .. } = reaction;
         let _root = trace;
         callback(outcome);
     }));
 }
 
 pub fn promise_then<T: HeapValue>(promise: &JsPromise<T>, reaction: PromiseReaction<T>) {
-    promise_then_internal(promise, reaction, None);
+    promise_then_internal(promise, reaction, None, false);
+}
+
+/// The promise an async function awaits for `return promise`: the function's own
+/// promise adopts the returned one in a job, so its settlement is seen one turn
+/// later than a direct await of an already settled promise.
+pub fn promise_returned<T: HeapValue>(source: &JsPromise<T>) -> JsPromise<T> {
+    let result = promise_new();
+    let target = result.clone();
+    let source = source.clone();
+    timer_queue_microtask(Box::new(move || {
+        promise_then_internal(
+            &source,
+            Box::new(move |outcome| {
+                let _ = match outcome {
+                    Ok(value) => promise_fulfill(&target, value),
+                    Err(reason) => promise_reject(&target, reason),
+                };
+            }),
+            None,
+            true,
+        );
+    }));
+    result
 }
 
 /// Register a reaction whose captured frame is visible to cycle collection,
@@ -580,10 +610,10 @@ where
         let frame = weak.upgrade().expect("js-rust: cleared Promise reaction frame");
         callback(frame, outcome);
     });
-    promise_then_internal(promise, reaction, Some(trace));
+    promise_then_internal(promise, reaction, Some(trace), false);
 }
 
-fn promise_then_internal<T: HeapValue>(promise: &JsPromise<T>, reaction: PromiseReaction<T>, trace: Option<PromiseTrace>) {
+fn promise_then_internal<T: HeapValue>(promise: &JsPromise<T>, reaction: PromiseReaction<T>, trace: Option<PromiseTrace>, immediate: bool) {
     if let Some(view) = promise.with(|data| data.view.clone()) {
         let callback: PromiseObserveCallback = Box::new(move |outcome| reaction(promise_view_outcome(outcome)));
         if let Some(trace) = trace { (view.observe_traced)(callback, trace); }
@@ -595,7 +625,7 @@ fn promise_then_internal<T: HeapValue>(promise: &JsPromise<T>, reaction: Promise
         let _context_guard = async_context_install(registered_context);
         reaction(outcome);
     });
-    let mut reaction = Some(PendingPromiseReaction { callback: reaction, trace });
+    let mut reaction = Some(PendingPromiseReaction { callback: reaction, trace, immediate });
     let (settled, rejection_handled) = promise.with_mut(|data| {
         let rejection_handled = data.reported;
         data.reported = false;
@@ -627,6 +657,18 @@ fn promise_then_internal<T: HeapValue>(promise: &JsPromise<T>, reaction: Promise
             outcome,
         );
     }
+}
+
+/// The settled result of a promise, without handling its rejection.
+pub fn promise_peek<T: HeapValue>(promise: &JsPromise<T>) -> Option<Result<T, Caught>> {
+    if let Some(view) = promise.with(|data| data.view.clone()) {
+        return (view.poll)().map(promise_view_outcome);
+    }
+    promise.with(|data| match &data.state {
+        PromiseState::Pending(_) => None,
+        PromiseState::Fulfilled(value) => value.clone().map(Ok),
+        PromiseState::Rejected(reason) => reason.clone().map(Err),
+    })
 }
 
 pub fn promise_poll<T: HeapValue>(promise: &JsPromise<T>) -> Option<Result<T, Caught>> {

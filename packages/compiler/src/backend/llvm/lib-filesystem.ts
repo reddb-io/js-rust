@@ -1,4 +1,3 @@
-import { F64_NAN, F64_INF } from "./common.js";
 /* Focused LLVM library-call emission extracted from emitter.ts. */
 import { InternalCompilerError } from "../../errors.js";
 import { undefinedArmTag } from "../../ir/analysis.js";

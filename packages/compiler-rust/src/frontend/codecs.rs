@@ -3,75 +3,42 @@ use super::*;
 use source_frontend::prelude::{SymbolId, get_source_file_of_node};
 const DATA_VIEW_STORAGE: &str = "\0js-rust.dataview.storage";
 pub(super) const TEXT_DECODER_FATAL: &str = "\0js-rust.textDecoder.fatal";
+pub(super) const TEXT_DECODER_IGNORE_BOM: &str = "\0js-rust.textDecoder.ignoreBOM";
 pub(super) const TEXT_DECODER_HANDLE: &str = "\0js-rust.textDecoder.handle";
 pub(super) const TEXT_DECODER_ENCODING: &str = "\0js-rust.textDecoder.encoding";
 
-/// WHATWG encoding labels used by the native decoder table. `-1` is UTF-8;
-/// non-negative values are the stable ids consumed by `text_decode_legacy`.
+include!("../text_decoder_labels.rs");
+
+/// The standard typed array constructors with a native element type.
+const TYPED_ARRAYS: &[&str] = &[
+    "Uint8Array",
+    "Int8Array",
+    "Uint16Array",
+    "Int16Array",
+    "Uint32Array",
+    "Int32Array",
+    "Float32Array",
+    "Float64Array",
+];
+
+fn typed_array_type(name: &str) -> Type {
+    Type::Bytes {
+        elem: match name {
+            "Float32Array" => "f32",
+            "Float64Array" => "f64",
+            "Uint16Array" => "u16",
+            "Uint32Array" => "u32",
+            "Int32Array" => "i32",
+            "Int8Array" => "i8",
+            "Int16Array" => "i16",
+            _ => "u8",
+        }
+        .into(),
+    }
+}
+
 pub(super) fn text_decoder_encoding(label: &str) -> Option<f64> {
-    let label = label
-        .trim_matches(['\u{0009}', '\u{000a}', '\u{000c}', '\u{000d}', '\u{0020}'])
-        .to_ascii_lowercase();
-    let id = match label.as_str() {
-        "unicode-1-1-utf-8" | "unicode11utf8" | "unicode20utf8" | "utf-8" | "utf8"
-        | "x-unicode20utf8" => -1,
-        "866" | "cp866" | "csibm866" | "ibm866" => 0,
-        "csisolatin2" | "iso-8859-2" | "iso-ir-101" | "iso8859-2" | "iso88592" | "iso_8859-2"
-        | "iso_8859-2:1987" | "l2" | "latin2" => 1,
-        "csisolatin3" | "iso-8859-3" | "iso-ir-109" | "iso8859-3" | "iso88593" | "iso_8859-3"
-        | "iso_8859-3:1988" | "l3" | "latin3" => 2,
-        "csisolatin4" | "iso-8859-4" | "iso-ir-110" | "iso8859-4" | "iso88594" | "iso_8859-4"
-        | "iso_8859-4:1988" | "l4" | "latin4" => 3,
-        "csisolatincyrillic" | "cyrillic" | "iso-8859-5" | "iso-ir-144" | "iso8859-5"
-        | "iso88595" | "iso_8859-5" | "iso_8859-5:1988" => 4,
-        "arabic" | "asmo-708" | "csiso88596e" | "csiso88596i" | "csisolatinarabic" | "ecma-114"
-        | "iso-8859-6" | "iso-8859-6-e" | "iso-8859-6-i" | "iso-ir-127" | "iso8859-6"
-        | "iso88596" | "iso_8859-6" | "iso_8859-6:1987" => 5,
-        "csisolatingreek" | "ecma-118" | "elot_928" | "greek" | "greek8" | "iso-8859-7"
-        | "iso-ir-126" | "iso8859-7" | "iso88597" | "iso_8859-7" | "iso_8859-7:1987"
-        | "sun_eu_greek" => 6,
-        "csiso88598e" | "csiso88598i" | "csisolatinhebrew" | "hebrew" | "iso-8859-8"
-        | "iso-8859-8-e" | "iso-8859-8-i" | "iso-ir-138" | "iso8859-8" | "iso88598"
-        | "iso_8859-8" | "iso_8859-8:1988" | "logical" | "visual" => 7,
-        "csisolatin6" | "iso-8859-10" | "iso-ir-157" | "iso8859-10" | "iso885910" | "l6"
-        | "latin6" => 8,
-        "iso-8859-13" | "iso8859-13" | "iso885913" => 9,
-        "iso-8859-14" | "iso8859-14" | "iso885914" => 10,
-        "csisolatin9" | "iso-8859-15" | "iso8859-15" | "iso885915" | "iso_8859-15" | "l9" => 11,
-        "iso-8859-16" => 12,
-        "cskoi8r" | "koi" | "koi8" | "koi8-r" | "koi8_r" => 13,
-        "koi8-ru" | "koi8-u" => 14,
-        "csmacintosh" | "mac" | "macintosh" | "x-mac-roman" => 15,
-        "dos-874" | "iso-8859-11" | "iso8859-11" | "iso885911" | "tis-620" | "windows-874" => 16,
-        "cp1250" | "windows-1250" | "x-cp1250" => 17,
-        "cp1251" | "windows-1251" | "x-cp1251" => 18,
-        "ansi_x3.4-1968" | "ascii" | "cp1252" | "cp819" | "csisolatin1" | "ibm819"
-        | "iso-8859-1" | "iso-ir-100" | "iso8859-1" | "iso88591" | "iso_8859-1"
-        | "iso_8859-1:1987" | "l1" | "latin1" | "us-ascii" | "windows-1252" | "x-cp1252" => 19,
-        "cp1253" | "windows-1253" | "x-cp1253" => 20,
-        "cp1254" | "csisolatin5" | "iso-8859-9" | "iso-ir-148" | "iso8859-9" | "iso88599"
-        | "iso_8859-9" | "iso_8859-9:1989" | "l5" | "latin5" | "windows-1254" | "x-cp1254" => 21,
-        "cp1255" | "windows-1255" | "x-cp1255" => 22,
-        "cp1256" | "windows-1256" | "x-cp1256" => 23,
-        "cp1257" | "windows-1257" | "x-cp1257" => 24,
-        "cp1258" | "windows-1258" | "x-cp1258" => 25,
-        "x-mac-cyrillic" | "x-mac-ukrainian" => 26,
-        "x-user-defined" => 27,
-        "csunicode" | "iso-10646-ucs-2" | "ucs-2" | "unicode" | "unicodefeff" | "utf-16"
-        | "utf-16le" => 28,
-        "unicodefffe" | "utf-16be" => 29,
-        "chinese" | "csgb2312" | "csiso58gb231280" | "gb18030" | "gb2312" | "gb_2312"
-        | "gb_2312-80" | "gbk" | "iso-ir-58" | "x-gbk" => 30,
-        "big5" | "big5-hkscs" | "cn-big5" | "csbig5" | "x-x-big5" => 31,
-        "cseucpkdfmtjapanese" | "euc-jp" | "x-euc-jp" => 32,
-        "csiso2022jp" | "iso-2022-jp" => 33,
-        "csshiftjis" | "ms932" | "ms_kanji" | "shift-jis" | "shift_jis" | "sjis"
-        | "windows-31j" | "x-sjis" => 34,
-        "cseuckr" | "csksc56011987" | "euc-kr" | "iso-ir-149" | "korean" | "ks_c_5601-1987"
-        | "ks_c_5601-1989" | "ksc5601" | "ksc_5601" | "windows-949" => 35,
-        _ => return None,
-    };
-    Some(id as f64)
+    lookup_text_decoder_encoding(label)
 }
 impl Lowerer<'_> {
     pub(super) fn standard_name(&self, symbol: u32, names: &[&str]) -> Option<String> {
@@ -165,14 +132,18 @@ impl Lowerer<'_> {
     }
     pub(super) fn data_view_type(&mut self, id: TypeId) -> Option<Type> {
         self.standard_name(self.checker.ty(id).symbol().0, &["DataView"])?;
+        Some(Type::Record {
+            shape_id: self.data_view_record(),
+        })
+    }
+    /// The one record layout every DataView uses.
+    pub(super) fn data_view_record(&mut self) -> usize {
         if let Some(record) = self.records.iter().find(|record| {
             record.fields.len() == 1
                 && record.fields[0].name == DATA_VIEW_STORAGE
                 && record.fields[0].r#type == Type::bytes()
         }) {
-            return Some(Type::Record {
-                shape_id: record.id,
-            });
+            return record.id;
         }
         let shape_id = self.records.len();
         self.records.push(ir::Record {
@@ -185,7 +156,7 @@ impl Lowerer<'_> {
             tuple: false,
             index_value: None,
         });
-        Some(Type::Record { shape_id })
+        shape_id
     }
     pub(super) fn is_data_view(&self, ty: &Type) -> bool {
         matches!(ty, Type::Record { shape_id } if self.records.get(*shape_id).is_some_and(|record| {
@@ -218,27 +189,67 @@ impl Lowerer<'_> {
             ));
         }
         let buffer = args[0];
-        if buffer.kind() != SyntaxKind::PropertyAccessExpression || buffer.name().text() != "buffer"
-        {
+        let projected = buffer.kind() == SyntaxKind::PropertyAccessExpression
+            && buffer.name().text() == "buffer";
+        let owner = if projected {
+            buffer.expression()
+        } else {
+            buffer
+        };
+        let source = self.checker.get_type_at_location(owner);
+        let direct = !projected
+            && self
+                .standard_name(self.checker.ty(source).symbol().0, &["ArrayBuffer"])
+                .is_some();
+        // JavaScript can hand over a destructured `buffer` whose type the
+        // checker lost; the runtime view checks the actual ArrayBuffer.
+        if !projected && !direct && !parameter_abi::is_javascript(node) {
             return Err(self.refuse(buffer, "DataView requires a represented typed array buffer"));
         }
-        let owner = buffer.expression();
-        let source = self.checker.get_type_at_location(owner);
         if self.standard_buffer_type(source) {
             return Err(self.refuse(owner, "Buffer pool and backing ArrayBuffer are not ported"));
         }
-        let Some(owner_type @ Type::Bytes { .. }) = self.standard_byte_type(source) else {
+        let view = if projected
+            && let Some(owner_type @ Type::Bytes { .. }) = self.standard_byte_type(source)
+        {
+            let receiver = self.expected_expression(owner, owner_type)?;
+            let offsets = args[1..]
+                .iter()
+                .map(|arg| self.expected_expression(*arg, Type::F64))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.bytes_operation(node, receiver, "dataViewNew", offsets, Type::bytes())
+        } else if direct || parameter_abi::is_javascript(node) {
+            // Evaluate the buffer expression exactly once and retain its
+            // backing store so the owner and all views share writes.
+            let backing = self.expected_expression(buffer, Type::Dyn)?;
+            let mut number = |index| match args.get(index) {
+                Some(arg) => self.expected_expression(*arg, Type::F64),
+                None => Ok(Expr::NumLit {
+                    value: 0.0,
+                    spelling: None,
+                    r#type: Type::F64,
+                    loc: self.loc(node),
+                }),
+            };
+            let offset = number(1)?;
+            let length = number(2)?;
+            let has_length = Expr::BoolLit {
+                value: args.len() == 3,
+                r#type: Type::Bool,
+                loc: self.loc(node),
+            };
+            Expr::LibCall {
+                r#fn: "arrayBuffer.u8View".into(),
+                args: vec![backing, offset, has_length, length],
+                r#type: Type::bytes(),
+                loc: self.loc(node),
+            }
+        } else {
             return Err(self.refuse(
                 owner,
                 "DataView buffer owner must be a supported typed array",
             ));
         };
-        let receiver = self.expected_expression(owner, owner_type)?;
-        let offsets = args[1..]
-            .iter()
-            .map(|arg| self.expected_expression(*arg, Type::F64))
-            .collect::<Result<Vec<_>, _>>()?;
-        let view = self.bytes_operation(node, receiver, "dataViewNew", offsets, Type::bytes());
         let id = self.checker.get_type_at_location(node);
         let target = self
             .data_view_type(id)
@@ -301,13 +312,18 @@ impl Lowerer<'_> {
         } else {
             return Err(self.refuse(node, "DataView method is not ported"));
         };
-        let Some((_, setter, byte)) = ir::data_view_operation(&portable) else {
+        // The 64-bit accessors exchange bigints rather than numbers.
+        let big = matches!(
+            method,
+            "getBigUint64" | "getBigInt64" | "setBigUint64" | "setBigInt64"
+        );
+        let (setter, byte) = if big {
+            (method.starts_with("set"), false)
+        } else if let Some((_, setter, byte)) = ir::data_view_operation(&portable) {
+            (setter, byte)
+        } else {
             return Err(self.refuse(node, "DataView method is not ported"));
         };
-        // BigInt getters return a bigint; the Number-only IR form is not their ABI.
-        if method.starts_with("getBig") {
-            return Err(self.refuse(node, "DataView BigInt getters are not ported"));
-        }
         let args = node.arguments().into_iter().collect::<Vec<_>>();
         let required = if setter { 2 } else { 1 };
         if args.len() < required || args.len() > required + usize::from(!byte) {
@@ -319,7 +335,9 @@ impl Lowerer<'_> {
         for (index, arg) in args.iter().enumerate() {
             values.push(self.expected_expression(
                 *arg,
-                if index < required {
+                if big && index == 1 && setter {
+                    Type::Bigint
+                } else if index < required {
                     Type::F64
                 } else {
                     Type::Bool
@@ -331,7 +349,13 @@ impl Lowerer<'_> {
             storage,
             &portable,
             values,
-            if setter { Type::Void } else { Type::F64 },
+            if setter {
+                Type::Void
+            } else if big {
+                Type::Bigint
+            } else {
+                Type::F64
+            },
         )))
     }
     pub(super) fn standard_byte_type(&self, id: TypeId) -> Option<Type> {
@@ -344,32 +368,8 @@ impl Lowerer<'_> {
             return Some(Type::bytes());
         }
         let direct = self
-            .standard_name(
-                self.checker.ty(id).symbol().0,
-                &[
-                    "Uint8Array",
-                    "Int8Array",
-                    "Uint16Array",
-                    "Int16Array",
-                    "Uint32Array",
-                    "Int32Array",
-                    "Float32Array",
-                    "Float64Array",
-                ],
-            )
-            .map(|name| Type::Bytes {
-                elem: match name.as_str() {
-                    "Float32Array" => "f32",
-                    "Float64Array" => "f64",
-                    "Uint16Array" => "u16",
-                    "Uint32Array" => "u32",
-                    "Int32Array" => "i32",
-                    "Int8Array" => "i8",
-                    "Int16Array" => "i16",
-                    _ => "u8",
-                }
-                .into(),
-            });
+            .standard_name(self.checker.ty(id).symbol().0, TYPED_ARRAYS)
+            .map(|name| typed_array_type(&name));
         if direct.is_some() {
             return direct;
         }
@@ -409,6 +409,13 @@ impl Lowerer<'_> {
         {
             return Some(callee.text().to_string());
         }
+        let native = self.native_symbol(callee);
+        if let Some((module, member)) = self.native_functions.get(&native)
+            && *module == "util"
+            && matches!(member.as_str(), "TextEncoder" | "TextDecoder")
+        {
+            return Some(member.clone());
+        }
         self.standard_codec_symbol(symbol)
     }
     pub(super) fn codec_new(&mut self, node: Node) -> Result<Option<Expr>, String> {
@@ -417,36 +424,96 @@ impl Lowerer<'_> {
         }
         Ok(None)
     }
-    pub(super) fn bytes_new(&mut self, node: Node) -> Result<Option<Expr>, String> {
-        let symbol = self.symbol(node.expression());
-        let Some(name) = self.standard_name(
-            symbol,
-            &[
-                "Uint8Array",
-                "Int8Array",
-                "Uint16Array",
-                "Int16Array",
-                "Uint32Array",
-                "Int32Array",
-                "Float32Array",
-                "Float64Array",
-            ],
-        ) else {
+    /// `Int32Array.of(a, b)` and `Int32Array.from(source[, map[, thisArg]])`
+    /// collect their items before converting any of them, so both share the
+    /// copy a typed array constructor makes of an erased array.
+    pub(super) fn typed_array_static_call(&mut self, node: Node) -> Result<Option<Expr>, String> {
+        let callee = node.expression();
+        if callee.kind() != SyntaxKind::PropertyAccessExpression {
+            return Ok(None);
+        }
+        let of = callee.name().text() == "of";
+        if !of && callee.name().text() != "from" {
+            return Ok(None);
+        }
+        let symbol = self.symbol(callee.expression());
+        let Some(name) = self.standard_name(symbol, TYPED_ARRAYS) else {
             return Ok(None);
         };
-        let ty = Type::Bytes {
-            elem: match name.as_str() {
-                "Float32Array" => "f32",
-                "Float64Array" => "f64",
-                "Uint16Array" => "u16",
-                "Uint32Array" => "u32",
-                "Int32Array" => "i32",
-                "Int8Array" => "i8",
-                "Int16Array" => "i16",
-                _ => "u8",
-            }
-            .into(),
+        let args = node.arguments().into_iter().collect::<Vec<_>>();
+        let spread = args
+            .iter()
+            .any(|arg| arg.kind() == SyntaxKind::SpreadElement);
+        let array = Type::Array {
+            elem: Box::new(Type::Dyn),
         };
+        let items = if of && spread {
+            self.array_spread_elements(node, args, array)?
+        } else if of {
+            let mut elems = Vec::with_capacity(args.len());
+            for arg in args {
+                let value = self.expression(arg)?;
+                elems.push(self.coerce(value, Type::Dyn, arg)?);
+            }
+            Expr::ArrayLit {
+                elems,
+                r#type: array,
+                loc: self.loc(node),
+            }
+        } else {
+            // An erased `Uint8Array` value already answers `from`.
+            if name == "Uint8Array" || spread || !(1..=3).contains(&args.len()) {
+                return Ok(None);
+            }
+            let mut values = Vec::with_capacity(3);
+            for index in 0..3 {
+                values.push(match args.get(index) {
+                    Some(arg) => {
+                        let value = self.expression(*arg)?;
+                        self.coerce(value, Type::Dyn, *arg)?
+                    }
+                    None => {
+                        let absent = Expr::UnitLit {
+                            unit: "undefined",
+                            r#type: Type::Undefined,
+                            loc: self.loc(node),
+                        };
+                        self.coerce(absent, Type::Dyn, node)?
+                    }
+                });
+            }
+            Expr::LibCall {
+                r#fn: "typedArray.items".into(),
+                args: values,
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            }
+        };
+        let source = self.coerce(items, Type::Dyn, node)?;
+        let absent = Expr::BoolLit {
+            value: false,
+            r#type: Type::Bool,
+            loc: self.loc(node),
+        };
+        let zero = Expr::NumLit {
+            value: 0.0,
+            spelling: None,
+            r#type: Type::F64,
+            loc: self.loc(node),
+        };
+        Ok(Some(Expr::LibCall {
+            r#fn: "bytes.typedFromDyn".into(),
+            args: vec![source, absent.clone(), zero.clone(), absent, zero],
+            r#type: typed_array_type(&name),
+            loc: self.loc(node),
+        }))
+    }
+    pub(super) fn bytes_new(&mut self, node: Node) -> Result<Option<Expr>, String> {
+        let symbol = self.symbol(node.expression());
+        let Some(name) = self.standard_name(symbol, TYPED_ARRAYS) else {
+            return Ok(None);
+        };
+        let ty = typed_array_type(&name);
         let args = node.arguments().into_iter().collect::<Vec<_>>();
         if name == "Uint8Array" && args.len() == 3 {
             let buffer = primitives::primitive_source(args[0]);
@@ -532,8 +599,7 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             }));
         }
-        let array_like = args.len() == 1
-            && matches!(self.ty(args[0]), Ok(Type::Record { .. }));
+        let array_like = args.len() == 1 && matches!(self.ty(args[0]), Ok(Type::Record { .. }));
         if array_like
             || (name != "Uint8Array"
                 && !args.is_empty()
@@ -595,6 +661,31 @@ impl Lowerer<'_> {
             ));
         }
         let source = args.first().map(|arg| self.expression(*arg)).transpose()?;
+        if parameter_abi::is_javascript(node)
+            && let Some(value) = &source
+            && matches!(value.ty(), Type::Array { elem } if *elem == Type::Dyn)
+        {
+            // An initially empty array populated through indexed writes has
+            // erased elements. Reuse the array-like copy and numeric conversion.
+            let source = self.coerce(source.unwrap(), Type::Dyn, args[0])?;
+            let absent = Expr::BoolLit {
+                value: false,
+                r#type: Type::Bool,
+                loc: self.loc(node),
+            };
+            let zero = Expr::NumLit {
+                value: 0.0,
+                spelling: None,
+                r#type: Type::F64,
+                loc: self.loc(node),
+            };
+            return Ok(Some(Expr::LibCall {
+                r#fn: "bytes.typedFromDyn".into(),
+                args: vec![source, absent.clone(), zero.clone(), absent, zero],
+                r#type: ty,
+                loc: self.loc(node),
+            }));
+        }
         if name == "Uint8Array"
             && source
                 .as_ref()
@@ -650,9 +741,66 @@ impl Lowerer<'_> {
             loc: self.loc(node),
         }))
     }
+    /// A fixed-length view created with a literal size cannot grow. A
+    /// non-null assertion on a known miss still produces undefined.
+    pub(super) fn asserted_bytes_index_misses(&mut self, node: Node) -> bool {
+        let assertion = receivers::reference_node(node);
+        if assertion.kind() != SyntaxKind::NonNullExpression {
+            return false;
+        }
+        let access = primitives::primitive_source(assertion);
+        if access.kind() != SyntaxKind::ElementAccessExpression {
+            return false;
+        }
+        let index = primitives::primitive_source(access.argument_expression());
+        if index.kind() != SyntaxKind::NumericLiteral {
+            return false;
+        }
+        let mut source = primitives::primitive_source(access.expression());
+        if source.kind() == SyntaxKind::Identifier {
+            let symbol = self.symbol(source);
+            let Some(initializer) = self.const_initializer(symbol) else {
+                return false;
+            };
+            source = initializer;
+        }
+        if source.kind() != SyntaxKind::NewExpression {
+            return false;
+        }
+        let constructor = self.symbol(source.expression());
+        if self.standard_name(constructor, TYPED_ARRAYS).is_none() {
+            return false;
+        }
+        let number =
+            |n: Node| source_frontend::jsnum::from_string(&n.text().replace('_', "")).value();
+        let args = source.arguments().into_iter().collect::<Vec<_>>();
+        match args.as_slice() {
+            [] => true,
+            [size] if size.kind() == SyntaxKind::NumericLiteral => number(index) >= number(*size),
+            _ => false,
+        }
+    }
+
     // The portable byte get traps by design. Source indexing must guard it
     // and retain undefined rather than fabricate a byte or trust checker bounds.
     pub(super) fn bytes_index(&mut self, node: Node, receiver: Expr) -> Result<Expr, String> {
+        let assertion = node.parent();
+        if assertion.kind() == SyntaxKind::NonNullExpression
+            && assertion.parent().kind() == SyntaxKind::VariableDeclaration
+            && self.asserted_bytes_index_misses(assertion)
+        {
+            let symbol = self.symbol(assertion.parent().name());
+            if self
+                .module_bindings
+                .get(&symbol)
+                .is_some_and(|binding| binding.r#type == Type::F64)
+            {
+                return Err(self.refuse(
+                    assertion,
+                    "module binding layout differs from the undefined typed array element",
+                ));
+            }
+        }
         let index = self.expression(node.argument_expression())?;
         self.bytes_index_value(node, receiver, index)
     }
@@ -954,7 +1102,9 @@ impl Lowerer<'_> {
         }
         if node.kind() == SyntaxKind::Identifier {
             let symbol = self.symbol(node);
-            let binding = self.bindings.get(&symbol)
+            let binding = self
+                .bindings
+                .get(&symbol)
                 .or_else(|| self.module_bindings.get(&symbol))?;
             if let Type::Object { class_name } = &binding.r#type
                 && class_name.starts_with("native_builtin_Text")
@@ -964,6 +1114,62 @@ impl Lowerer<'_> {
         }
         None
     }
+    /// `bytes.set(source, offset)` for an array whose elements are erased.
+    /// The elements convert after the offset has been evaluated.
+    fn erased_array_set(&mut self, node: Node, receiver: Expr, source: Expr, offset: Expr) -> Expr {
+        let ty = receiver.ty();
+        self.codec_helper(
+            node,
+            "typed_array_set_erased",
+            vec![receiver, source, offset],
+            Type::Void,
+            |h| {
+                let flag = || Expr::BoolLit {
+                    value: false,
+                    r#type: Type::Bool,
+                    loc: h.loc(),
+                };
+                let zero = || Expr::NumLit {
+                    value: 0.0,
+                    spelling: None,
+                    r#type: Type::F64,
+                    loc: h.loc(),
+                };
+                let converted = Expr::LibCall {
+                    r#fn: "bytes.typedFromDyn".into(),
+                    args: vec![h.read(&h.param(1)), flag(), zero(), flag(), zero()],
+                    r#type: ty.clone(),
+                    loc: h.loc(),
+                };
+                let view = Expr::DynCheck {
+                    value: Box::new(h.read(&h.param(1))),
+                    r#type: ty.clone(),
+                    loc: h.loc(),
+                };
+                let elements = Expr::Ternary {
+                    cond: Box::new(Expr::DynTest {
+                        value: Box::new(h.read(&h.param(1))),
+                        test: "array".into(),
+                        negated: false,
+                        r#type: Type::Bool,
+                        loc: h.loc(),
+                    }),
+                    then: Box::new(converted),
+                    else_: Box::new(view),
+                    r#type: ty.clone(),
+                    loc: h.loc(),
+                };
+                Expr::BytesIntrinsic {
+                    method: "setFrom".into(),
+                    receiver: Box::new(h.read(&h.param(0))),
+                    args: vec![elements, h.read(&h.param(2))],
+                    r#type: Type::Void,
+                    loc: h.loc(),
+                }
+            },
+        )
+    }
+
     fn codec_helper(
         &mut self,
         node: Node,
@@ -1026,54 +1232,7 @@ impl Lowerer<'_> {
             result.clone(),
             self.loc(node),
         );
-        let value = if encoder {
-            let encoded = Expr::LibCall {
-                r#fn: "buffer.fromStr".into(),
-                args: vec![
-                    helper.read(&helper.param(1)),
-                    Expr::StrLit {
-                        value: "utf8".into(),
-                        r#type: Type::String,
-                        loc: helper.loc(),
-                    },
-                ],
-                r#type: Type::bytes(),
-                loc: helper.loc(),
-            };
-            Expr::BytesNew {
-                source: Some(Box::new(encoded)),
-                r#type: Type::bytes(),
-                loc: helper.loc(),
-            }
-        } else {
-            let field = |name: &str, ty: Type| Expr::DynCheck {
-                value: Box::new(Expr::FieldGet {
-                    obj: Box::new(helper.read(&helper.param(0))),
-                    class_name: class_name.clone(),
-                    field: name.into(),
-                    r#type: Type::Dyn,
-                    loc: helper.loc(),
-                }),
-                r#type: ty,
-                loc: helper.loc(),
-            };
-            Expr::LibCall {
-                r#fn: "text.decodeSelected".into(),
-                args: vec![
-                    field(TEXT_DECODER_HANDLE, Type::F64),
-                    helper.read(&helper.param(1)),
-                    Expr::BoolLit {
-                        value: false,
-                        r#type: Type::Bool,
-                        loc: helper.loc(),
-                    },
-                    field(TEXT_DECODER_FATAL, Type::Bool),
-                    field(TEXT_DECODER_ENCODING, Type::F64),
-                ],
-                r#type: Type::String,
-                loc: helper.loc(),
-            }
-        };
+        let value = Self::codec_method_body(&helper, &class_name, None);
         helper.function.body.push(Stmt::Return {
             value: Some(value),
             loc: helper.loc(),
@@ -1094,6 +1253,61 @@ impl Lowerer<'_> {
             r#type,
             loc: self.loc(node),
         }))
+    }
+
+    // Both direct and extracted calls evaluate the receiver once, before
+    // the input. Read all decoder state from that saved receiver.
+    fn codec_method_body(helper: &helpers::Helper, class_name: &str, stream: Option<Expr>) -> Expr {
+        if class_name.ends_with("TextEncoder") {
+            let encoded = Expr::LibCall {
+                r#fn: "buffer.fromStr".into(),
+                args: vec![
+                    helper.read(&helper.param(1)),
+                    Expr::StrLit {
+                        value: "utf8".into(),
+                        r#type: Type::String,
+                        loc: helper.loc(),
+                    },
+                ],
+                r#type: Type::bytes(),
+                loc: helper.loc(),
+            };
+            // The shared IR factory produces a Buffer. TextEncoder returns
+            // an independent, unbranded Uint8Array instead.
+            Expr::BytesNew {
+                source: Some(Box::new(encoded)),
+                r#type: Type::bytes(),
+                loc: helper.loc(),
+            }
+        } else {
+            let field = |name: &str, ty: Type| Expr::DynCheck {
+                value: Box::new(Expr::FieldGet {
+                    obj: Box::new(helper.read(&helper.param(0))),
+                    class_name: class_name.into(),
+                    field: name.into(),
+                    r#type: Type::Dyn,
+                    loc: helper.loc(),
+                }),
+                r#type: ty,
+                loc: helper.loc(),
+            };
+            Expr::LibCall {
+                r#fn: "text.decodeSelected".into(),
+                args: vec![
+                    field(TEXT_DECODER_HANDLE, Type::F64),
+                    helper.read(&helper.param(1)),
+                    stream.unwrap_or_else(|| Expr::BoolLit {
+                        value: false,
+                        r#type: Type::Bool,
+                        loc: helper.loc(),
+                    }),
+                    field(TEXT_DECODER_FATAL, Type::Bool),
+                    field(TEXT_DECODER_ENCODING, Type::F64),
+                ],
+                r#type: Type::String,
+                loc: helper.loc(),
+            }
+        }
     }
     /// Whether `receiver.name` is a member the Buffer/TypedArray declarations
     /// define (a prototype method or accessor), as opposed to an ordinary
@@ -1207,24 +1421,38 @@ impl Lowerer<'_> {
         } else {
             Type::Bool
         };
+        let decoder = class_name.ends_with("TextDecoder");
         Ok(Some(self.codec_helper(
             node,
             &format!("codec_{name}"),
             vec![receiver],
             result.clone(),
             |h| {
-                if name == "encoding" {
-                    Expr::StrLit {
+                let field = |field: &str, ty: Type| Expr::DynCheck {
+                    value: Box::new(Expr::FieldGet {
+                        obj: Box::new(h.read(&h.param(0))),
+                        class_name: class_name.clone(),
+                        field: field.into(),
+                        r#type: Type::Dyn,
+                        loc: h.loc(),
+                    }),
+                    r#type: ty,
+                    loc: h.loc(),
+                };
+                match name {
+                    "encoding" if decoder => Expr::LibCall {
+                        r#fn: "text.encodingName".into(),
+                        args: vec![field(TEXT_DECODER_ENCODING, Type::F64)],
+                        r#type: result,
+                        loc: h.loc(),
+                    },
+                    "encoding" => Expr::StrLit {
                         value: "utf-8".into(),
                         r#type: result,
                         loc: h.loc(),
-                    }
-                } else {
-                    Expr::BoolLit {
-                        value: false,
-                        r#type: result,
-                        loc: h.loc(),
-                    }
+                    },
+                    "fatal" => field(TEXT_DECODER_FATAL, result),
+                    _ => field(TEXT_DECODER_IGNORE_BOM, result),
                 }
             },
         )))
@@ -1251,7 +1479,7 @@ impl Lowerer<'_> {
             if arms
                 .iter()
                 .all(|arm| matches!(arm, Type::String | Type::Bytes { .. }))
-                && arms.iter().any(|arm| *arm == Type::String)
+                && arms.contains(&Type::String)
                 && arms.iter().any(|arm| *arm == Type::bytes())
             {
                 if args.len() > 1
@@ -1383,6 +1611,38 @@ impl Lowerer<'_> {
                     vec![other],
                     Type::Bool,
                 )));
+            }
+            if matches!(method, "indexOf" | "lastIndexOf" | "includes")
+                && ty == Type::bytes()
+                && !args.is_empty()
+                && !args
+                    .iter()
+                    .any(|arg| arg.kind() == SyntaxKind::SpreadElement)
+                && (args.len() > 2
+                    || !matches!(self.ty(args[0]), Ok(Type::F64 | Type::Bytes { .. }))
+                    || args
+                        .get(1)
+                        .is_some_and(|offset| !matches!(self.ty(*offset), Ok(Type::F64))))
+            {
+                // Text, an encoding or a value known only at run time.
+                let call = Expr::DynInvoke {
+                    recv: Box::new(self.coerce(receiver, Type::Dyn, member.expression())?),
+                    method: method.into(),
+                    callee_name: method.into(),
+                    optional: false,
+                    args: args
+                        .iter()
+                        .map(|arg| self.expected_expression(*arg, Type::Dyn))
+                        .collect::<Result<Vec<_>, _>>()?,
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                };
+                let result = if method == "includes" {
+                    Type::Bool
+                } else {
+                    Type::F64
+                };
+                return self.coerce(call, result, node).map(Some);
             }
             if matches!(method, "indexOf" | "lastIndexOf" | "includes") && ty == Type::bytes() {
                 if !(1..=2).contains(&args.len())
@@ -1618,6 +1878,43 @@ impl Lowerer<'_> {
                         .collect::<Result<Vec<_>, _>>()?;
                     ("writeString", Type::F64, values)
                 }
+                // Signed and floating-point accessors keep their Node names;
+                // an omitted offset is 0.
+                name if ty == Type::bytes()
+                    && crate::ir::buffer_numeric_access(name).is_some_and(|(write, _)| {
+                        let required = usize::from(write);
+                        (required..=required + 1).contains(&args.len())
+                    }) =>
+                {
+                    let mut values = args
+                        .iter()
+                        .map(|a| self.expected_expression(*a, Type::F64))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let (write, _) = crate::ir::buffer_numeric_access(name).expect("guarded");
+                    if values.len() == usize::from(write) {
+                        values.push(Expr::NumLit {
+                            value: 0.0,
+                            spelling: None,
+                            r#type: Type::F64,
+                            loc: self.loc(node),
+                        });
+                    }
+                    (name, Type::F64, values)
+                }
+                "readIntBE" | "readIntLE" if ty == Type::bytes() && args.len() == 2 => (
+                    method,
+                    Type::F64,
+                    args.iter()
+                        .map(|a| self.expected_expression(*a, Type::F64))
+                        .collect::<Result<Vec<_>, _>>()?,
+                ),
+                "writeIntBE" | "writeIntLE" if ty == Type::bytes() && args.len() == 3 => (
+                    method,
+                    Type::F64,
+                    args.iter()
+                        .map(|a| self.expected_expression(*a, Type::F64))
+                        .collect::<Result<Vec<_>, _>>()?,
+                ),
                 // TCP framing can use either byte order for the same width.
                 "writeUInt8" | "writeUint8" | "writeUInt16BE" | "writeUint16BE"
                 | "writeUInt32BE" | "writeUint32BE" | "writeUInt16LE" | "writeUint16LE"
@@ -1864,6 +2161,22 @@ impl Lowerer<'_> {
                     let array = Type::Array {
                         elem: Box::new(Type::F64),
                     };
+                    if source.ty() == Type::Dyn
+                        || (source.ty() != array && matches!(source.ty(), Type::Array { .. }))
+                    {
+                        let source = self.coerce(source, Type::Dyn, args[0])?;
+                        let offset = if args.len() == 2 {
+                            self.expected_expression(args[1], Type::F64)?
+                        } else {
+                            Expr::NumLit {
+                                value: 0.0,
+                                spelling: None,
+                                r#type: Type::F64,
+                                loc: self.loc(node),
+                            }
+                        };
+                        return Ok(Some(self.erased_array_set(node, receiver, source, offset)));
+                    }
                     let (operation, source) = if source.ty() == array {
                         ("setFromArray", source)
                     } else {
@@ -1911,6 +2224,28 @@ impl Lowerer<'_> {
             return Ok(None);
         };
         let encoder = class_name.ends_with("TextEncoder");
+        if encoder && method == "encodeInto" && args.len() == 2 {
+            let receiver = self.expected_expression(
+                member.expression(),
+                Type::Object {
+                    class_name: class_name.clone(),
+                },
+            )?;
+            let source = self.expected_expression(args[0], Type::String)?;
+            let destination = self.expected_expression(args[1], Type::bytes())?;
+            return Ok(Some(self.codec_helper(
+                node,
+                "text_encode_into",
+                vec![receiver, source, destination],
+                Type::Dyn,
+                |h| Expr::LibCall {
+                    r#fn: "text.encodeInto".into(),
+                    args: vec![h.read(&h.param(1)), h.read(&h.param(2))],
+                    r#type: Type::Dyn,
+                    loc: h.loc(),
+                },
+            )));
+        }
         if method != if encoder { "encode" } else { "decode" }
             || args.len() > if encoder { 1 } else { 2 }
         {
@@ -1919,24 +2254,51 @@ impl Lowerer<'_> {
                 "only encode(string) and default UTF-8 decode(u8 bytes, { stream?: boolean }) are ported",
             ));
         }
+        // An input whose type is only known at runtime, or options that are
+        // not a literal, use the codec method on the values themselves.
+        let first = match args.first() {
+            Some(argument) if argument.kind() != SyntaxKind::SpreadElement => {
+                self.diagnostic_fork().expression(*argument).ok()
+            }
+            _ => None,
+        };
+        let unknown = first.is_some_and(|value| {
+            matches!(value.ty(), Type::Dyn | Type::Undefined | Type::Union { .. })
+                || (!encoder
+                    && matches!(value.ty(), Type::Bytes { .. })
+                    && value.ty() != Type::bytes())
+        });
+        let options = args.get(1).is_some_and(|options| {
+            let options = receivers::reference_node(*options);
+            options.kind() != SyntaxKind::ObjectLiteralExpression
+        });
+        if unknown || options {
+            let recv = self.expression(member.expression())?;
+            let recv = self.coerce(recv, Type::Dyn, member.expression())?;
+            let args = self.dynamic_call_arguments(node)?;
+            let value = Expr::DynInvoke {
+                recv: Box::new(recv),
+                callee_name: destructuring::spelled(member),
+                method: method.to_string(),
+                optional: false,
+                args,
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            };
+            return self
+                .coerce(
+                    value,
+                    if encoder { Type::bytes() } else { Type::String },
+                    node,
+                )
+                .map(Some);
+        }
         let receiver = self.expected_expression(
             member.expression(),
             Type::Object {
                 class_name: class_name.clone(),
             },
         )?;
-        let fatal = if encoder {
-            None
-        } else {
-            let value = Expr::FieldGet {
-                obj: Box::new(receiver.clone()),
-                class_name: class_name.clone(),
-                field: TEXT_DECODER_FATAL.into(),
-                r#type: Type::Dyn,
-                loc: self.loc(node),
-            };
-            Some(self.coerce(value, Type::Bool, node)?)
-        };
         let input = if let Some(arg) = args.first() {
             // Preserve evaluation even for an explicit undefined argument.
             let value = self.expression(*arg)?;
@@ -1966,7 +2328,6 @@ impl Lowerer<'_> {
         };
         let result = if encoder { Type::bytes() } else { Type::String };
         let mut helper_args = vec![receiver, input];
-        helper_args.extend(fatal);
         if !encoder {
             let stream = if let Some(options) = args.get(1) {
                 let options = receivers::reference_node(*options);
@@ -2010,69 +2371,8 @@ impl Lowerer<'_> {
                 "text_decode"
             },
             helper_args,
-            result.clone(),
-            |h| {
-                let mut args = vec![h.read(&h.param(1))];
-                if encoder {
-                    args.push(Expr::StrLit {
-                        value: "utf8".into(),
-                        r#type: Type::String,
-                        loc: h.loc(),
-                    });
-                }
-                let value = Expr::LibCall {
-                    r#fn: if encoder {
-                        "buffer.fromStr"
-                    } else {
-                        "text.decodeSelected"
-                    }
-                    .into(),
-                    args: if encoder {
-                        args
-                    } else {
-                        vec![
-                            Expr::DynCheck {
-                                value: Box::new(Expr::FieldGet {
-                                    obj: Box::new(h.read(&h.param(0))),
-                                    class_name: class_name.clone(),
-                                    field: TEXT_DECODER_HANDLE.into(),
-                                    r#type: Type::Dyn,
-                                    loc: h.loc(),
-                                }),
-                                r#type: Type::F64,
-                                loc: h.loc(),
-                            },
-                            h.read(&h.param(1)),
-                            h.read(&h.param(3)),
-                            h.read(&h.param(2)),
-                            Expr::DynCheck {
-                                value: Box::new(Expr::FieldGet {
-                                    obj: Box::new(h.read(&h.param(0))),
-                                    class_name: class_name.clone(),
-                                    field: TEXT_DECODER_ENCODING.into(),
-                                    r#type: Type::Dyn,
-                                    loc: h.loc(),
-                                }),
-                                r#type: Type::F64,
-                                loc: h.loc(),
-                            },
-                        ]
-                    },
-                    r#type: result,
-                    loc: h.loc(),
-                };
-                if encoder {
-                    // The shared IR factory produces a Buffer. TextEncoder
-                    // returns an independent, unbranded Uint8Array instead.
-                    Expr::BytesNew {
-                        source: Some(Box::new(value)),
-                        r#type: Type::bytes(),
-                        loc: h.loc(),
-                    }
-                } else {
-                    value
-                }
-            },
+            result,
+            |h| Self::codec_method_body(h, &class_name, (!encoder).then(|| h.read(&h.param(2)))),
         )))
     }
 }

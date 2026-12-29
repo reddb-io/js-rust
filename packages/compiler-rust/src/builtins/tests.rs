@@ -2,6 +2,28 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+const NATIVE_HELPERS: &str = concat!(
+    include_str!("../buffer_values_support.rs"),
+    include_str!("../emit/assert_support.rs"),
+    include_str!("../emit/buffer_encoding_support.rs"),
+    include_str!("../emit/constructor_values_support.rs"),
+    include_str!("../emit/crypto_one_shot_support.rs"),
+    include_str!("../emit/crypto_sign_support.rs"),
+    include_str!("../emit/fs_callbacks_support.rs"),
+    include_str!("../emit/fs_values_support.rs"),
+    include_str!("../emit/hrtime_support.rs"),
+    include_str!("../emit/inspect_support.rs"),
+    include_str!("../emit/legacy_url_support.rs"),
+    include_str!("../emit/path_parse_support.rs"),
+    include_str!("../emit/process.rs"),
+    include_str!("../emit/process_versions_support.rs"),
+    include_str!("../emit/readline_support.rs"),
+    include_str!("../emit/system_metrics_support.rs"),
+    include_str!("../emit/util_inherits_support.rs"),
+    include_str!("../emit/values.rs"),
+    include_str!("../emit/zlib_handle_support.rs"),
+);
+
 #[test]
 fn source_contracts_are_unique_and_bind_only_implemented_operations() {
     let mut names = BTreeSet::new();
@@ -29,23 +51,8 @@ fn source_contracts_are_unique_and_bind_only_implemented_operations() {
         }
         for op in &api.operations {
             if let Implementation::NativeHelper(name) = op.implementation {
-                let helpers = concat!(
-                    include_str!("../buffer_values_support.rs"),
-                    include_str!("../emit/process.rs"),
-                    include_str!("../emit/values.rs"),
-                    include_str!("../emit/buffer_encoding_support.rs"),
-                    include_str!("../emit/crypto_one_shot_support.rs"),
-                    include_str!("../emit/crypto_sign_support.rs"),
-                    include_str!("../emit/hrtime_support.rs"),
-                    include_str!("../emit/system_metrics_support.rs"),
-                    include_str!("../emit/readline_support.rs"),
-                    include_str!("../emit/path_parse_support.rs"),
-                    include_str!("../emit/legacy_url_support.rs"),
-                    include_str!("../emit/util_inherits_support.rs"),
-                    include_str!("../emit/zlib_handle_support.rs"),
-                );
                 assert!(
-                    helpers.contains(&format!("fn {name}(")),
+                    NATIVE_HELPERS.contains(&format!("fn {name}(")),
                     "missing native helper {name}"
                 );
             }
@@ -126,11 +133,10 @@ fn runtime_reuse_candidates_name_existing_rust_functions() {
             );
         }
         if let Some(binding) = &api.special {
-            let native_helpers = include_str!("../emit/values.rs");
             assert!(
                 source.contains(&format!("pub fn {}(", binding.runtime))
                     || source.contains(&format!("pub fn {}<", binding.runtime))
-                    || native_helpers.contains(&format!("fn {}(", binding.runtime)),
+                    || NATIVE_HELPERS.contains(&format!("fn {}(", binding.runtime)),
                 "missing special binding {}",
                 binding.runtime
             );

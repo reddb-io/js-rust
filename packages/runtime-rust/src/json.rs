@@ -37,6 +37,7 @@ enum JsonEdge {
 struct JsonSeen {
     identity: usize,
     is_array: bool,
+    constructor: Option<JsString>,
     edge: Option<JsonEdge>,
 }
 
@@ -100,7 +101,7 @@ impl JsonWriter {
 
     fn circular_message(&self, start: usize) -> String {
         let mut message = String::from("Converting circular structure to JSON\n    --> starting at ");
-        push_json_constructor(&mut message, self.stack[start].is_array);
+        push_json_constructor(&mut message, &self.stack[start]);
         let end = self.stack.len();
         let hops = end - 1 - start;
         if hops <= 3 {
@@ -167,12 +168,13 @@ fn push_json_edge(output: &mut String, edge: &JsonEdge) {
     }
 }
 
-fn push_json_constructor(output: &mut String, is_array: bool) {
-    output.push_str(if is_array {
-        "object with constructor 'Array'"
-    } else {
-        "object with constructor 'Object'"
-    });
+fn push_json_constructor(output: &mut String, entry: &JsonSeen) {
+    output.push_str("object with constructor '");
+    match &entry.constructor {
+        Some(name) => output.push_str(name.to_utf8_lossy()),
+        None => output.push_str(if entry.is_array { "Array" } else { "Object" }),
+    }
+    output.push('\'');
 }
 
 fn push_json_hop(output: &mut String, stack: &[JsonSeen], index: usize) {
@@ -185,7 +187,7 @@ fn push_json_hop(output: &mut String, stack: &[JsonSeen], index: usize) {
             .expect("js-rust: circular JSON edge was not recorded"),
     );
     output.push_str(" -> ");
-    push_json_constructor(output, stack[index].is_array);
+    push_json_constructor(output, &stack[index]);
 }
 
 impl JsonValue for f64 {
@@ -222,6 +224,7 @@ where
         writer.stack.push(JsonSeen {
             identity: id,
             is_array: T::IS_ARRAY,
+            constructor: None,
             edge: None,
         });
         self.with(|value| value.write_json_object(writer));
@@ -309,7 +312,7 @@ where
     if let Some(start) = writer.stack.iter().position(|entry| entry.identity == identity) {
         throw_type_error(writer.circular_message(start));
     }
-    writer.stack.push(JsonSeen { identity, is_array: false, edge: None });
+    writer.stack.push(JsonSeen { identity, is_array: false, constructor: None, edge: None });
     writer.begin_object();
     let mut first = true;
     for (key, value) in map_string_entries_js_order(map) {
@@ -327,7 +330,7 @@ pub fn json_write_replaced_object<V: HeapValue, T: JsonValue>(
 ) {
     let keys = map_string_keys_js_order(map);
     let keys = (0..array_len(&keys) as usize).map(|index| array_get(&keys, index as f64)).collect();
-    json_write_native_object(map_identity(map), keys, writer, read);
+    json_write_native_object(map_identity(map), None, keys, writer, read);
 }
 
 pub fn json_write_replaced_array<V: ArrayElement, T: JsonValue>(
@@ -545,7 +548,7 @@ where
         Ok(Self {
             elements: decoded,
             auxiliary: None,
-            properties: None,
+            properties: None, symbols: None,
             view: None,
             sparse: None,
         })
@@ -559,16 +562,13 @@ where
     fn decode_json_object(node: &JsonNode, path: &str) -> Result<Self, String> {
         let fields = json_expect_object(node, path)?;
         let mut entries: Vec<Option<(JsString, V)>> = Vec::with_capacity(fields.len());
+        let mut positions = std::collections::HashMap::with_capacity(fields.len());
         for (key, value) in fields {
             let decoded = V::decode_json(value, &json_property_path(path, key))?;
-            if let Some((_, stored)) = entries
-                .iter_mut()
-                .flatten()
-                .find(|(stored, _)| stored == key)
-            {
-                *stored = decoded;
-            } else {
-                entries.push(Some((string(key), decoded)));
+            let position = *positions.entry(key.units()).or_insert(entries.len());
+            match entries.get_mut(position) {
+                Some(stored) => *stored = Some((string(key), decoded)),
+                None => entries.push(Some((string(key), decoded))),
             }
         }
         Ok(Self {
@@ -590,264 +590,4 @@ where
 pub fn json_parse_typed<T: JsonDecode>(text: &JsString) -> T {
     let node = json_parse_node(text).unwrap_or_else(|message| throw_syntax_error(message));
     T::decode_json(&node, "$").unwrap_or_else(|message| throw_type_error(message))
-}
-
-pub fn json_parse_node(text: &JsString) -> Result<JsonNode, String> {
-    JsonParser::new(&json_source_utf8(text)).parse()
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    position: usize,
-    source_locations: Option<JsonSourceLocations>,
-    last_source: Option<JsonSourceTree>,
-}
-
-impl<'a> JsonParser<'a> {
-    fn new(text: &'a str) -> Self {
-        Self {
-            bytes: text.as_bytes(),
-            position: 0,
-            source_locations: None,
-            last_source: None,
-        }
-    }
-
-    fn parse(mut self) -> Result<JsonNode, String> {
-        self.parse_value()
-    }
-
-    fn parse_value(&mut self) -> Result<JsonNode, String> {
-        self.whitespace();
-        let value = self.value()?;
-        self.whitespace();
-        if self.position != self.bytes.len() {
-            return self.syntax("unexpected trailing input");
-        }
-        Ok(value)
-    }
-
-    fn value(&mut self) -> Result<JsonNode, String> {
-        self.whitespace();
-        let start = self.position;
-        let value = self.value_inner()?;
-        if !matches!(&value, JsonNode::Array(_) | JsonNode::Object(_))
-            && let Some(source) = &self.source_locations
-        {
-            self.last_source = Some(JsonSourceTree::Primitive(source.extract(start, self.position)));
-        }
-        Ok(value)
-    }
-
-    fn value_inner(&mut self) -> Result<JsonNode, String> {
-        match self.peek() {
-            Some(b'n') => {
-                self.keyword(b"null")?;
-                Ok(JsonNode::Null)
-            }
-            Some(b't') => {
-                self.keyword(b"true")?;
-                Ok(JsonNode::Bool(true))
-            }
-            Some(b'f') => {
-                self.keyword(b"false")?;
-                Ok(JsonNode::Bool(false))
-            }
-            Some(b'"') => Ok(JsonNode::String(self.string()?)),
-            Some(b'[') => self.array(),
-            Some(b'{') => self.object(),
-            Some(b'-' | b'0'..=b'9') => self.number(),
-            _ => self.syntax("unexpected token"),
-        }
-    }
-
-    fn array(&mut self) -> Result<JsonNode, String> {
-        self.position += 1;
-        self.whitespace();
-        let mut elements = Vec::new();
-        let mut sources = Vec::new();
-        if self.take(b']') {
-            if self.source_locations.is_some() { self.last_source = Some(JsonSourceTree::Array(sources)); }
-            return Ok(JsonNode::Array(elements));
-        }
-        loop {
-            elements.push(self.value()?);
-            if self.source_locations.is_some() { sources.push(self.last_source.take().expect("JSON child source")); }
-            self.whitespace();
-            if self.take(b']') {
-                if self.source_locations.is_some() { self.last_source = Some(JsonSourceTree::Array(sources)); }
-                return Ok(JsonNode::Array(elements));
-            }
-            if !self.take(b',') {
-                return self.syntax("expected ',' or ']'");
-            }
-        }
-    }
-
-    fn object(&mut self) -> Result<JsonNode, String> {
-        self.position += 1;
-        self.whitespace();
-        let mut fields = Vec::new();
-        let mut sources = Vec::new();
-        if self.take(b'}') {
-            if self.source_locations.is_some() { self.last_source = Some(JsonSourceTree::Object(sources)); }
-            return Ok(JsonNode::Object(fields));
-        }
-        loop {
-            self.whitespace();
-            if self.peek() != Some(b'"') {
-                return self.syntax("expected a string property name");
-            }
-            let name = self.string()?;
-            self.whitespace();
-            if !self.take(b':') {
-                return self.syntax("expected ':'");
-            }
-            let value = self.value()?;
-            if self.source_locations.is_some() { sources.push((name.clone(), self.last_source.take().expect("JSON child source"))); }
-            fields.push((name, value));
-            self.whitespace();
-            if self.take(b'}') {
-                if self.source_locations.is_some() { self.last_source = Some(JsonSourceTree::Object(sources)); }
-                return Ok(JsonNode::Object(fields));
-            }
-            if !self.take(b',') {
-                return self.syntax("expected ',' or '}'");
-            }
-        }
-    }
-
-    fn number(&mut self) -> Result<JsonNode, String> {
-        let start = self.position;
-        self.take(b'-');
-        match self.peek() {
-            Some(b'0') => self.position += 1,
-            Some(b'1'..=b'9') => {
-                self.position += 1;
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.position += 1;
-                }
-            }
-            _ => return self.syntax("invalid number"),
-        }
-        if self.take(b'.') {
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return self.syntax("invalid number fraction");
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.position += 1;
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.position += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.position += 1;
-            }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return self.syntax("invalid number exponent");
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.position += 1;
-            }
-        }
-        let spelling = std::str::from_utf8(&self.bytes[start..self.position])
-            .map_err(|_| "invalid UTF-8 in JSON number".to_owned())?;
-        let value = spelling
-            .parse::<f64>()
-            .map_err(|_| format!("invalid JSON number at byte {start}"))?;
-        Ok(JsonNode::Number(value))
-    }
-
-    fn string(&mut self) -> Result<JsString, String> {
-        debug_assert_eq!(self.peek(), Some(b'"'));
-        self.position += 1;
-        let mut output = JsStringBuilder::new();
-        loop {
-            let Some(byte) = self.peek() else {
-                return self.syntax("unterminated string");
-            };
-            match byte {
-                b'"' => {
-                    self.position += 1;
-                    return Ok(output.finish());
-                }
-                b'\\' => {
-                    self.position += 1;
-                    let escaped = self
-                        .peek()
-                        .ok_or_else(|| format!("unterminated escape at byte {}", self.position))?;
-                    self.position += 1;
-                    match escaped {
-                        b'"' => output.push('"'),
-                        b'\\' => output.push('\\'),
-                        b'/' => output.push('/'),
-                        b'b' => output.push('\u{0008}'),
-                        b'f' => output.push('\u{000c}'),
-                        b'n' => output.push('\n'),
-                        b'r' => output.push('\r'),
-                        b't' => output.push('\t'),
-                        b'u' => output.push_unit(self.hex_quad()?),
-                        _ => return self.syntax("invalid string escape"),
-                    }
-                }
-                0x00..=0x1f => return self.syntax("unescaped control character in string"),
-                _ => {
-                    let tail = std::str::from_utf8(&self.bytes[self.position..])
-                        .map_err(|_| format!("invalid UTF-8 at byte {}", self.position))?;
-                    let ch = tail.chars().next().expect("non-empty JSON input tail");
-                    output.push(ch);
-                    self.position += ch.len_utf8();
-                }
-            }
-        }
-    }
-
-    fn hex_quad(&mut self) -> Result<u16, String> {
-        let start = self.position;
-        let end = start.saturating_add(4);
-        let Some(bytes) = self.bytes.get(start..end) else {
-            return self.syntax("incomplete unicode escape");
-        };
-        // The 4-byte window can split a multi-byte scalar, so non-hex bytes
-        // must be rejected before the window is treated as text.
-        if !bytes.iter().all(u8::is_ascii_hexdigit) {
-            return Err(format!("invalid unicode escape at byte {start}"));
-        }
-        let spelling = std::str::from_utf8(bytes).expect("ASCII JSON unicode escape");
-        let value = u16::from_str_radix(spelling, 16)
-            .map_err(|_| format!("invalid unicode escape at byte {start}"))?;
-        self.position = end;
-        Ok(value)
-    }
-
-    fn keyword(&mut self, keyword: &[u8]) -> Result<(), String> {
-        if self.bytes.get(self.position..self.position + keyword.len()) != Some(keyword) {
-            return self.syntax("unexpected token");
-        }
-        self.position += keyword.len();
-        Ok(())
-    }
-
-    fn whitespace(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
-            self.position += 1;
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.position).copied()
-    }
-
-    fn take(&mut self, byte: u8) -> bool {
-        if self.peek() == Some(byte) {
-            self.position += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn syntax<T>(&self, message: &str) -> Result<T, String> {
-        Err(format!("{message} at byte {}", self.position))
-    }
 }

@@ -2,60 +2,6 @@ use super::*;
 
 pub(super) fn apis() -> Vec<Api> {
     let mut entries = vec![
-        // ssh2 reads `createInflate()._handle.constructor` (Node's internal
-        // zlib binding) at load time and drives the handle directly.
-        Api::native(
-            "zlib",
-            "createInflate",
-            Lowering::Direct,
-            vec![Builtin {
-                ir: "zlib.createInflate",
-                args: vec![Type::Dyn],
-                result: Type::Dyn,
-                implementation: Implementation::NativeHelper("native_zlib_create_inflate"),
-            }],
-            "An Inflate object whose `_handle` is Node's zlib binding handle (init/writeSync/reset/close); stream methods throw JSR1031",
-            &["tests/corpus/rust-native-zlib-handle/main.cjs"],
-        ),
-        Api::native(
-            "zlib",
-            "createInflateRaw",
-            Lowering::Direct,
-            vec![Builtin {
-                ir: "zlib.createInflateRaw",
-                args: vec![Type::Dyn],
-                result: Type::Dyn,
-                implementation: Implementation::NativeHelper("native_zlib_create_inflate_raw"),
-            }],
-            "An InflateRaw object whose `_handle` is Node's zlib binding handle in INFLATERAW mode; options and stream methods throw JSR1031",
-            &["tests/corpus/rust-native-zlib-handle/raw.cjs"],
-        ),
-        Api::native(
-            "zlib",
-            "createDeflateRaw",
-            Lowering::Direct,
-            vec![Builtin {
-                ir: "zlib.createDeflateRaw",
-                args: vec![Type::Dyn],
-                result: Type::Dyn,
-                implementation: Implementation::NativeHelper("native_zlib_create_deflate_raw"),
-            }],
-            "A DeflateRaw object whose `_handle` is Node's zlib binding handle in DEFLATERAW mode; options and stream methods throw JSR1031",
-            &["tests/corpus/rust-native-zlib-handle/raw.cjs"],
-        ),
-        Api::native(
-            "zlib",
-            "createDeflate",
-            Lowering::Direct,
-            vec![Builtin {
-                ir: "zlib.createDeflate",
-                args: vec![Type::Dyn],
-                result: Type::Dyn,
-                implementation: Implementation::NativeHelper("native_zlib_create_deflate"),
-            }],
-            "A Deflate object whose `_handle` is Node's zlib binding handle (init/writeSync/reset/close); stream methods throw JSR1031",
-            &["tests/corpus/rust-native-zlib-handle/main.cjs"],
-        ),
         Api::native(
             "zlib",
             "gzipSync",
@@ -66,7 +12,7 @@ pub(super) fn apis() -> Vec<Api> {
                 Type::bytes(),
                 "zlib_gzip_sync"
             )],
-            "One Uint8Array or Buffer input; options and other overloads are refused",
+            "Every input and option of Node except info; levels other than the default can compress to other bytes than Node",
             &["tests/corpus/rust-native-zlib/gzip.ts"],
         ),
         Api::native(
@@ -79,7 +25,7 @@ pub(super) fn apis() -> Vec<Api> {
                 Type::bytes(),
                 "zlib_gunzip_sync"
             )],
-            "One Uint8Array or Buffer input; options and other overloads are refused",
+            "Every input and option of Node except info; levels other than the default can compress to other bytes than Node",
             &["tests/corpus/rust-native-zlib/gzip.ts"],
         ),
         Api::native(
@@ -92,7 +38,7 @@ pub(super) fn apis() -> Vec<Api> {
                 Type::bytes(),
                 "zlib_inflate_sync"
             )],
-            "One Uint8Array or Buffer input; options and other overloads are refused",
+            "Every input and option of Node except info; levels other than the default can compress to other bytes than Node",
             &["tests/corpus/rust-native-zlib/values.ts"],
         ),
         Api::native(
@@ -113,30 +59,41 @@ pub(super) fn apis() -> Vec<Api> {
                     "zlib_deflate_sync_level"
                 ),
             ],
-            "One Uint8Array or Buffer input, with an optional literal level from -1 through 9; other options and overloads are refused",
+            "Every input and option of Node except info; levels other than the default can compress to other bytes than Node",
             &["tests/corpus/rust-native-zlib/values.ts"],
         ),
     ];
-    // Streaming gzip, brotli and zstd codecs are not ported. undici's fetch
-    // builds them only when a response is compressed, so the module loads and
-    // the constructor throws JSR1031 when reached.
+    // The streams of zlib itself.
     entries.extend(
         [
-            (
-                "createGzip",
-                "zlib.createGzipRefused",
-                "native_zlib_gzip_refused",
-            ),
-            (
-                "createGunzip",
-                "zlib.createGunzipRefused",
-                "native_zlib_gunzip_refused",
-            ),
-            (
-                "createUnzip",
-                "zlib.createUnzipRefused",
-                "native_zlib_unzip_refused",
-            ),
+            "createDeflate",
+            "createDeflateRaw",
+            "createGunzip",
+            "createGzip",
+            "createInflate",
+            "createInflateRaw",
+            "createUnzip",
+        ]
+        .map(|member| {
+            Api::special(
+                "zlib",
+                member,
+                Access::Call,
+                "dyn.moduleConstant",
+                "native_node_function_call",
+                "A native zlib stream with Node's options, events, flush, params, reset, close and `_handle`; levels other than the default can compress to other bytes than Node",
+                &[
+                    "tests/corpus/rust-native-zlib-streams/main.cjs",
+                    "tests/corpus/rust-native-zlib-handle/main.cjs",
+                ],
+            )
+        }),
+    );
+    // The brotli and zstd codecs are not ported. undici's fetch builds them
+    // only when a response is compressed, so the module loads and the
+    // constructor throws JSR1031 when reached.
+    entries.extend(
+        [
             (
                 "createBrotliCompress",
                 "zlib.createBrotliCompressRefused",
@@ -170,7 +127,7 @@ pub(super) fn apis() -> Vec<Api> {
                     result: Type::Dyn,
                     implementation: Implementation::NativeHelper(helper),
                 }],
-                "Explicit refusal: streaming gzip/brotli/zstd codecs throw JSR1031",
+                "Explicit refusal: brotli and zstd streams throw JSR1031",
                 &["tests/corpus/rust-native-zlib-stream-refusals/main.cjs"],
             )
         }),

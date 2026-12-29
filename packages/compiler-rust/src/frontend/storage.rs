@@ -24,6 +24,15 @@ impl Lowerer<'_> {
         matches!(storage, Ok(Type::Record { .. })) && self.empty_object_dictionary(declaration)
     }
 
+    /// The storage of a variable whose cell exists before its declaration runs.
+    pub(super) fn forward_storage_type(&mut self, declaration: Node) -> Result<Type, String> {
+        let storage = self.storage_type(declaration.name());
+        if self.contextual_empty_object_is_open(declaration, &storage) {
+            return Ok(Type::Dyn);
+        }
+        storage
+    }
+
     /// `var installedModules = {}` used as a dictionary through computed keys
     /// (`installedModules[moduleId]`, the webpack bootstrap) in its scope: an
     /// empty closed record cannot hold those entries, so the slot is open.
@@ -65,7 +74,7 @@ impl Lowerer<'_> {
             });
             found
         }
-        !scope.is_nil() && computed_use(scope, &name.text())
+        !scope.is_nil() && computed_use(scope, name.text())
     }
 
     fn module_assignment_nodes(&mut self, node: Node, symbol: u32, out: &mut Vec<Node>) {
@@ -362,33 +371,35 @@ impl Lowerer<'_> {
                             && !declaration.initializer().is_nil())
                         .then(|| self.planned_argument_type(declaration.initializer()))
                         .flatten();
-                        let mut storage = if self
-                            .commonjs
-                            .native_declarations
-                            .contains(&declarations::Key::of(declaration))
-                        {
-                            Ok(Type::Dyn)
-                        } else if name == declaration.name()
-                            && !declaration.initializer().is_nil()
-                            && (self.inferred_nonnull_array_element(declaration)
-                                || self.inferred_nonnull_array_removal(declaration)
-                                || self.is_proxy_new(primitives::primitive_source(
-                                    declaration.initializer(),
-                                ))
-                                || self.native_dynamic_result_call(declaration.initializer())
-                                || self.owning_function_result_call(declaration.initializer())
-                                || self.json_stringify_result(declaration.initializer())
-                                || self
-                                    .native_weak_reference_constructor(declaration.initializer())
-                                || self
-                                    .native_computed_symbol_result_call(declaration.initializer())
-                                || self.erased_regex_exec(declaration.initializer())
-                                || self.timer_optional_method_value(declaration.initializer()))
+                        let element = name.parent();
+                        let initializer = declaration.initializer();
+                        let mut storage = if self.reassigned.opened.contains(&element)
+                            || self
+                                .commonjs
+                                .native_declarations
+                                .contains(&declarations::Key::of(declaration))
+                            || (name == declaration.name()
+                                && !initializer.is_nil()
+                                && (self.inferred_nonnull_array_element(declaration)
+                                    || self.inferred_nonnull_array_removal(declaration)
+                                    || self
+                                        .is_proxy_new(primitives::primitive_source(initializer))
+                                    || self.native_dynamic_result_call(initializer)
+                                    || self.owning_function_result_call(initializer)
+                                    || self.json_stringify_result(initializer)
+                                    || self.native_weak_reference_constructor(initializer)
+                                    || self.native_computed_symbol_result_call(initializer)
+                                    || self.erased_regex_exec(initializer)
+                                    || self.timer_optional_method_value(initializer)))
                         {
                             Ok(Type::Dyn)
                         } else if let Some(symbol) = symbol_initializer {
                             Ok(symbol)
-                        } else if sequence {
+                        } else if sequence
+                            && element.parent() == declaration.name()
+                            && element.initializer().is_nil()
+                            && element.dot_dot_dot_token().is_nil()
+                        {
                             let position = declaration
                                 .name()
                                 .elements()
@@ -440,11 +451,22 @@ impl Lowerer<'_> {
                             let storage = if matches!(&storage, Ok(Type::Dyn) | Err(_))
                                 && let Some(planned) = planned_initializer_storage
                             {
-                                Ok(planned)
+                                Ok(match self.reassigned.cleared.get(&declaration).copied() {
+                                    Some(missing) => self.nullable_type(planned, missing),
+                                    None => planned,
+                                })
                             } else {
                                 storage
                             };
-                            if commonjs && storage.is_err() && !declaration.initializer().is_nil() {
+                            if storage.is_err()
+                                && name != declaration.name()
+                                && parameter_abi::is_javascript(declaration)
+                            {
+                                Ok(Type::Dyn)
+                            } else if commonjs
+                                && storage.is_err()
+                                && !declaration.initializer().is_nil()
+                            {
                                 let initializer = declaration.initializer();
                                 self.ty(initializer).or_else(|error| {
                                     // Checked CommonJS frequently exposes a heterogeneous
@@ -453,7 +475,8 @@ impl Lowerer<'_> {
                                     // The table itself still has a precise native container:
                                     // retain each entry as an owning JavaScript value rather
                                     // than rejecting the whole module during pre-inventory.
-                                    let fallback = match initializer.kind() {
+
+                                    match initializer.kind() {
                                         SyntaxKind::ArrayLiteralExpression => Ok(Type::Array {
                                             elem: Box::new(Type::Dyn),
                                         }),
@@ -463,8 +486,7 @@ impl Lowerer<'_> {
                                         // dynamic object ABI.
                                         SyntaxKind::ObjectLiteralExpression => Ok(Type::Dyn),
                                         _ => Err(error),
-                                    };
-                                    fallback
+                                    }
                                 })
                             } else {
                                 storage
@@ -475,11 +497,22 @@ impl Lowerer<'_> {
                         {
                             let mut assignments = Vec::new();
                             self.module_assignment_nodes(*file, symbol, &mut assignments);
+                            let erased_array =
+                                matches!(&storage, Ok(Type::Array { elem }) if **elem == Type::Dyn);
                             let mut arms = match storage.as_ref().unwrap().clone() {
                                 Type::Union { union_id } => self.unions[union_id].arms.clone(),
                                 ty => vec![ty],
                             };
                             for assignment in assignments {
+                                // A fresh literal takes the slot's element layout.
+                                // Adding its inferred number[] as a separate arm
+                                // would make a later unknown[] read check the wrong tag.
+                                if erased_array
+                                    && primitives::primitive_source(assignment).kind()
+                                        == SyntaxKind::ArrayLiteralExpression
+                                {
+                                    continue;
+                                }
                                 if let Ok(ty) = self.ty(assignment) {
                                     match ty {
                                         Type::Union { union_id } => {
@@ -499,7 +532,8 @@ impl Lowerer<'_> {
                             && declaration.type_().is_nil()
                             && parameter_abi::is_javascript(declaration)
                             && !declaration.initializer().is_nil()
-                            && declaration.initializer().kind() == SyntaxKind::ArrayLiteralExpression
+                            && declaration.initializer().kind()
+                                == SyntaxKind::ArrayLiteralExpression
                             && let Ok(Type::Array { elem }) = &storage
                             && let Type::Union { union_id } = elem.as_ref()
                             && self.unions[*union_id].arms.len() > 1
@@ -531,14 +565,28 @@ impl Lowerer<'_> {
                         }
                         if name == declaration.name()
                             && !declaration.initializer().is_nil()
-                            && (self.javascript_null_dictionary(declaration.initializer())
-                                || (parameter_abi::is_javascript(declaration) && self.standard_object(declaration.initializer()))
-                                || self.javascript_prototype_value_candidate(declaration.initializer())
+                            && (self.javascript_prototype_literal(declaration.initializer())
+                                || (parameter_abi::is_javascript(declaration)
+                                    && self.standard_object(declaration.initializer()))
+                                || self.javascript_prototype_value_candidate(
+                                    declaration.initializer(),
+                                )
                                 || self.dynamic_callable_initializer(declaration.initializer()))
                         {
                             storage = Ok(Type::Dyn);
                         }
                         if let Ok(mut ty) = storage {
+                            if name == declaration.name()
+                                && !declaration.initializer().is_nil()
+                                && declaration.initializer().kind() == SyntaxKind::NewExpression
+                                && parameter_abi::is_javascript(declaration)
+                                && matches!(&ty, Type::Object { class_name } if self.class_may_replace_instance(class_name))
+                            {
+                                ty = Type::Dyn;
+                                self.native_dynamic_values.insert(symbol);
+                                self.var_types.insert(symbol, Type::Dyn);
+                                self.module_vars.insert(symbol, Type::Dyn);
+                            }
                             if dynamic_binding || sequence {
                                 self.var_types.insert(symbol, ty.clone());
                                 self.var_defined.remove(&symbol);

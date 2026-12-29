@@ -7,6 +7,20 @@ fn events_specifier(node: Node) -> bool {
     node.kind() == SyntaxKind::StringLiteral && matches!(node.text(), "events" | "node:events")
 }
 
+/// `require("events")`
+fn required_events(initializer: Node) -> bool {
+    !initializer.is_nil()
+        && initializer.kind() == SyntaxKind::CallExpression
+        && initializer.expression().kind() == SyntaxKind::Identifier
+        && initializer.expression().text() == "require"
+        && initializer.arguments().len() == 1
+        && initializer
+            .arguments()
+            .into_iter()
+            .next()
+            .is_some_and(events_specifier)
+}
+
 impl Lowerer<'_> {
     pub(in crate::frontend) fn demand_event_emitter_extension_method(
         &mut self,
@@ -27,15 +41,8 @@ impl Lowerer<'_> {
         }
         let name = member.name().text();
         let methods = (0..self.classes.definitions.len())
-            .filter(|index| {
-                self.classes
-                    .subclass(&self.classes.definitions[*index].name, CLASS)
-            })
-            .filter_map(|index| {
-                self.classes
-                    .method(index, name)
-                    .map(|(owner, method)| (owner, method))
-            })
+            .filter(|index| self.classes.subclass_at(*index, CLASS))
+            .filter_map(|index| self.classes.method(index, name))
             .collect::<Vec<_>>();
         let mut seen = std::collections::HashSet::new();
         for (owner, method) in methods {
@@ -103,7 +110,7 @@ impl Lowerer<'_> {
                             arguments[0],
                         )?,
                     };
-                    let event = self.expected_expression(arguments[1], Type::String)?;
+                    let event = self.expected_expression(arguments[1], Type::Dyn)?;
                     let callback = self.expression(arguments[2])?;
                     let callback = self.coerce(callback, Type::Dyn, arguments[2])?;
                     return Ok(Some(Expr::LibCall {
@@ -119,7 +126,7 @@ impl Lowerer<'_> {
             return Ok(None);
         }
         let receiver = member.expression();
-        if self.net_socket_type(receiver) || self.dgram_socket_type(receiver) {
+        if self.native_network_event_target(receiver) {
             return Ok(None);
         }
         let represented = if matches!(
@@ -161,7 +168,8 @@ impl Lowerer<'_> {
             } else {
                 Some(index)
             };
-            if start.is_some_and(|start| self.classes.method(start, member.name().text()).is_some()) {
+            if start.is_some_and(|start| self.classes.method(start, member.name().text()).is_some())
+            {
                 return Ok(None);
             }
         }
@@ -213,7 +221,7 @@ impl Lowerer<'_> {
         } else {
             owner
         };
-        let event = self.expected_expression(arguments[0], Type::String)?;
+        let event = self.expected_expression(arguments[0], Type::Dyn)?;
         if spread_emit {
             let payloads = self.array_spread_elements(
                 node,
@@ -252,6 +260,17 @@ impl Lowerer<'_> {
             return false;
         }
         let info = self.checker.sym(SymbolId(symbol));
+        // `var Events = require("events")` binds the class to any name, in a
+        // module body or in the function a bundler wraps around it.
+        if info.declarations.iter().any(|declaration| {
+            !declaration.is_nil()
+                && declaration.kind() == SyntaxKind::VariableDeclaration
+                && declaration.name().kind() == SyntaxKind::Identifier
+                && parameter_abi::is_javascript(*declaration)
+                && required_events(declaration.initializer())
+        }) {
+            return true;
+        }
         if info.name.as_ref() != "EventEmitter" {
             return false;
         }
@@ -277,16 +296,7 @@ impl Lowerer<'_> {
                         && declaration.parent().parent().parent().kind()
                             == SyntaxKind::SourceFile =>
                 {
-                    let initializer = declaration.initializer();
-                    initializer.kind() == SyntaxKind::CallExpression
-                        && initializer.expression().kind() == SyntaxKind::Identifier
-                        && initializer.expression().text() == "require"
-                        && initializer.arguments().len() == 1
-                        && initializer
-                            .arguments()
-                            .into_iter()
-                            .next()
-                            .is_some_and(events_specifier)
+                    required_events(declaration.initializer())
                 }
                 SyntaxKind::ImportSpecifier
                     if declaration.property_name_or_name().text() == "EventEmitter" =>
@@ -336,6 +346,7 @@ impl Lowerer<'_> {
             fields: vec![],
             captures: vec![],
             methods: vec![],
+            static_names: vec![],
             method_names: vec![],
             symbol_methods: vec![],
             symbol_brand: None,

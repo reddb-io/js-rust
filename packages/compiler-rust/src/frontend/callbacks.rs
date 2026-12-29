@@ -4,6 +4,10 @@ use source_frontend::prelude::SignatureKind;
 
 mod static_copies;
 
+/// The binding key of a class member's receiver for its closures; checker
+/// symbols are allocated upward from one.
+const MEMBER_RECEIVER: u32 = u32::MAX;
+
 impl Lowerer<'_> {
     // Namespace calls may omit the receiver only if every possible target
     // ignores it. The native stack capture helper takes arguments only.
@@ -16,7 +20,8 @@ impl Lowerer<'_> {
                     && self.receiver_free_initializer(value.when_false())
             }
             SyntaxKind::PropertyAccessExpression => {
-                self.error_capture_stack_trace_member(value) || self.receiver_free_static_copy(value)
+                self.error_capture_stack_trace_member(value)
+                    || self.receiver_free_static_copy(value)
             }
             SyntaxKind::CallExpression => {
                 // An immutable factory like `const make = x => y => ...`
@@ -236,7 +241,7 @@ impl Lowerer<'_> {
                 let symbol = lowerer.symbol(receiver);
                 if (member == "stringify" && lowerer.primitive_symbol(symbol, "JSON", None))
                     || (member == "isArray" && lowerer.primitive_symbol(symbol, "Array", None))
-                    || (matches!(member.as_ref(), "from" | "byteLength" | "isBuffer")
+                    || (matches!(member, "from" | "byteLength" | "isBuffer")
                         && lowerer.standard_buffer_value(receiver))
                 {
                     return true;
@@ -355,88 +360,9 @@ impl Lowerer<'_> {
         visit(self, callback.body(), &aliases_seen, callback.body())
     }
 
+    /// Whether no write can change `symbol` once `closure` captured it: none
+    /// follows it in the enclosing function and none is in a nested function.
     fn capture_entry_fact_stable(&mut self, closure: Node, symbol: u32) -> bool {
-        fn assignment_target(lowerer: &mut Lowerer<'_>, node: Node, symbol: u32) -> bool {
-            if node.is_nil() {
-                return false;
-            }
-            if node.kind() == SyntaxKind::Identifier {
-                return lowerer.symbol(node) == symbol;
-            }
-            if matches!(
-                node.kind(),
-                SyntaxKind::ArrayLiteralExpression
-                    | SyntaxKind::ObjectLiteralExpression
-                    | SyntaxKind::ArrayBindingPattern
-                    | SyntaxKind::ObjectBindingPattern
-            ) {
-                let mut found = false;
-                node.for_each_child(&mut |child| {
-                    found = found || assignment_target(lowerer, child, symbol);
-                    found
-                });
-                return found;
-            }
-            false
-        }
-
-        fn writes_after_capture(
-            lowerer: &mut Lowerer<'_>,
-            node: Node,
-            closure: Node,
-            symbol: u32,
-            inside_nested: bool,
-        ) -> bool {
-            let inside_nested = inside_nested
-                || matches!(
-                    node.kind(),
-                    SyntaxKind::FunctionDeclaration
-                        | SyntaxKind::FunctionExpression
-                        | SyntaxKind::ArrowFunction
-                        | SyntaxKind::MethodDeclaration
-                );
-            let relevant = inside_nested || node.pos() >= closure.pos();
-            if relevant {
-                if node.kind() == SyntaxKind::BinaryExpression
-                    && (node.operator_token().kind() == SyntaxKind::EqualsToken
-                        || updates::compound_operator(node.operator_token().kind()).is_some()
-                        || matches!(
-                            node.operator_token().kind(),
-                            SyntaxKind::QuestionQuestionEqualsToken
-                                | SyntaxKind::BarBarEqualsToken
-                                | SyntaxKind::AmpersandAmpersandEqualsToken
-                        ))
-                    && assignment_target(lowerer, node.left(), symbol)
-                {
-                    return true;
-                }
-                if matches!(
-                    node.kind(),
-                    SyntaxKind::PrefixUnaryExpression | SyntaxKind::PostfixUnaryExpression
-                ) && matches!(
-                    node.operator(),
-                    SyntaxKind::PlusPlusToken | SyntaxKind::MinusMinusToken
-                ) && assignment_target(lowerer, node.operand(), symbol)
-                {
-                    return true;
-                }
-                if matches!(
-                    node.kind(),
-                    SyntaxKind::ForInStatement | SyntaxKind::ForOfStatement
-                ) && assignment_target(lowerer, node.initializer(), symbol)
-                {
-                    return true;
-                }
-            }
-            let mut found = false;
-            node.for_each_child(&mut |child| {
-                found =
-                    found || writes_after_capture(lowerer, child, closure, symbol, inside_nested);
-                found
-            });
-            found
-        }
-
         let mut owner = closure.parent();
         while !owner.is_nil()
             && !matches!(
@@ -450,9 +376,26 @@ impl Lowerer<'_> {
         {
             owner = owner.parent();
         }
-        !owner.is_nil()
-            && !owner.body().is_nil()
-            && !writes_after_capture(self, owner.body(), closure, symbol, false)
+        if owner.is_nil() || owner.body().is_nil() {
+            return false;
+        }
+        let body = owner.body();
+        self.symbol_writes(body, symbol).into_iter().all(|write| {
+            let mut scope = write.node;
+            while scope != body && !scope.is_nil() {
+                if matches!(
+                    scope.kind(),
+                    SyntaxKind::FunctionDeclaration
+                        | SyntaxKind::FunctionExpression
+                        | SyntaxKind::ArrowFunction
+                        | SyntaxKind::MethodDeclaration
+                ) {
+                    return false;
+                }
+                scope = scope.parent();
+            }
+            write.node.pos() < closure.pos()
+        })
     }
 
     fn parametric_callback_argument(&mut self, node: Node) -> bool {
@@ -629,7 +572,7 @@ impl Lowerer<'_> {
             return Some(ty);
         }
         if self.standard_console_type(id) {
-            return Some(console::text_sink_type());
+            return Some(console::sink_type());
         }
         let signatures = self.checker.get_signatures_of_type(id, SignatureKind::CALL);
         if signatures.len() != 1 {
@@ -690,7 +633,7 @@ impl Lowerer<'_> {
                 }) {
                     return None;
                 }
-                let elements = self.checker.get_type_arguments(id).to_vec();
+                let elements = self.generic_arguments(id);
                 for (source, flag) in elements.into_iter().zip(flags) {
                     let mut ty = self.type_id(source)?;
                     if flag.intersects(source_frontend::flags::ElementFlags::OPTIONAL) {
@@ -875,6 +818,232 @@ impl Lowerer<'_> {
         })
     }
 
+    /// Records a capture the current class member reads through its class,
+    /// and makes the receiver visible to the member's closures.
+    pub(super) fn note_member_capture(
+        &mut self,
+        symbol: u32,
+        receiver: &Local,
+        index: usize,
+        owner: &str,
+        r#type: &Type,
+    ) {
+        if !matches!(receiver.r#type, Type::Object { .. } | Type::Classval { .. }) {
+            return;
+        }
+        let reassignable = self.reassignable_binding(symbol);
+        self.bindings.insert(MEMBER_RECEIVER, receiver.clone());
+        self.member_captures.insert(
+            symbol,
+            (index, owner.to_owned(), r#type.clone(), reassignable),
+        );
+    }
+
+    /// A parameter or a variable that is not `const`.
+    pub(super) fn reassignable_binding(&self, symbol: u32) -> bool {
+        let mut declaration = self
+            .checker
+            .sym(source_frontend::prelude::SymbolId(symbol))
+            .value_declaration;
+        !declaration.is_nil()
+            && match declaration.kind() {
+                SyntaxKind::Parameter => true,
+                SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement => {
+                    while !declaration.is_nil()
+                        && declaration.kind() != SyntaxKind::VariableDeclarationList
+                    {
+                        declaration = declaration.parent();
+                    }
+                    declaration.is_nil() || !declaration.flags().intersects(NodeFlags::CONST)
+                }
+                _ => false,
+            }
+    }
+
+    /// A class member shares the bindings its class captured with every other
+    /// holder. A member that assigns one, or that can be suspended while one
+    /// changes, reads and writes it through the class at each use. Another
+    /// member keeps the declaration, which the emitter expands at each use.
+    pub(super) fn share_member_captures(
+        &mut self,
+        body: &mut Vec<Stmt>,
+        resumable: bool,
+        node: Node,
+    ) {
+        let Some(receiver) = self.bindings.get(&MEMBER_RECEIVER).cloned() else {
+            return;
+        };
+        let mut nested = HashSet::new();
+        Function::visit_body(body, &mut |value| {
+            if let Expr::Closure { captures, .. } = value {
+                nested.extend(captures.iter().cloned());
+            }
+        });
+        let loc = self.loc(node);
+        let captures = self
+            .member_captures
+            .iter()
+            .filter(|(_, (.., reassignable))| *reassignable)
+            .filter_map(|(symbol, (index, owner, r#type, _))| {
+                let local = self.bindings.get(symbol)?;
+                (local.r#type == *r#type && !nested.contains(&local.id))
+                    .then(|| (local.id.clone(), *index, owner.clone(), r#type.clone()))
+            })
+            .collect::<Vec<_>>();
+        for (id, index, owner, r#type) in captures {
+            if let Some(local) = self.locals.iter_mut().find(|local| local.id == id) {
+                local.boxed = false;
+                local.mutable = false;
+            }
+            if !resumable && !ir::walk_mut::assigns_local(body, &id) {
+                continue;
+            }
+            body.retain(
+                |statement| !matches!(statement, Stmt::VarDecl { local_id, .. } if *local_id == id),
+            );
+            let access = |name: &str, value: Option<Expr>| Expr::LibCall {
+                r#fn: name.into(),
+                args: [
+                    Expr::VarRef {
+                        local_id: receiver.id.clone(),
+                        r#type: receiver.r#type.clone(),
+                        loc: loc.clone(),
+                    },
+                    Expr::NumLit {
+                        value: index as f64,
+                        spelling: None,
+                        r#type: Type::F64,
+                        loc: loc.clone(),
+                    },
+                    Expr::StrLit {
+                        value: owner.clone(),
+                        r#type: Type::String,
+                        loc: loc.clone(),
+                    },
+                ]
+                .into_iter()
+                .chain(value)
+                .collect(),
+                r#type: r#type.clone(),
+                loc: loc.clone(),
+            };
+            ir::walk_mut::replace_local(body, &id, &access("class.capture", None), &|value| {
+                access("class.captureSet", Some(value))
+            });
+        }
+    }
+
+    /// A class keeps its lexical bindings, not their values at definition
+    /// time: a `var` assigned after the class is still visible to its methods.
+    /// Like a closure capture, the binding therefore lives in a cell.
+    pub(super) fn box_class_capture(&mut self, symbol: u32, capture: &Expr) {
+        // A member already reads its own class captures through the class;
+        // a cell would freeze the value it had on entry.
+        if self.bindings.contains_key(&MEMBER_RECEIVER)
+            && self.member_captures.contains_key(&symbol)
+        {
+            return;
+        }
+        let mut source = capture;
+        while let Expr::UnionNarrow { value, .. }
+        | Expr::DynFrom { value, .. }
+        | Expr::DynCheck { value, .. }
+        | Expr::UnionWrap { value, .. }
+        | Expr::UnionProject { value, .. } = source
+        {
+            source = value;
+        }
+        let Expr::VarRef { local_id, .. } = source else {
+            return;
+        };
+        for local in self.locals.iter_mut().chain(self.bindings.values_mut()) {
+            if &local.id == local_id {
+                local.boxed = true;
+            }
+        }
+    }
+
+    /// A closure inside a class member must not copy the member's view of a
+    /// binding that can still change. It captures the receiver instead and
+    /// reads the binding through the class, as the member does.
+    fn read_member_captures_live(
+        &mut self,
+        body: &mut Vec<Stmt>,
+        resumable: bool,
+        node: Node,
+    ) -> Result<(), String> {
+        // Only a closure lexically inside a member sees its receiver.
+        if !self
+            .outer
+            .iter()
+            .any(|scope| scope.contains_key(&MEMBER_RECEIVER))
+        {
+            return Ok(());
+        }
+        let mut nested = HashSet::new();
+        Function::visit_body(body, &mut |value| {
+            if let Expr::Closure { captures, .. } = value {
+                nested.extend(captures.iter().cloned());
+            }
+        });
+        let live = self
+            .captures
+            .iter()
+            .filter_map(|(symbol, param)| {
+                let (index, owner, r#type, reassignable) = self.member_captures.get(symbol)?;
+                (*reassignable && param.r#type == *r#type && !nested.contains(&param.local_id))
+                    .then(|| {
+                        (
+                            param.local_id.clone(),
+                            *index,
+                            owner.clone(),
+                            r#type.clone(),
+                        )
+                    })
+            })
+            .collect::<Vec<_>>();
+        if live.is_empty() {
+            return Ok(());
+        }
+        let receiver = self.resolve_binding(MEMBER_RECEIVER, node)?;
+        self.captures
+            .retain(|(_, param)| !live.iter().any(|(id, ..)| *id == param.local_id));
+        let loc = self.loc(node);
+        let reads = live
+            .into_iter()
+            .map(|(local_id, index, owner, r#type)| Stmt::VarDecl {
+                local_id,
+                init: Expr::LibCall {
+                    r#fn: "class.capture".into(),
+                    args: vec![
+                        Expr::VarRef {
+                            local_id: receiver.id.clone(),
+                            r#type: receiver.r#type.clone(),
+                            loc: loc.clone(),
+                        },
+                        Expr::NumLit {
+                            value: index as f64,
+                            spelling: None,
+                            r#type: Type::F64,
+                            loc: loc.clone(),
+                        },
+                        Expr::StrLit {
+                            value: owner,
+                            r#type: Type::String,
+                            loc: loc.clone(),
+                        },
+                    ],
+                    r#type,
+                    loc: loc.clone(),
+                },
+                loc: loc.clone(),
+            })
+            .collect::<Vec<_>>();
+        body.splice(0..0, reads);
+        self.share_member_captures(body, resumable, node);
+        Ok(())
+    }
+
     pub(super) fn resolve_binding(&mut self, symbol: u32, node: Node) -> Result<Local, String> {
         if let Some(local) = self.bindings.get(&symbol) {
             return Ok(local.clone());
@@ -957,6 +1126,32 @@ impl Lowerer<'_> {
         Ok(local)
     }
 
+    /// The signature of a JavaScript function without a representable type:
+    /// it takes and returns erased values.
+    fn erased_declaration_type(node: Node) -> Type {
+        let parameters = node.parameters().into_iter().collect::<Vec<_>>();
+        let rest = parameters
+            .last()
+            .is_some_and(|parameter| !parameter.dot_dot_dot_token().is_nil());
+        let params = parameters
+            .iter()
+            .map(|parameter| {
+                if parameter.dot_dot_dot_token().is_nil() {
+                    Type::Dyn
+                } else {
+                    Type::Array {
+                        elem: Box::new(Type::Dyn),
+                    }
+                }
+            })
+            .collect();
+        Type::Func {
+            rest,
+            params,
+            ret: Box::new(Type::Dyn),
+        }
+    }
+
     pub(super) fn local_function_declaration(&mut self, node: Node) -> Result<Vec<Stmt>, String> {
         let name = node.name();
         if name.is_nil() || name.kind() != SyntaxKind::Identifier {
@@ -970,9 +1165,14 @@ impl Lowerer<'_> {
             return Ok(Vec::new());
         }
         let mut prefix = Vec::new();
-        if !self.recursive_functions.contains_key(&symbol)
-            && self.closure_mentions(node.body(), symbol)
-        {
+        // A body that is lowered again starts without the cell its first
+        // lowering declared.
+        let declared = self.recursive_functions.contains_key(&symbol)
+            && self
+                .bindings
+                .get(&symbol)
+                .is_some_and(|local| local.r#type == Type::Dyn && local.boxed);
+        if !declared && self.closure_mentions(node.body(), symbol) {
             let mut ty = self.storage_type(name)?;
             // `function Codegen(line) { body.push(line); return Codegen; }`
             // (@protobufjs/codegen) has a self-referential type: a
@@ -980,27 +1180,7 @@ impl Lowerer<'_> {
             if parameter_abi::is_javascript(node)
                 && (!matches!(ty, Type::Func { .. }) || self.dynamic_erasure_reason(&ty).is_some())
             {
-                let parameters = node.parameters().into_iter().collect::<Vec<_>>();
-                let rest = parameters
-                    .last()
-                    .is_some_and(|parameter| !parameter.dot_dot_dot_token().is_nil());
-                let params = parameters
-                    .iter()
-                    .map(|parameter| {
-                        if parameter.dot_dot_dot_token().is_nil() {
-                            Type::Dyn
-                        } else {
-                            Type::Array {
-                                elem: Box::new(Type::Dyn),
-                            }
-                        }
-                    })
-                    .collect();
-                ty = Type::Func {
-                    rest,
-                    params,
-                    ret: Box::new(Type::Dyn),
-                };
+                ty = Self::erased_declaration_type(node);
             }
             if !matches!(ty, Type::Func { .. }) || self.dynamic_erasure_reason(&ty).is_some() {
                 return Err(self.refuse(
@@ -1050,7 +1230,12 @@ impl Lowerer<'_> {
             });
             return Ok(prefix);
         }
-        let ty = self.storage_type(name)?;
+        let mut ty = self.storage_type(name)?;
+        // A result that only a browser has (`window.localStorage` in one
+        // branch) leaves a JavaScript function without a typed signature.
+        if !matches!(ty, Type::Func { .. }) && parameter_abi::is_javascript(node) {
+            ty = Self::erased_declaration_type(node);
+        }
         if !matches!(ty, Type::Func { .. }) {
             return Err(self.refuse(
                 node,
@@ -1076,7 +1261,7 @@ impl Lowerer<'_> {
 
     pub(super) fn closure(&mut self, node: Node, expected: Option<Type>) -> Result<Expr, String> {
         let erased = matches!(expected, None | Some(Type::Dyn));
-        let checkpoint = erased.then(|| self.diagnostic_checkpoint());
+        let checkpoint = erased.then(|| self.scope_checkpoint());
         // The callable metadata describes the default prototype. Its owning
         // property store materializes it only on a read or construction.
         match self.closure_value(node, expected) {
@@ -1193,14 +1378,9 @@ impl Lowerer<'_> {
         let generator_return = if is_generator {
             let signature = self.checker.get_signature_from_declaration(node);
             let checker_return = self.checker.get_return_type_of_signature(signature);
-            let generator =
-                self.generator_type(checker_return)
-                    .unwrap_or_else(|| Type::Generator {
-                        r#async: node.modifier_flags().intersects(ModifierFlags::ASYNC),
-                        yield_type: Box::new(Type::Dyn),
-                        return_type: Box::new(Type::Void),
-                        next_type: Box::new(Type::Dyn),
-                    });
+            let generator = self
+                .generator_type(checker_return)
+                .unwrap_or_else(|| Self::unknown_generator(node));
             if let Some(Type::Func { params, rest, .. }) = inferred_callable.clone() {
                 inferred_callable = Some(Type::Func {
                     params,
@@ -1250,15 +1430,22 @@ impl Lowerer<'_> {
             requested.clone()
         };
         if parameter_abi::is_javascript(node)
-            && let Type::Func { params, rest: false, .. } = &mut implementation_requested
+            && let Type::Func {
+                params,
+                rest: false,
+                ..
+            } = &mut implementation_requested
         {
             // Keep omitted arguments observable in the body even when a
             // contextual callable view was cached before absence planning.
             for (parameter, slot) in receivers::parameters(node).into_iter().zip(params) {
                 let symbol = self.parameter_symbol(parameter);
-                if symbol != 0 && (self.js_absence_parameters.contains(&symbol)
-                    || (matches!(slot, Type::Array { .. }) && self.guards_array_argument(parameter, symbol)))
-                    && parameter.initializer().is_nil() && !self.optional_storage(slot)
+                if symbol != 0
+                    && (self.js_absence_parameters.contains(&symbol)
+                        || (matches!(slot, Type::Array { .. })
+                            && self.guards_array_argument(parameter, symbol)))
+                    && parameter.initializer().is_nil()
+                    && !self.optional_storage(slot)
                 {
                     *slot = Type::Dyn;
                 }
@@ -1279,7 +1466,8 @@ impl Lowerer<'_> {
             && !matches!(**ret, Type::Dyn | Type::Void | Type::Undefined)
             && (self.function_may_return_absent(node)
                 || self.function_absence_kinds(node).0
-                || (**ret == Type::Bool && self.returns_dynamic_operand(node)))
+                || (**ret == Type::Bool && self.returns_dynamic_operand(node))
+                || self.returns_rebound_collection(node))
         {
             // Unchecked JavaScript may install a callback into a narrower
             // JSDoc slot while still returning `undefined` by falling through.
@@ -1421,7 +1609,9 @@ impl Lowerer<'_> {
         // Forwarding a decorated factory through a closure must preserve
         // the same return ABI as calling it directly. A contextual JSDoc
         // class describes the public surface, not the callable's layout.
-        if parameter_abi::is_javascript(node) && !is_async && !is_generator
+        if parameter_abi::is_javascript(node)
+            && !is_async
+            && !is_generator
             && let Type::Func { ret, .. } = &mut ty
             && matches!(**ret, Type::Object { .. })
         {
@@ -1431,14 +1621,21 @@ impl Lowerer<'_> {
             } else {
                 returns.push(node.body());
             }
-            if returns.into_iter().any(|value| !value.is_nil() && self.owning_function_result_call(value)) {
+            if returns
+                .into_iter()
+                .any(|value| !value.is_nil() && self.owning_function_result_call(value))
+            {
                 **ret = Type::Dyn;
             }
         }
         // A contextual function view (e.g. an object literal property)
         // must not narrow the JS implementation back to its JSDoc string.
         if parameter_abi::is_javascript(node)
-            && let Type::Func { params, rest: false, .. } = &mut ty
+            && let Type::Func {
+                params,
+                rest: false,
+                ..
+            } = &mut ty
         {
             for (param, slot) in receivers::parameters(node).iter().zip(params) {
                 if *slot == Type::String && param.name().kind() == SyntaxKind::Identifier {
@@ -1583,7 +1780,9 @@ impl Lowerer<'_> {
                 // Keep checking record views, including records inside arrays.
                 if parameter.name().kind() == SyntaxKind::Identifier
                     && match self.ty(parameter.name()) {
-                        Ok(Type::Dyn | Type::String | Type::F64 | Type::Bool | Type::Bigint) => true,
+                        Ok(Type::Dyn | Type::String | Type::F64 | Type::Bool | Type::Bigint) => {
+                            true
+                        }
                         Ok(Type::Array { elem }) => {
                             matches!(*elem, Type::String | Type::Bool | Type::F64)
                         }
@@ -1625,11 +1824,6 @@ impl Lowerer<'_> {
             {
                 return Err(self.refuse(param, "callback parameter form is not ported"));
             }
-            if param.name().kind() == SyntaxKind::ObjectBindingPattern {
-                self.validate_object_parameter(param)?;
-            } else if param.name().kind() == SyntaxKind::ArrayBindingPattern {
-                self.validate_array_parameter(param)?;
-            }
         }
         let name = format!("lambda{}", self.next_closure);
         self.next_closure += 1;
@@ -1664,206 +1858,242 @@ impl Lowerer<'_> {
             })
             .collect();
         let mut captured_scope = saved_bindings.clone();
-        for (symbol, local) in &mut captured_scope {
-            if local.r#type == Type::Caught {
-                *local = self
-                    .caught_aliases
-                    .get(symbol)
-                    .expect("catch snapshot")
-                    .clone();
-            }
+        let caught = captured_scope
+            .iter()
+            .filter(|(_, local)| local.r#type == Type::Caught)
+            .map(|(symbol, _)| *symbol)
+            .collect::<Vec<_>>();
+        for symbol in caught {
+            let alias = self
+                .caught_aliases
+                .get(&symbol)
+                .expect("catch snapshot")
+                .clone();
+            captured_scope.insert(symbol, alias);
         }
         self.outer.push(captured_scope);
-        if node.body().kind() == SyntaxKind::Block {
-            self.plan_function_local_storage(node)?;
-        }
-        let nodes = parameters;
-        let mut params = Vec::new();
-        let mut body = Vec::new();
-        let lexical_this =
-            if node.kind() == SyntaxKind::ArrowFunction && receivers::reads_this(node) {
-                if let Some(source) = &saved_this {
-                    let local = Local {
-                        id: "lexical_this".into(),
-                        name: "lexical this".into(),
-                        r#type: source.r#type.clone(),
-                        mutable: false,
-                        boxed: true,
-                    };
-                    self.locals.push(local.clone());
-                    self.instance_this = Some(local.clone());
-                    Some((
-                        source.clone(),
-                        Param {
-                            local_id: local.id,
-                            name: local.name,
-                            r#type: local.r#type,
-                        },
-                    ))
-                } else if self.static_initializer_this(node).is_some() {
-                    None
+        let loc = self.loc(node);
+        let lower_body = || -> Result<_, String> {
+            if node.body().kind() == SyntaxKind::Block {
+                self.plan_function_local_storage(node)?;
+            }
+            let nodes = parameters;
+            let mut params = Vec::new();
+            let mut body = Vec::new();
+            let lexical_this =
+                if node.kind() == SyntaxKind::ArrowFunction && receivers::reads_this(node) {
+                    if let Some(source) = &saved_this {
+                        let local = Local {
+                            id: "lexical_this".into(),
+                            name: "lexical this".into(),
+                            r#type: source.r#type.clone(),
+                            mutable: false,
+                            boxed: true,
+                        };
+                        self.locals.push(local.clone());
+                        self.instance_this = Some(local.clone());
+                        Some((
+                            source.clone(),
+                            Param {
+                                local_id: local.id,
+                                name: local.name,
+                                r#type: local.r#type,
+                            },
+                        ))
+                    } else if self.static_initializer_this(node).is_some() {
+                        None
+                    } else {
+                        body.extend(self.initialize_module_arrow_receiver(node)?);
+                        None
+                    }
                 } else {
-                    body.extend(self.initialize_module_arrow_receiver(node)?);
+                    if node.kind() != SyntaxKind::ArrowFunction {
+                        body.extend(self.initialize_receiver(node)?);
+                    }
                     None
-                }
-            } else {
-                if node.kind() != SyntaxKind::ArrowFunction {
-                    body.extend(self.initialize_receiver(node)?);
-                }
-                None
-            };
-        if fixed_rest_pattern {
-            let elements = nodes[0].name().elements();
-            for (index, ty) in types.iter().enumerate() {
-                let param = Param {
-                    local_id: format!("p{index}"),
-                    name: (index < elements.len())
+                };
+            if fixed_rest_pattern {
+                let elements = nodes[0].name().elements();
+                for (index, ty) in types.iter().enumerate() {
+                    let param = Param {
+                        local_id: format!("p{index}"),
+                        name: (index < elements.len())
+                            .then(|| elements.get(index))
+                            .filter(|element| !bindings::omitted(*element))
+                            .map(|element| element.name().text().to_string())
+                            .unwrap_or_else(|| format!("ignored{index}")),
+                        r#type: ty.clone(),
+                    };
+                    if let Some(element) = (index < elements.len())
                         .then(|| elements.get(index))
                         .filter(|element| !bindings::omitted(*element))
-                        .map(|element| element.name().text().to_string())
-                        .unwrap_or_else(|| format!("ignored{index}")),
+                    {
+                        body.extend(self.bind_parameter(Some(element), &param)?);
+                    } else {
+                        body.extend(self.bind_parameter(None, &param)?);
+                    }
+                    params.push(param);
+                }
+            }
+            for (index, ty) in types
+                .iter()
+                .enumerate()
+                .filter(|_| !unpack_rest && !fixed_rest_pattern)
+            {
+                let name = nodes
+                    .get(index)
+                    .map(|n| {
+                        if n.name().kind() == SyntaxKind::Identifier {
+                            n.name().text().to_string()
+                        } else {
+                            format!("binding{index}")
+                        }
+                    })
+                    .unwrap_or_else(|| format!("ignored{index}"));
+                let param = Param {
+                    local_id: format!("p{index}"),
+                    name,
                     r#type: ty.clone(),
                 };
-                if let Some(element) = (index < elements.len())
-                    .then(|| elements.get(index))
-                    .filter(|element| !bindings::omitted(*element))
-                {
-                    body.extend(self.bind_parameter(Some(element), &param)?);
-                } else {
-                    body.extend(self.bind_parameter(None, &param)?);
-                }
+                body.extend(self.bind_parameter(nodes.get(index).copied(), &param)?);
                 params.push(param);
             }
-        }
-        for (index, ty) in types
-            .iter()
-            .enumerate()
-            .filter(|_| !unpack_rest && !fixed_rest_pattern)
-        {
-            let name = nodes
-                .get(index)
-                .map(|n| {
-                    if n.name().kind() == SyntaxKind::Identifier {
-                        n.name().text().to_string()
-                    } else {
-                        format!("binding{index}")
+            if unpack_rest {
+                let incoming = Param {
+                    local_id: "p0".into(),
+                    name: "arguments".into(),
+                    r#type: types[0].clone(),
+                };
+                body.extend(self.bind_parameter(None, &incoming)?);
+                if node.kind() != SyntaxKind::ArrowFunction
+                    && let Some(arguments) = parameters::arguments_reference(node)
+                {
+                    let symbol = self.symbol(arguments);
+                    if symbol != 0 {
+                        let local = self
+                            .locals
+                            .last()
+                            .expect("arguments transport local")
+                            .clone();
+                        self.bindings.insert(symbol, local);
                     }
-                })
-                .unwrap_or_else(|| format!("ignored{index}"));
-            let param = Param {
-                local_id: format!("p{index}"),
-                name,
-                r#type: ty.clone(),
-            };
-            body.extend(self.bind_parameter(nodes.get(index).copied(), &param)?);
-            params.push(param);
-        }
-        if unpack_rest {
-            let incoming = Param {
-                local_id: "p0".into(),
-                name: "arguments".into(),
-                r#type: types[0].clone(),
-            };
-            body.extend(self.bind_parameter(None, &incoming)?);
-            if node.kind() != SyntaxKind::ArrowFunction
-                && let Some(arguments) = parameters::arguments_reference(node)
+                }
+                body.extend(self.bind_erased_rest_formals(&nodes, &incoming)?);
+                params.push(incoming);
+            }
+            if node.body().kind() == SyntaxKind::Block {
+                body.extend(self.hoist_local_vars(node.body())?);
+                body.extend(self.hoist_forward_closures(node.body())?);
+            }
+            body.extend(if node.body().kind() == SyntaxKind::Block {
+                self.statements(node.body().statements())?
+            } else if is_async
+                && let Some(value) = self.terminal_nullish_await(node.body(), &body_return)?
             {
-                let symbol = self.symbol(arguments);
-                if symbol != 0 {
-                    let local = self
-                        .locals
-                        .last()
-                        .expect("arguments transport local")
-                        .clone();
-                    self.bindings.insert(symbol, local);
+                vec![Stmt::Return {
+                    value: Some(value),
+                    loc: self.loc(node.body()),
+                }]
+            } else if is_async && node.body().kind() == SyntaxKind::AwaitExpression {
+                vec![Stmt::Return {
+                    value: Some(self.terminal_await(node.body(), &body_return)?),
+                    loc: self.loc(node.body()),
+                }]
+            } else if body_return == Type::Void
+                && !(is_async
+                    && matches!(
+                        self.ty(node.body()),
+                        Ok(Type::Promise { .. } | Type::Dyn | Type::Union { .. })
+                    ))
+            {
+                vec![
+                    Stmt::Expression {
+                        expr: self.expression(node.body())?,
+                        loc: self.loc(node.body()),
+                    },
+                    Stmt::Return {
+                        value: None,
+                        loc: loc.clone(),
+                    },
+                ]
+            } else if is_async && body_return == Type::Void {
+                let value = self.expression(node.body())?;
+                let value = self.coerce(value, Type::Dyn, node.body())?;
+                vec![Stmt::Return {
+                    value: Some(self.returned_promise(value, &body_return, node.body())),
+                    loc: self.loc(node.body()),
+                }]
+            } else if is_async && matches!(self.ty(node.body()), Ok(Type::Promise { .. })) {
+                let promise = self.expected_expression(
+                    node.body(),
+                    Type::Promise {
+                        inner: Box::new(body_return.clone()),
+                    },
+                )?;
+                let Type::Promise { inner } = promise.ty() else {
+                    unreachable!("contextual async callback Promise")
+                };
+                if *inner != body_return && *inner != Type::Dyn && body_return != Type::Dyn {
+                    return Err(self.refuse(
+                        node.body(),
+                        "async callback Promise payload differs from its native result",
+                    ));
+                }
+                vec![Stmt::Return {
+                    value: Some(self.returned_promise(promise, &body_return, node.body())),
+                    loc: self.loc(node.body()),
+                }]
+            } else if is_async
+                && let Some(value) = self.async_union_return(node.body(), &body_return)?
+            {
+                vec![Stmt::Return {
+                    value: Some(value),
+                    loc: self.loc(node.body()),
+                }]
+            } else if let Some(transport) = parametric_transport {
+                let value = self.expected_expression(node.body(), transport)?;
+                vec![Stmt::Return {
+                    value: Some(self.parametric_object_transport(value, node.body())?),
+                    loc: self.loc(node.body()),
+                }]
+            } else {
+                vec![Stmt::Return {
+                    value: Some(self.expected_expression(node.body(), body_return.clone())?),
+                    loc: self.loc(node.body()),
+                }]
+            });
+            self.complete_function_body(
+                &mut body,
+                &body_return,
+                node,
+                "callback can fall through",
+            )?;
+            self.read_member_captures_live(&mut body, is_async || generator.is_some(), node)?;
+            if generator.is_some() {
+                for local in &mut self.locals {
+                    local.boxed = true;
                 }
             }
-            body.extend(self.bind_erased_rest_formals(&nodes, &incoming)?);
-            params.push(incoming);
-        }
-        let loc = self.loc(node);
-        if node.body().kind() == SyntaxKind::Block {
-            body.extend(self.hoist_local_vars(node.body())?);
-            body.extend(self.hoist_forward_closures(node.body())?);
-        }
-        body.extend(if node.body().kind() == SyntaxKind::Block {
-            self.statements(node.body().statements())?
-        } else if is_async
-            && let Some(value) = self.terminal_nullish_await(node.body(), &body_return)?
-        {
-            vec![Stmt::Return {
-                value: Some(value),
-                loc: self.loc(node.body()),
-            }]
-        } else if is_async && node.body().kind() == SyntaxKind::AwaitExpression {
-            vec![Stmt::Return {
-                value: Some(self.terminal_await(node.body(), &body_return)?),
-                loc: self.loc(node.body()),
-            }]
-        } else if body_return == Type::Void {
-            vec![
-                Stmt::Expression {
-                    expr: self.expression(node.body())?,
-                    loc: self.loc(node.body()),
-                },
-                Stmt::Return {
-                    value: None,
-                    loc: loc.clone(),
-                },
-            ]
-        } else if is_async && matches!(self.ty(node.body()), Ok(Type::Promise { .. })) {
-            let promise = self.expected_expression(
-                node.body(),
-                Type::Promise {
-                    inner: Box::new(body_return.clone()),
-                },
-            )?;
-            let Type::Promise { inner } = promise.ty() else {
-                unreachable!("contextual async callback Promise")
-            };
-            if *inner != body_return && *inner != Type::Dyn && body_return != Type::Dyn {
-                return Err(self.refuse(
-                    node.body(),
-                    "async callback Promise payload differs from its native result",
-                ));
-            }
-            vec![Stmt::Return {
-                value: Some(Expr::Await {
-                    value: Box::new(promise),
-                    r#type: body_return.clone(),
-                    loc: self.loc(node.body()),
-                }),
-                loc: self.loc(node.body()),
-            }]
-        } else if is_async
-            && let Some(value) = self.async_union_return(node.body(), &body_return)?
-        {
-            vec![Stmt::Return {
-                value: Some(value),
-                loc: self.loc(node.body()),
-            }]
-        } else if let Some(transport) = parametric_transport {
-            let value = self.expected_expression(node.body(), transport)?;
-            vec![Stmt::Return {
-                value: Some(self.parametric_object_transport(value, node.body())?),
-                loc: self.loc(node.body()),
-            }]
-        } else {
-            vec![Stmt::Return {
-                value: Some(self.expected_expression(node.body(), body_return.clone())?),
-                loc: self.loc(node.body()),
-            }]
-        });
-        self.complete_function_body(&mut body, &body_return, node, "callback can fall through")?;
-        if generator.is_some() {
-            for local in &mut self.locals {
-                local.boxed = true;
-            }
-        }
+            Ok((params, body, lexical_this))
+        };
+        let lowered = lower_body();
+        // Everything of the enclosing function returns even when this body is
+        // refused: the operation around it may continue with erased operands.
         let captures = std::mem::replace(&mut self.captures, saved_captures);
+        let locals = std::mem::replace(&mut self.locals, saved_locals);
+        self.bindings = saved_bindings;
+        self.return_type = saved_return;
+        self.is_async_function = saved_async;
+        self.generator = saved_generator;
+        self.instance_this = saved_this;
+        self.var_types = saved_var_types;
+        self.var_defined = saved_var_defined;
+        self.outer.pop();
+        let (params, body, lexical_this) = lowered?;
         let function = Function {
             is_async,
             generator,
+            adopts: None,
             rest: *rest,
             name: name.clone(),
             params,
@@ -1875,18 +2105,10 @@ impl Lowerer<'_> {
                     .collect(),
             ),
             return_type: body_return,
-            locals: std::mem::replace(&mut self.locals, saved_locals),
+            locals,
             body,
             loc: loc.clone(),
         };
-        self.bindings = saved_bindings;
-        self.return_type = saved_return;
-        self.is_async_function = saved_async;
-        self.generator = saved_generator;
-        self.instance_this = saved_this;
-        self.var_types = saved_var_types;
-        self.var_defined = saved_var_defined;
-        self.outer.pop();
         let mut sources = Vec::new();
         for (symbol, _) in captures {
             let caught = self
@@ -2131,7 +2353,10 @@ impl Lowerer<'_> {
         callee: &mut Expr,
         stmts: &mut Vec<Stmt>,
     ) -> Result<Option<Expr>, String> {
-        if !matches!(member.kind(), SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression) {
+        if !matches!(
+            member.kind(),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) {
             return Ok(None);
         }
         let mut reference = callee;
@@ -2140,7 +2365,9 @@ impl Lowerer<'_> {
         }
         let base = match reference {
             Expr::DynKeyGet { value, .. } => value,
-            Expr::RecordGet { obj, .. } | Expr::RecordKeyGet { obj, .. } | Expr::FieldGet { obj, .. } => obj,
+            Expr::RecordGet { obj, .. }
+            | Expr::RecordKeyGet { obj, .. }
+            | Expr::FieldGet { obj, .. } => obj,
             Expr::ArrayGet { arr, .. } => arr,
             _ => return Ok(None),
         };
@@ -2154,6 +2381,22 @@ impl Lowerer<'_> {
             return Ok(value);
         }
         let target = node.expression();
+        if target.question_dot_token().is_nil() && self.replaced_method_access(target) {
+            self.request_replaced_method(target)?;
+            let receiver = self.expression(target.expression())?;
+            let receiver = self.coerce(receiver, Type::Dyn, target.expression())?;
+            let args = self.dynamic_call_arguments(node)?;
+            let method = target.name().text().to_string();
+            return Ok(Expr::DynInvoke {
+                recv: Box::new(receiver),
+                callee_name: method.clone(),
+                method,
+                optional: false,
+                args,
+                r#type: Type::Dyn,
+                loc: self.loc(node),
+            });
+        }
         // `path.indexOf('b')` on a `string | string[]` slot (protobufjs's
         // Namespace lookup): a standard method of the live string or array
         // needs its receiver, so invoke it on the erased value instead of
@@ -2264,8 +2507,13 @@ impl Lowerer<'_> {
             } else {
                 canonical
             };
-            if let Some(mut signature) =
-                self.request_function(symbol, node, functions::UseKind::Call)?
+            if !(self.functions.contains(symbol)
+                && self
+                    .module_bindings
+                    .get(&symbol)
+                    .is_some_and(|cell| cell.mutable && cell.r#type == Type::Dyn))
+                && let Some(mut signature) =
+                    self.request_function(symbol, node, functions::UseKind::Call)?
             {
                 let mut changed = false;
                 for (index, argument) in node.arguments().into_iter().enumerate() {
@@ -2357,6 +2605,38 @@ impl Lowerer<'_> {
                 };
             }
         }
+        // A method read from one of several receivers is called on it.
+        if target.kind() == SyntaxKind::PropertyAccessExpression {
+            let read = match &value {
+                Expr::DynCheck { value, .. } => value.as_ref(),
+                value => value,
+            };
+            if let Expr::DynKeyGet {
+                value: receiver,
+                key,
+                ..
+            } = read
+                && let Expr::StrLit { value: method, .. } = key.as_ref()
+                && let Expr::DynFrom { value: source, .. } = receiver.as_ref()
+                && matches!(source.ty(), Type::Union { .. })
+            {
+                let (receiver, method) = (receiver.as_ref().clone(), method.clone());
+                let result = match value.ty() {
+                    Type::Func { ret, .. } if *ret != Type::Void => *ret,
+                    _ => Type::Dyn,
+                };
+                let call = Expr::DynInvoke {
+                    recv: Box::new(receiver),
+                    callee_name: method.clone(),
+                    method,
+                    optional: false,
+                    args: self.dynamic_call_arguments(node)?,
+                    r#type: Type::Dyn,
+                    loc: self.loc(node),
+                };
+                return self.coerce(call, result, node);
+            }
+        }
         let mut callee = self.callable_body(value, node)?;
         // JavaScript inference can reduce an array of closures to one member's
         // type (`[getter, setter]` becomes `((value) => void)[]` in tuiuiu's
@@ -2443,9 +2723,10 @@ impl Lowerer<'_> {
                 None
             };
             if let Some(boundary) = boundary {
+                let loc = self.loc(node);
                 self.receiver_calls.push(receivers::PendingCall {
                     ty: callee.ty(),
-                    loc: self.loc(node),
+                    loc,
                     boundary,
                 });
             }
@@ -2657,7 +2938,9 @@ impl Lowerer<'_> {
                 loc: self.loc(node),
             });
         }
-        let needs_missing_arguments = params.iter().skip(source_arguments.len())
+        let needs_missing_arguments = params
+            .iter()
+            .skip(source_arguments.len())
             .any(|ty| *ty != Type::Dyn && self.undefined_tag(ty).is_none());
         // An erased JS callable can carry a different argument contract
         // from its JSDoc projection. A RegExp literal cannot occupy a
@@ -2666,7 +2949,10 @@ impl Lowerer<'_> {
             *param == Type::String
                 && receivers::reference_node(*arg).kind() == SyntaxKind::RegularExpressionLiteral
         });
-        if !rest && (source_arguments.len() > params.len() || needs_missing_arguments || conflicting_argument)
+        if !rest
+            && (source_arguments.len() > params.len()
+                || needs_missing_arguments
+                || conflicting_argument)
             && parameter_abi::is_javascript(node)
         {
             // A fixed view from JSDoc can also require a parameter that the
@@ -2677,7 +2963,9 @@ impl Lowerer<'_> {
             // (`holder.count(1)` over `function count() { return
             // arguments.length }`). Call the function object with every value.
             let result_type = if conflicting_argument && matches!(&*ret, Type::Array { .. }) {
-                Type::Array { elem: Box::new(Type::Dyn) }
+                Type::Array {
+                    elem: Box::new(Type::Dyn),
+                }
             } else {
                 (*ret).clone()
             };
@@ -2768,6 +3056,17 @@ impl Lowerer<'_> {
     }
 }
 
+impl Lowerer<'_> {
+    /// The receiver of a member call lowers to an erased value (probed
+    /// without committing any lowering state).
+    fn expression_type_is_dyn_receiver(&mut self, receiver: Node) -> bool {
+        let mut probe = self.diagnostic_fork();
+        probe
+            .expression(receiver)
+            .is_ok_and(|value| value.ty() == Type::Dyn)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2831,16 +3130,5 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
-    }
-}
-
-impl Lowerer<'_> {
-    /// The receiver of a member call lowers to an erased value (probed
-    /// without committing any lowering state).
-    fn expression_type_is_dyn_receiver(&mut self, receiver: Node) -> bool {
-        let mut probe = self.diagnostic_fork();
-        probe
-            .expression(receiver)
-            .is_ok_and(|value| value.ty() == Type::Dyn)
     }
 }

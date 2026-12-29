@@ -41,6 +41,24 @@ pub(super) fn compound_operator(kind: SyntaxKind) -> Option<&'static str> {
 }
 
 impl Lowerer<'_> {
+    pub(super) fn guard_property_write(&mut self, node: Node) -> Result<(), String> {
+        let member = primitives::primitive_source(node.left());
+        // Direct calls to these globals bypass the ordinary property store.
+        // A write there would leave later calls using the original function.
+        if member.kind() == SyntaxKind::PropertyAccessExpression
+            && (self.ambient_console_member(member).is_some()
+                || self
+                    .json_function_origin(member, &mut HashSet::new())
+                    .is_some())
+        {
+            return Err(self.refuse(
+                member,
+                "replacing a standard console or JSON method is not ported",
+            ));
+        }
+        self.guard_raw_json_write(node)
+    }
+
     /// Lower an array destructuring assignment while preserving the RHS and
     /// writing the already-declared bindings in source order. Assignment
     /// patterns use ArrayLiteralExpression/SpreadElement nodes rather than
@@ -51,16 +69,11 @@ impl Lowerer<'_> {
             return Err(self.refuse(node, "array assignment requires an array pattern"));
         }
         let elements = pattern.elements().into_iter().collect::<Vec<_>>();
-        for (index, element) in elements.iter().enumerate() {
+        for element in &elements {
             if element.kind() == SyntaxKind::OmittedExpression {
                 continue;
             }
             let target = if element.kind() == SyntaxKind::SpreadElement {
-                if index + 1 != elements.len() {
-                    return Err(
-                        self.refuse(*element, "array assignment rest target must be terminal")
-                    );
-                }
                 element.expression()
             } else {
                 *element
@@ -71,7 +84,7 @@ impl Lowerer<'_> {
                 && target.kind() == SyntaxKind::ElementAccessExpression
                 && !target.flags().intersects(NodeFlags::OPTIONAL_CHAIN);
             if target.kind() != SyntaxKind::Identifier && !element_target {
-                return Err(self.refuse(*element, "array assignment requires identifier targets"));
+                return self.destructuring_assignment(node);
             }
         }
 
@@ -95,6 +108,7 @@ impl Lowerer<'_> {
             init: Expr::DynIterN {
                 value: Box::new(self.construction_read(&source_local, pattern)),
                 count: elements.len() - usize::from(has_rest),
+                message: None,
                 r#type: Type::Dyn,
                 loc: self.loc(pattern),
             },
@@ -213,11 +227,10 @@ impl Lowerer<'_> {
             if !matches!(
                 property.kind(),
                 SyntaxKind::ShorthandPropertyAssignment | SyntaxKind::PropertyAssignment
-            ) {
-                return Err(self.refuse(
-                    *property,
-                    "object assignment requires named identifier targets",
-                ));
+            ) || (property.kind() == SyntaxKind::ShorthandPropertyAssignment
+                && !property.object_assignment_initializer().is_nil())
+            {
+                return self.destructuring_assignment(node);
             }
             let target = if property.kind() == SyntaxKind::ShorthandPropertyAssignment {
                 property.name()
@@ -227,10 +240,7 @@ impl Lowerer<'_> {
             if target.kind() != SyntaxKind::Identifier
                 || self.data_property_name(property.name()).is_none()
             {
-                return Err(self.refuse(
-                    *property,
-                    "object assignment requires named identifier targets",
-                ));
+                return self.destructuring_assignment(node);
             }
         }
 
@@ -242,6 +252,9 @@ impl Lowerer<'_> {
         // identity/getters and gives records and dictionaries the same JS
         // property semantics without inventing checker-only record layouts.
         let source = self.coerce(result.clone(), Type::Dyn, node.right())?;
+        // Check the saved RHS before any property read, including for `{} = rhs`.
+        self.ensure_exception_classes(pattern)?;
+        stmts.push(self.destructurable(source.clone(), pattern));
         for property in properties {
             let target = if property.kind() == SyntaxKind::ShorthandPropertyAssignment {
                 property.name()
@@ -493,6 +506,14 @@ impl Lowerer<'_> {
                 "nullish assignment currently requires a public dynamic property",
             ));
         }
+        self.short_circuit_property_assignment(node, operand)
+    }
+
+    fn short_circuit_property_assignment(
+        &mut self,
+        node: Node,
+        operand: Node,
+    ) -> Result<Expr, String> {
         let receiver = self.expression(operand.expression())?;
         let receiver = self.live_member_receiver(operand.expression(), receiver);
         let receiver = self.coerce(receiver, Type::Dyn, operand.expression())?;
@@ -522,21 +543,34 @@ impl Lowerer<'_> {
         let mut assigned = Vec::new();
         let right = self.update_temp(right, &mut assigned, node.right());
         assigned.push(self.checked_dynamic_property_set(node, receiver, key, right.clone())?);
-        let selected = Expr::Ternary {
-            cond: Box::new(Expr::DynTest {
+        let assign = match node.operator_token().kind() {
+            SyntaxKind::QuestionQuestionEqualsToken => Expr::DynTest {
                 value: Box::new(old.clone()),
                 test: "nullish".into(),
                 negated: false,
                 r#type: Type::Bool,
                 loc: self.loc(node.left()),
-            }),
-            then: Box::new(Expr::Sequence {
-                stmts: assigned,
-                result: Box::new(right),
-                r#type: Type::Dyn,
-                loc: self.loc(node.right()),
-            }),
-            else_: Box::new(old),
+            },
+            SyntaxKind::BarBarEqualsToken | SyntaxKind::AmpersandAmpersandEqualsToken => {
+                self.condition(old.clone(), operand)?
+            }
+            _ => unreachable!(),
+        };
+        let write = Expr::Sequence {
+            stmts: assigned,
+            result: Box::new(right),
+            r#type: Type::Dyn,
+            loc: self.loc(node.right()),
+        };
+        let (then, else_) = if node.operator_token().kind() == SyntaxKind::BarBarEqualsToken {
+            (old, write)
+        } else {
+            (write, old)
+        };
+        let selected = Expr::Ternary {
+            cond: Box::new(assign),
+            then: Box::new(then),
+            else_: Box::new(else_),
             r#type: Type::Dyn,
             loc: self.loc(node),
         };
@@ -713,9 +747,13 @@ impl Lowerer<'_> {
             right
         };
         let right = self.update_temp(right, &mut stmts, node);
+        // An erased operand is added with full JavaScript `+` semantics and the
+        // result is checked into the numeric field; only statically stringy
+        // operands are refused up front.
         if op == "+"
             && operation != Type::Dyn
             && !string
+            && right.ty() != Type::Dyn
             && self.numeric_domain(&right.ty(), true) & 4 != 0
         {
             return Err(self.refuse(
@@ -777,7 +815,13 @@ impl Lowerer<'_> {
             // `d[i] = a[i] = 0` on typed arrays (tweetnacl field elements).
             return self.bytes_assignment_value(node, receiver, None);
         }
-        if let Type::Array { elem } = receiver.ty() {
+        // A symbol-keyed write names an own property of the array, not an
+        // element, so JavaScript takes the ordinary property path below.
+        let symbol_key = parameter_abi::is_javascript(node)
+            && self.ty(member.argument_expression()).ok() == Some(Type::Symbol);
+        if let Type::Array { elem } = receiver.ty()
+            && !symbol_key
+        {
             let storage = (*elem).clone();
             let loc = self.loc(node);
             let mut stmts = Vec::new();
@@ -814,11 +858,18 @@ impl Lowerer<'_> {
             Type::Object { .. } | Type::Classval { .. } if parameter_abi::is_javascript(node) => {
                 self.coerce(receiver, Type::Dyn, member.expression())?
             }
+            Type::Array { .. } if symbol_key => {
+                self.coerce(receiver, Type::Dyn, member.expression())?
+            }
             // The erased handle shares storage with an array or an ordinary
             // record. Preserve the same exclusions as for a direct record.
             Type::Union { union_id }
                 if self.unions[union_id].arms.iter().all(|arm| match arm {
-                    Type::Array { .. } | Type::Undefined | Type::Null | Type::Dyn => true,
+                    Type::Array { .. }
+                    | Type::Bytes { .. }
+                    | Type::Undefined
+                    | Type::Null
+                    | Type::Dyn => true,
                     Type::Record { shape_id } => {
                         !self.records[*shape_id].tuple
                             && !self.enum_shape(*shape_id)
@@ -854,6 +905,15 @@ impl Lowerer<'_> {
 
     pub(super) fn logical_assignment_expression(&mut self, node: Node) -> Result<Expr, String> {
         let operand = primitives::primitive_source(node.left());
+        if matches!(
+            operand.kind(),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) && !operand.flags().intersects(NodeFlags::OPTIONAL_CHAIN)
+            && (operand.kind() != SyntaxKind::PropertyAccessExpression
+                || operand.name().kind() != SyntaxKind::PrivateIdentifier)
+        {
+            return self.short_circuit_property_assignment(node, operand);
+        }
         if operand.kind() != SyntaxKind::Identifier {
             return Err(self.refuse(
                 node,
@@ -972,7 +1032,7 @@ impl Lowerer<'_> {
     /// Property assignment used as a value preserves JavaScript evaluation
     /// order and returns the assigned RHS without reading the property back.
     pub(super) fn property_assignment_expression(&mut self, node: Node) -> Result<Expr, String> {
-        self.guard_raw_json_write(node)?;
+        self.guard_property_write(node)?;
         let member = primitives::primitive_source(node.left());
         if member.kind() != SyntaxKind::PropertyAccessExpression
             || !member.question_dot_token().is_nil()
@@ -991,16 +1051,15 @@ impl Lowerer<'_> {
         // `(__.prototype = b.prototype, new __())` in TypeScript's ES5
         // `__extends`: a JavaScript function object's own property store,
         // `prototype` included, is written through the function value.
-        let receiver =
-            if parameter_abi::is_javascript(node)
-                && (matches!(receiver.ty(), Type::Func { .. })
-                    || matches!(receiver.ty(), Type::Object { class_name }
+        let receiver = if parameter_abi::is_javascript(node)
+            && (matches!(receiver.ty(), Type::Func { .. })
+                || matches!(receiver.ty(), Type::Object { class_name }
                         if ir::builtin_error_class(&class_name)))
-            {
-                self.coerce(receiver, Type::Dyn, member.expression())?
-            } else {
-                receiver
-            };
+        {
+            self.coerce(receiver, Type::Dyn, member.expression())?
+        } else {
+            receiver
+        };
         let mut stmts = Vec::new();
         // `(_a = result.schema).default ?? (_a.default = ...)` (zod's compiled
         // to-json-schema): a JavaScript receiver held in a union slot is written
@@ -1076,6 +1135,21 @@ impl Lowerer<'_> {
                 } else {
                     return Err(self.refuse(member, "unknown native record field"));
                 }
+            }
+            Type::Object { ref class_name }
+                if self.classes.stream_slot(class_name, &name)
+                    && self.field_type(class_name, &name).is_none() =>
+            {
+                (
+                    Type::Dyn,
+                    Write::Dynamic {
+                        key: Expr::StrLit {
+                            value: name.clone(),
+                            r#type: Type::String,
+                            loc: self.loc(member),
+                        },
+                    },
+                )
             }
             Type::Object { ref class_name } => {
                 let target =
@@ -1178,7 +1252,9 @@ impl Lowerer<'_> {
             || matches!(storage, Type::Union { union_id } if self.unions[union_id].arms.contains(&Type::String) && self.unions[union_id].arms.iter().all(|arm| matches!(arm, Type::String | Type::Undefined)));
         // A JS binding can hold both text and a buffer array. Keep the old
         // tag for addition and validate the result against its owning union.
-        let mixed_add = op == "+" && !string && parameter_abi::is_javascript(node)
+        let mixed_add = op == "+"
+            && !string
+            && parameter_abi::is_javascript(node)
             && matches!(storage, Type::Union { union_id }
                 if self.unions[union_id].arms.contains(&Type::String));
         if !local.mutable || !(numeric(&storage) || op == "+" && string || mixed_add) {
@@ -1197,7 +1273,11 @@ impl Lowerer<'_> {
             &mut stmts,
             node,
         );
-        let old = if mixed_add { self.coerce(old, Type::Dyn, operand)? } else { old };
+        let old = if mixed_add {
+            self.coerce(old, Type::Dyn, operand)?
+        } else {
+            old
+        };
         let right = self.primitive_operand(node.right())?;
         let right = self.compound_numeric_operand(right, node.right())?;
         let right = if !string
@@ -1242,18 +1322,16 @@ impl Lowerer<'_> {
         let right = self.update_temp(right, &mut stmts, node);
         // Conversions belong after RHS GetValue. Typed numeric += cannot
         // publish a string into its already allocated storage contract.
-        // `totalSize += 4 + entry.buffer.length` in JavaScript (ssh2's kex.js):
-        // an erased right operand adds dynamically and the result is
-        // narrowed back into the numeric slot with a checked conversion, so
-        // a string result fails loudly instead of being stored as a number.
+        // `totalSize += 4 + entry.buffer.length` (ssh2's kex.js) and
+        // `received += chunk.length` over an `any` chunk: an erased right
+        // operand adds dynamically and the result is narrowed back into the
+        // numeric slot with a checked conversion, so a string result fails
+        // loudly instead of being stored as a number.
         let number_slot = storage == Type::F64
             || matches!(storage, Type::Union { union_id }
                 if self.unions[union_id].arms.contains(&Type::F64)
                     && self.unions[union_id].arms.iter().all(|t| matches!(t, Type::F64 | Type::Undefined)));
-        let checked_dynamic_add = op == "+"
-            && number_slot
-            && right.ty() == Type::Dyn
-            && parameter_abi::is_javascript(node);
+        let checked_dynamic_add = op == "+" && number_slot && right.ty() == Type::Dyn;
         if op == "+"
             && storage != Type::Dyn
             && !string
@@ -1386,7 +1464,7 @@ impl Lowerer<'_> {
     }
 
     /// Receiver and key evaluated once, then read, RHS, operator and write.
-    fn dynamic_compound_update(
+    pub(super) fn dynamic_compound_update(
         &mut self,
         node: Node,
         op: &str,
@@ -1638,7 +1716,11 @@ impl Lowerer<'_> {
         };
         let storage = (*elem).clone();
         let string = storage == Type::String && op == "+";
-        if !matches!(storage, Type::F64 | Type::Dyn) && !string {
+        // `buffers[0] += chunk` in JavaScript where the array mixes a string
+        // accumulator with other values: the element keeps its live tag
+        // through the operator and is written back into the union.
+        let erased = parameter_abi::is_javascript(node) && matches!(storage, Type::Union { .. });
+        if !matches!(storage, Type::F64 | Type::Dyn) && !string && !erased {
             return Err(self.refuse(
                 node,
                 &format!(
@@ -1662,6 +1744,8 @@ impl Lowerer<'_> {
         };
         let old = if storage == Type::F64 {
             self.coerce(old, Type::F64, operand)?
+        } else if erased {
+            self.coerce(old, Type::Dyn, operand)?
         } else {
             old
         };
@@ -1809,7 +1893,17 @@ impl Lowerer<'_> {
                             }
                             _ => false,
                         };
-                    if (matches!(obj.ty(), Type::Dyn | Type::Bytes { .. }) || computed_erasable)
+                    let byte_element = match obj.ty() {
+                        Type::Object { class_name }
+                            if operand.kind() == SyntaxKind::ElementAccessExpression =>
+                        {
+                            self.byte_subclass_element(&class_name, operand.argument_expression())
+                        }
+                        _ => false,
+                    };
+                    if (matches!(obj.ty(), Type::Dyn | Type::Bytes { .. })
+                        || computed_erasable
+                        || byte_element)
                         && operand.kind() == SyntaxKind::ElementAccessExpression
                     {
                         // `++iv[11]` / `buf[i]--` on an erased or typed-array
@@ -1868,9 +1962,25 @@ impl Lowerer<'_> {
                     // `static getNextId() { return this.nextId++; }` (grpc-js's
                     // BackoffTimeout): a JavaScript class value keeps its
                     // static data in the constructor's own property store.
-                    let obj = if matches!(obj.ty(), Type::Classval { .. })
+                    let expando = matches!(obj.ty(), Type::Record { shape_id }
+                        if !self.enum_shape(shape_id) && !self.callables.contains_key(&shape_id)
+                            && !self.records[shape_id].fields.iter().any(|f| f.name == name));
+                    let obj = if (matches!(obj.ty(), Type::Classval { .. }) || expando)
                         && parameter_abi::is_javascript(node)
                         && operand.kind() == SyntaxKind::PropertyAccessExpression
+                    {
+                        self.coerce(obj, Type::Dyn, operand.expression())?
+                    } else {
+                        obj
+                    };
+                    // `this.totalSocketCount++` in a subclass of a native
+                    // class: its state has no field in the class layout.
+                    let obj = if let Type::Object { class_name } = obj.ty()
+                        && operand.kind() == SyntaxKind::PropertyAccessExpression
+                        && self
+                            .ensure_contract_field(&class_name, &name, operand)?
+                            .is_none()
+                        && self.classes.native_heritage(&class_name)
                     {
                         self.coerce(obj, Type::Dyn, operand.expression())?
                     } else {
@@ -1989,7 +2099,17 @@ impl Lowerer<'_> {
         let numeric = flow_number
             || storage == Type::F64
             || matches!(&storage, Type::Union { union_id } if self.unions[*union_id].arms.contains(&Type::F64) && self.unions[*union_id].arms.iter().all(|arm| matches!(arm, Type::F64 | Type::Undefined)));
-        if !numeric {
+        let bigint = storage == Type::Bigint;
+        // Erased JavaScript storage can hold either kind of number.
+        let erased = storage == Type::Dyn
+            && parameter_abi::is_javascript(node)
+            && self.ty(operand).ok() != Some(Type::F64);
+        let mixed = erased
+            || matches!(&storage, Type::Union { union_id }
+            if self.unions[*union_id].arms.contains(&Type::Bigint)
+            && self.unions[*union_id].arms.contains(&Type::F64)
+            && self.unions[*union_id].arms.iter().all(|arm| matches!(arm, Type::F64 | Type::Bigint | Type::Undefined)));
+        if !numeric && !mixed && !bigint {
             let storage = match &storage {
                 Type::Union { union_id } => {
                     format!("union u{union_id} {:?}", self.unions[*union_id].arms)
@@ -1998,25 +2118,41 @@ impl Lowerer<'_> {
             };
             return Err(self.refuse(node, &format!("updates require number or undefined-capable numeric storage; found {storage}; other ToNumeric domains are not ported")));
         }
-        let old = self.primitive_number(value, node)?;
-        let old = self.update_temp(old, &mut stmts, node);
-        let new = Expr::Bin {
-            op: if node.operator() == SyntaxKind::PlusPlusToken {
+        let (old, new) = if bigint {
+            let old = self.update_temp(value, &mut stmts, node);
+            let one = self.bigint_unit(node);
+            let op = if node.operator() == SyntaxKind::PlusPlusToken {
                 "+"
             } else {
                 "-"
-            }
-            .into(),
-            left: Box::new(old.clone()),
-            right: Box::new(Expr::NumLit {
-                value: 1.0,
-                spelling: None,
+            };
+            let new = self.numeric_binary_at(old.clone(), one, op, node, [operand; 2])?;
+            (old, new)
+        } else if mixed {
+            self.mixed_update(node, value, &mut stmts)?
+        } else {
+            let old = self.primitive_number(value, node)?;
+            let old = self.update_temp(old, &mut stmts, node);
+            let new = Expr::Bin {
+                op: if node.operator() == SyntaxKind::PlusPlusToken {
+                    "+"
+                } else {
+                    "-"
+                }
+                .into(),
+                left: Box::new(old.clone()),
+                right: Box::new(Expr::NumLit {
+                    value: 1.0,
+                    spelling: None,
+                    r#type: Type::F64,
+                    loc: loc.clone(),
+                }),
                 r#type: Type::F64,
                 loc: loc.clone(),
-            }),
-            r#type: Type::F64,
-            loc: loc.clone(),
+            };
+            (old, new)
         };
+        let result_type = new.ty();
         let new = self.update_temp(new, &mut stmts, node);
         let stored = self.coerce(new.clone(), storage, node)?;
         let write = match target {
@@ -2065,15 +2201,78 @@ impl Lowerer<'_> {
             } else {
                 new
             }),
-            r#type: Type::F64,
+            r#type: result_type,
             loc,
         })
+    }
+
+    /// `++`/`--` on a value whose numeric kind is known when it runs.
+    fn mixed_update(
+        &mut self,
+        node: Node,
+        value: Expr,
+        stmts: &mut Vec<Stmt>,
+    ) -> Result<(Expr, Expr), String> {
+        let loc = self.loc(node);
+        let operand = node.operand();
+        // Keep the live numeric tag through the read, update and write.
+        // The old value of an undefined cell is NaN, even for postfix.
+        let raw = self.coerce(value, Type::Dyn, node)?;
+        let converted = self.numeric_primitive(raw, node)?;
+        let converted = self.update_temp(converted, stmts, node);
+        let ty = self
+            .intern_union(vec![Type::F64, Type::Bigint])
+            .expect("number and bigint are distinct");
+        let old = self.coerce(converted.clone(), ty.clone(), node)?;
+        let old = self.update_temp(old, stmts, node);
+        let one = self.bigint_unit(node);
+        let unit = Expr::Ternary {
+            cond: Box::new(Expr::DynTest {
+                value: Box::new(converted),
+                test: "bigint".into(),
+                negated: false,
+                r#type: Type::Bool,
+                loc: loc.clone(),
+            }),
+            then: Box::new(self.coerce(one, ty.clone(), node)?),
+            else_: Box::new(self.coerce(
+                Expr::NumLit {
+                    value: 1.0,
+                    spelling: None,
+                    r#type: Type::F64,
+                    loc: loc.clone(),
+                },
+                ty.clone(),
+                node,
+            )?),
+            r#type: ty,
+            loc: loc.clone(),
+        };
+        let op = if node.operator() == SyntaxKind::PlusPlusToken {
+            "+"
+        } else {
+            "-"
+        };
+        let new = self.numeric_binary_at(old.clone(), unit, op, node, [operand; 2])?;
+        Ok((old, new))
+    }
+
+    fn bigint_unit(&self, node: Node) -> Expr {
+        self.bigint_operation(
+            "bigint.parse",
+            vec![Expr::StrLit {
+                value: "1".into(),
+                r#type: Type::String,
+                loc: self.loc(node),
+            }],
+            node,
+        )
     }
 
     /// The numeric tail of `++x[k]` / `x[k]--` for an erased receiver:
     /// ToNumber of the read value, the +/-1 result, the dynamic write, and the
     /// prefix/postfix result.
-    fn finish_dynamic_update(
+    pub(super) fn finish_dynamic_update(
         &mut self,
         node: Node,
         mut stmts: Vec<Stmt>,
@@ -2082,6 +2281,23 @@ impl Lowerer<'_> {
         value: Expr,
     ) -> Result<Expr, String> {
         let loc = self.loc(node);
+        if parameter_abi::is_javascript(node) && self.ty(node.operand()).ok() != Some(Type::F64) {
+            let (old, new) = self.mixed_update(node, value, &mut stmts)?;
+            let new = self.update_temp(new, &mut stmts, node);
+            let stored = self.coerce(new.clone(), Type::Dyn, node)?;
+            stmts.push(self.checked_dynamic_property_set(node, obj, key, stored)?);
+            let result = if node.kind() == SyntaxKind::PostfixUnaryExpression {
+                old
+            } else {
+                new
+            };
+            return Ok(Expr::Sequence {
+                stmts,
+                result: Box::new(self.coerce(result, Type::Dyn, node)?),
+                r#type: Type::Dyn,
+                loc,
+            });
+        }
         let old = self.primitive_number(value, node)?;
         let old = self.update_temp(old, &mut stmts, node);
         let new = Expr::Bin {

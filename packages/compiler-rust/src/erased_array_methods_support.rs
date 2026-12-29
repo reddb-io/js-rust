@@ -20,8 +20,105 @@ fn native_array_dyn_method_index(key: &runtime::JsString) -> Option<u8> {
         "shift" => 14,
         "pop" => 15,
         "lastIndexOf" => 16,
+        "reverse" => NATIVE_ARRAY_REVERSE,
+        "sort" => NATIVE_ARRAY_SORT,
         _ => return None,
     })
+}
+
+/// The length a borrowed `Array.prototype` method reads from a receiver that
+/// is not an array: a string, `arguments` or any object with a `length`.
+fn native_array_like_length(value: &NativeValue) -> f64 {
+    let length = match value {
+        NativeValue::Undefined | NativeValue::Null => runtime::throw_type_error(
+            "Array.prototype method called on null or undefined".into(),
+        ),
+        value => native_value_get(value.clone(), runtime::string("length")),
+    };
+    if matches!(length, NativeValue::Undefined) {
+        return 0.0;
+    }
+    let length = native_compare_number(&length);
+    if length.is_nan() { 0.0 } else { length.trunc().clamp(0.0, 9_007_199_254_740_991.0) }
+}
+
+/// The element at `index` of such a receiver, or `None` for a hole.
+fn native_array_like_slot(value: &NativeValue, index: f64) -> Option<NativeValue> {
+    let key = runtime::JsString::from((index as usize).to_string());
+    let holes = native_value_test(value, "objectInstance") && native_value_bytes(value).is_none();
+    if holes && !native_value_has_key(value.clone(), key.clone()) {
+        return None;
+    }
+    Some(native_value_get(value.clone(), key))
+}
+
+/// `push`, `unshift`, `pop`, `shift` and `reverse` on an object that only
+/// looks like an array: an instance of a constructor function that inherits
+/// from `Array.prototype`, or a receiver passed to `call`.
+fn native_array_like_mutate(receiver: &NativeValue, method: &str, args: Vec<NativeValue>) -> NativeValue {
+    if !native_value_test(receiver, "objectInstance") || native_value_bytes(receiver).is_some() {
+        runtime::throw_error_code(
+            format!("js-rust JSR1031: Array.prototype.{method} on this kind of receiver is not ported"),
+            "JSR1031",
+        );
+    }
+    let key = |index: f64| runtime::JsString::from((index as usize).to_string());
+    let read = |index: f64| native_array_like_slot(receiver, index);
+    let write = |index: f64, value: Option<NativeValue>| match value {
+        Some(value) => native_value_set(receiver.clone(), key(index), value),
+        None => {
+            native_delete_computed(receiver.clone(), NativeValue::String(key(index)), true);
+        }
+    };
+    let resize = |length: f64| {
+        native_value_set(receiver.clone(), runtime::string("length"), NativeValue::Number(length));
+        NativeValue::Number(length)
+    };
+    let length = native_array_like_length(receiver);
+    let added = args.len() as f64;
+    match method {
+        "push" => {
+            for (index, value) in args.into_iter().enumerate() {
+                write(length + index as f64, Some(value));
+            }
+            resize(length + added)
+        }
+        "unshift" => {
+            if added > 0.0 {
+                for index in (0..length as usize).rev() {
+                    write(index as f64 + added, read(index as f64));
+                }
+                for (index, value) in args.into_iter().enumerate() {
+                    write(index as f64, Some(value));
+                }
+            }
+            resize(length + added)
+        }
+        "pop" | "shift" => {
+            if length == 0.0 {
+                resize(0.0);
+                return NativeValue::Undefined;
+            }
+            let removed = read(if method == "pop" { length - 1.0 } else { 0.0 });
+            if method == "shift" {
+                for index in 1..length as usize {
+                    write(index as f64 - 1.0, read(index as f64));
+                }
+            }
+            write(length - 1.0, None);
+            resize(length - 1.0);
+            removed.unwrap_or(NativeValue::Undefined)
+        }
+        _ => {
+            for lower in 0..length as usize / 2 {
+                let (lower, upper) = (lower as f64, length - 1.0 - lower as f64);
+                let (first, last) = (read(lower), read(upper));
+                write(lower, last);
+                write(upper, first);
+            }
+            receiver.clone()
+        }
+    }
 }
 
 fn native_array_dyn_method_name(method: u8) -> &'static str {
@@ -43,6 +140,9 @@ fn native_array_dyn_method_name(method: u8) -> &'static str {
         14 => "Array.prototype.shift",
         15 => "Array.prototype.pop",
         16 => "Array.prototype.lastIndexOf",
+        NATIVE_ARRAY_REVERSE => "Array.prototype.reverse",
+        NATIVE_ARRAY_SORT => "Array.prototype.sort",
+        method if method >= NATIVE_TYPED_ARRAY_FIRST => "%TypedArray%.prototype method",
         _ => "Array.prototype.at",
     }
 }
@@ -87,6 +187,15 @@ fn native_array_dyn_flatten_into(target: &runtime::JsArray<NativeValue>, value: 
 // through erased array property lookup.
 const NATIVE_TYPED_ARRAY_FILL: u8 = 13;
 const NATIVE_TYPED_ARRAY_SUBARRAY: u8 = 17;
+const NATIVE_ARRAY_REVERSE: u8 = 18;
+const NATIVE_ARRAY_SORT: u8 = 19;
+const NATIVE_TYPED_ARRAY_FIRST: u8 = 20;
+
+/// The other `%TypedArray%.prototype` methods, borrowed as values
+/// (`Uint8Array.prototype.includes.call(view, byte)`).
+const NATIVE_TYPED_ARRAY_METHODS: [&str; 8] = [
+    "set", "slice", "indexOf", "lastIndexOf", "includes", "at", "join", "copyWithin",
+];
 
 thread_local! {
     static NATIVE_TYPED_ARRAY_PROTOTYPES: std::cell::RefCell<Option<NativeValue>> = const { std::cell::RefCell::new(None) };
@@ -105,10 +214,14 @@ fn native_uint8_array_prototype() -> NativeValue {
                         hash_index: NativeHashIndex::default(),
                     })
                 };
-                let typed_array = object(vec![
+                let mut methods = vec![
                     (runtime::string("fill"), NativeValue::ArrayDynMethod(NATIVE_TYPED_ARRAY_FILL)),
                     (runtime::string("subarray"), NativeValue::ArrayDynMethod(NATIVE_TYPED_ARRAY_SUBARRAY)),
-                ]);
+                ];
+                methods.extend(NATIVE_TYPED_ARRAY_METHODS.iter().zip(NATIVE_TYPED_ARRAY_FIRST..).map(
+                    |(name, method)| (runtime::string(name), NativeValue::ArrayDynMethod(method)),
+                ));
+                let typed_array = object(methods);
                 let uint8 = object(vec![(
                     runtime::string("BYTES_PER_ELEMENT"),
                     NativeValue::Number(1.0),
@@ -137,6 +250,30 @@ fn native_typed_array_fill(receiver: NativeValue, args: Vec<NativeValue>) -> Nat
 }
 
 fn native_array_dyn_call(receiver: NativeValue, args: Vec<NativeValue>, method: u8) -> NativeValue {
+    // A `class X extends Uint8Array` instance is a typed array receiver; the
+    // borrowed method runs even where the class overrides the name.
+    if matches!(receiver, NativeValue::Instance(_)) {
+        let name = match method {
+            NATIVE_TYPED_ARRAY_FILL => Some("fill"),
+            NATIVE_TYPED_ARRAY_SUBARRAY => Some("subarray"),
+            method => method
+                .checked_sub(NATIVE_TYPED_ARRAY_FIRST)
+                .and_then(|index| NATIVE_TYPED_ARRAY_METHODS.get(usize::from(index)).copied()),
+        };
+        if let Some(value) = name.and_then(|name| native_byte_subclass_invoke(&receiver, name, &args)) {
+            return value;
+        }
+    }
+    if method >= NATIVE_TYPED_ARRAY_FIRST {
+        let name = NATIVE_TYPED_ARRAY_METHODS[usize::from(method - NATIVE_TYPED_ARRAY_FIRST)];
+        if let Some(bytes) = native_value_bytes(&receiver)
+            && let Some(value) = native_bytes_invoke(&bytes, name, &args)
+        {
+            return value;
+        }
+        return native_typed_invoke(&receiver, name, &args)
+            .unwrap_or_else(|| runtime::throw_type_error("this is not a typed array.".into()));
+    }
     if method == NATIVE_TYPED_ARRAY_SUBARRAY {
         // A borrowed method uses its call-time receiver and shares its backing store.
         if let Some(bytes) = native_value_bytes(&receiver)
@@ -152,6 +289,31 @@ fn native_array_dyn_call(receiver: NativeValue, args: Vec<NativeValue>, method: 
     }
     if method == 14 || method == 15 {
         return native_array_shift_pop(&receiver, method == 14);
+    }
+    if method == NATIVE_ARRAY_REVERSE {
+        let Some(array) = native_array_to_dynamic(&receiver) else {
+            return native_array_like_mutate(&receiver, "reverse", args);
+        };
+        runtime::array_reverse(&array);
+        return receiver;
+    }
+    if method == NATIVE_ARRAY_SORT {
+        let comparator = args.first().cloned().unwrap_or(NativeValue::Undefined);
+        if !matches!(comparator, NativeValue::Undefined) && !native_value_is_function(&comparator) {
+            runtime::throw_type_error(format!(
+                "The comparison function must be either a function or undefined: {}",
+                native_value_inspect(comparator)
+            ));
+        }
+        let Some(array) = native_array_to_dynamic(&receiver) else {
+            runtime::throw_type_error("Array.prototype.sort called on unsupported receiver".into())
+        };
+        if matches!(comparator, NativeValue::Undefined) {
+            native_value_sort_default(NativeValue::Array(array));
+        } else {
+            native_value_sort_with(NativeValue::Array(array), comparator);
+        }
+        return receiver;
     }
     let name = native_array_dyn_method_name(method);
     let length = native_array_map_length(&receiver);
@@ -354,6 +516,117 @@ fn native_array_dyn_call(receiver: NativeValue, args: Vec<NativeValue>, method: 
                 return NativeValue::Undefined;
             }
             native_array_map_slot(&receiver, index).unwrap_or(NativeValue::Undefined)
+        }
+    }
+}
+
+/// Methods of `Array.prototype` held as host functions.
+fn native_array_host_method(name: &str) -> Option<NativeValue> {
+    const METHODS: &[&str] = &["copyWithin", "entries", "fill", "keys", "reduceRight", "toReversed", "toSorted", "toSpliced", "with"];
+    if name == "values" {
+        return Some(NativeValue::ArrayIteratorFactory);
+    }
+    METHODS.iter().find(|method| **method == name).map(|name| NativeValue::Host("Array.prototype", name))
+}
+
+/// The elements of a receiver; a hole reads `undefined`.
+fn native_array_host_elements(receiver: &NativeValue) -> Vec<NativeValue> {
+    (0..native_array_map_length(receiver) as usize)
+        .map(|index| native_array_map_slot(receiver, index as f64).unwrap_or(NativeValue::Undefined))
+        .collect()
+}
+
+fn native_array_host_call(name: &'static str, receiver: NativeValue, args: Vec<NativeValue>) -> NativeValue {
+    let length = native_array_map_length(&receiver);
+    let dynamic = || native_array_to_dynamic(&receiver).unwrap_or_else(|| {
+        runtime::throw_error_code(
+            format!("js-rust: Array.prototype.{name} on this kind of receiver is not ported"),
+            "JSR1031",
+        )
+    });
+    let relative = |index: usize, default: f64| native_array_dyn_relative(args.get(index), length, default);
+    match name {
+        "entries" | "keys" => {
+            let kind = if name == "keys" { runtime::ArrayIteratorKind::Keys } else { runtime::ArrayIteratorKind::Entries };
+            NativeValue::ArrayIterator(runtime::array_iterator_new(&dynamic(), kind))
+        }
+        "fill" => {
+            let array = dynamic();
+            let value = args.first().cloned().unwrap_or(NativeValue::Undefined);
+            for index in relative(1, 0.0) as usize..relative(2, length) as usize {
+                match &value {
+                    NativeValue::Undefined => runtime::array_set_undefined(&array, index as f64),
+                    value => runtime::array_set(&array, index as f64, value.clone()),
+                }
+            }
+            receiver
+        }
+        "copyWithin" => {
+            runtime::array_copy_within(&dynamic(), relative(0, 0.0), relative(1, 0.0), relative(2, length));
+            receiver
+        }
+        "reduceRight" => {
+            let callback = args.first().cloned().unwrap_or(NativeValue::Undefined);
+            if !native_value_is_function(&callback) {
+                runtime::throw_type_error(format!("{} is not a function", native_value_inspect(callback)));
+            }
+            let mut accumulator = args.get(1).cloned();
+            for index in (0..length as usize).rev() {
+                let Some(value) = native_array_map_slot(&receiver, index as f64) else { continue };
+                accumulator = Some(match accumulator {
+                    None => value,
+                    Some(accumulator) => native_value_call_with_this(
+                        callback.clone(),
+                        NativeValue::Undefined,
+                        vec![accumulator, value, NativeValue::Number(index as f64), receiver.clone()],
+                        "Array.prototype.reduceRight",
+                    ),
+                });
+            }
+            accumulator.unwrap_or_else(|| runtime::throw_type_error("Reduce of empty array with no initial value".into()))
+        }
+        "toReversed" => {
+            let mut elements = native_array_host_elements(&receiver);
+            elements.reverse();
+            NativeValue::Array(runtime::array_new(elements))
+        }
+        "toSorted" => {
+            // The comparator is checked before the elements are read.
+            if let Some(comparator) = args.first().filter(|value| !matches!(value, NativeValue::Undefined))
+                && !native_value_is_function(comparator)
+            {
+                runtime::throw_type_error(format!(
+                    "The comparison function must be either a function or undefined: {}",
+                    native_value_inspect(comparator.clone())
+                ));
+            }
+            let sorted = NativeValue::Array(runtime::array_new(native_array_host_elements(&receiver)));
+            native_array_dyn_call(sorted, args, NATIVE_ARRAY_SORT)
+        }
+        "toSpliced" => {
+            let mut elements = native_array_host_elements(&receiver);
+            let start = relative(0, 0.0);
+            let skip = match args.len() {
+                0 => 0.0,
+                1 => length - start,
+                _ => {
+                    let skip = native_compare_number(&args[1]);
+                    if skip.is_nan() { 0.0 } else { skip.trunc().clamp(0.0, length - start) }
+                }
+            };
+            elements.splice(start as usize..(start + skip) as usize, args.into_iter().skip(2));
+            NativeValue::Array(runtime::array_new(elements))
+        }
+        _ => {
+            let index = args.first().map_or(0.0, native_compare_number);
+            let index = if index.is_nan() { 0.0 } else { index.trunc() };
+            let actual = if index < 0.0 { length + index } else { index };
+            if actual < 0.0 || actual >= length {
+                runtime::throw_range_error(format!("Invalid index : {}", js_string_number(index)));
+            }
+            let mut elements = native_array_host_elements(&receiver);
+            elements[actual as usize] = args.get(1).cloned().unwrap_or(NativeValue::Undefined);
+            NativeValue::Array(runtime::array_new(elements))
         }
     }
 }

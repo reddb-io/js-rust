@@ -40,21 +40,36 @@ fn source_stack_guards_unwind_and_constructor_cut_uses_identity() {
 }
 
 #[test]
-fn source_stack_gc_cache_is_weak_and_formats_outside_its_borrow() {
+fn source_stack_gc_formats_once_outside_the_registry_and_recaptures() {
+    error_stacks_finish();
+    let target = array_new::<JsString>(vec![]);
+    let alias = target.clone();
+    {
+        let _frame = source_stack_push("make", "make", "/source.cjs", 3, 7);
+        error_capture_stack_gc(&target, None);
+    }
+    let stack = error_stack_gc(&target, || {
+        assert_eq!(error_captured_frames(&alias).unwrap().len(), 1);
+        string("CustomError: first")
+    });
+    assert_eq!(stack.as_ref(), "CustomError: first\n    at make (/source.cjs:3:7)");
+    assert_eq!(error_stack_gc(&alias, || panic!("cached header must not run")), stack);
+    error_capture_stack_gc(&alias, None);
+    let header = JsString::from_utf16(&[0xd800]);
+    assert_eq!(error_stack_gc(&target, || header.clone()), header);
+    drop((target, alias));
+    finish();
+}
+
+#[test]
+fn source_stack_gc_captures_are_weak() {
     error_stacks_finish();
     let target = array_new::<JsString>(vec![]);
     let other = array_new::<JsString>(vec![]);
     let weak = target.downgrade();
     error_capture_stack_gc(&target, None);
-    let reads = Cell::new(0);
-    let stack = error_stack_gc(&target, || {
-        reads.set(reads.get() + 1);
-        error_capture_stack_gc(&other, None);
-        string("header")
-    });
-    assert_eq!(stack.as_ref(), "header");
-    assert_eq!(error_stack_gc(&target, || panic!("cached header must not run")).as_ref(), "header");
-    assert_eq!(reads.get(), 1);
+    assert_eq!(error_captured_frames(&target).map(|frames| frames.len()), Some(0));
+    assert!(error_captured_frames(&other).is_none());
     drop((target, other));
     collect_cycles();
     assert!(weak.upgrade().is_none());

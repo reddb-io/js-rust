@@ -11,7 +11,7 @@ enum StorageEvent {
     ContextualArrayElement(Node, Node),
 }
 
-fn local_assignment_operator(kind: SyntaxKind) -> bool {
+pub(super) fn local_assignment_operator(kind: SyntaxKind) -> bool {
     kind == SyntaxKind::EqualsToken
         || updates::compound_operator(kind).is_some()
         || matches!(
@@ -20,6 +20,69 @@ fn local_assignment_operator(kind: SyntaxKind) -> bool {
                 | SyntaxKind::BarBarEqualsToken
                 | SyntaxKind::AmpersandAmpersandEqualsToken
         )
+}
+
+/// `array.push(value)`, `array.unshift(value)` and `array[i] = value` all
+/// decide what the slots of `array` must hold.
+fn array_stores(node: Node, events: &mut Vec<StorageEvent>) {
+    let (array, values) = if node.kind() == SyntaxKind::CallExpression {
+        let member = node.expression();
+        if member.kind() != SyntaxKind::PropertyAccessExpression
+            || !matches!(member.name().text(), "push" | "unshift")
+        {
+            return;
+        }
+        (member.expression(), node.arguments().into_iter().collect())
+    } else if node.kind() == SyntaxKind::BinaryExpression
+        && node.operator_token().kind() == SyntaxKind::EqualsToken
+        && node.left().kind() == SyntaxKind::ElementAccessExpression
+    {
+        (node.left().expression(), vec![node.right()])
+    } else {
+        return;
+    };
+    if array.kind() == SyntaxKind::Identifier {
+        events.extend(
+            values
+                .into_iter()
+                .filter(|value| value.kind() != SyntaxKind::SpreadElement)
+                .map(|value| StorageEvent::ArrayPush(array, value)),
+        );
+    }
+}
+
+/// The arrays in `node` whose items change in place: `rows[i][j] = value` and
+/// `rows[i].push(value)`.
+fn arrays_of_changed_rows(node: Node, names: &mut Vec<Node>) {
+    let row = match node.kind() {
+        SyntaxKind::BinaryExpression
+            if local_assignment_operator(node.operator_token().kind())
+                && node.left().kind() == SyntaxKind::ElementAccessExpression =>
+        {
+            node.left().expression()
+        }
+        SyntaxKind::PrefixUnaryExpression | SyntaxKind::PostfixUnaryExpression
+            if node.operand().kind() == SyntaxKind::ElementAccessExpression =>
+        {
+            node.operand().expression()
+        }
+        SyntaxKind::CallExpression
+            if node.expression().kind() == SyntaxKind::PropertyAccessExpression =>
+        {
+            node.expression().expression()
+        }
+        _ => node,
+    };
+    if row != node
+        && row.kind() == SyntaxKind::ElementAccessExpression
+        && row.expression().kind() == SyntaxKind::Identifier
+    {
+        names.push(row.expression());
+    }
+    node.for_each_child(&mut |child| {
+        arrays_of_changed_rows(child, names);
+        false
+    });
 }
 
 fn storage_events(node: Node, root: Node, events: &mut Vec<StorageEvent>) {
@@ -56,24 +119,23 @@ fn storage_events(node: Node, root: Node, events: &mut Vec<StorageEvent>) {
         && node.left().kind() == SyntaxKind::ElementAccessExpression
         && node.right().kind() == SyntaxKind::Identifier
     {
+        array_stores(node, events);
         events.push(StorageEvent::ContextualArrayElement(
             node.right(),
             node.left().expression(),
         ));
-    } else if node.kind() == SyntaxKind::CallExpression {
+    } else {
+        array_stores(node, events);
+    }
+    if node.kind() == SyntaxKind::CallExpression {
         let member = node.expression();
         if member.kind() == SyntaxKind::PropertyAccessExpression && member.name().text() == "push" {
             for argument in node.arguments() {
-                if argument.kind() != SyntaxKind::SpreadElement {
-                    if member.expression().kind() == SyntaxKind::Identifier {
-                        events.push(StorageEvent::ArrayPush(member.expression(), argument));
-                    }
-                    if argument.kind() == SyntaxKind::Identifier {
-                        events.push(StorageEvent::ContextualArrayElement(
-                            argument,
-                            member.expression(),
-                        ));
-                    }
+                if argument.kind() == SyntaxKind::Identifier {
+                    events.push(StorageEvent::ContextualArrayElement(
+                        argument,
+                        member.expression(),
+                    ));
                 }
             }
         }
@@ -116,6 +178,10 @@ fn captured_assignment_events(
                     | SyntaxKind::FunctionExpression
                     | SyntaxKind::ArrowFunction
                     | SyntaxKind::MethodDeclaration
+                    | SyntaxKind::Constructor
+                    | SyntaxKind::GetAccessor
+                    | SyntaxKind::SetAccessor
+                    | SyntaxKind::PropertyDeclaration
             ));
     if inside_nested_function
         && node.kind() == SyntaxKind::BinaryExpression
@@ -123,6 +189,9 @@ fn captured_assignment_events(
         && node.left().kind() == SyntaxKind::Identifier
     {
         events.push(StorageEvent::Assignment(node));
+    }
+    if inside_nested_function {
+        array_stores(node, events);
     }
     node.for_each_child(&mut |child| {
         captured_assignment_events(child, root, inside_nested_function, events);
@@ -397,23 +466,23 @@ impl Lowerer<'_> {
                 } else {
                     class.name()
                 };
-                if let Some(class_name) = self.source_class_name(binding) {
-                    if let Some(storage) = self.field_type(&class_name, node.name().text()) {
-                        let arrays = match storage {
-                            Type::Array { elem } => vec![*elem],
-                            Type::Union { union_id } => self.unions[union_id]
-                                .arms
-                                .iter()
-                                .filter_map(|arm| match arm {
-                                    Type::Array { elem } => Some((**elem).clone()),
-                                    _ => None,
-                                })
-                                .collect(),
-                            _ => Vec::new(),
-                        };
-                        if let [element] = arrays.as_slice() {
-                            return Some(element.clone());
-                        }
+                if let Some(class_name) = self.source_class_name(binding)
+                    && let Some(storage) = self.field_type(&class_name, node.name().text())
+                {
+                    let arrays = match storage {
+                        Type::Array { elem } => vec![*elem],
+                        Type::Union { union_id } => self.unions[union_id]
+                            .arms
+                            .iter()
+                            .filter_map(|arm| match arm {
+                                Type::Array { elem } => Some((**elem).clone()),
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    if let [element] = arrays.as_slice() {
+                        return Some(element.clone());
                     }
                 }
             }
@@ -501,7 +570,9 @@ impl Lowerer<'_> {
             && self.ty(declaration.name()).ok() == Some(Type::F64)
             && self.ty(initializer.argument_expression()).ok() == Some(Type::F64)
         {
-            return self.undefined_storage_type(Type::F64, initializer).map(Some);
+            return self
+                .undefined_storage_type(Type::F64, initializer)
+                .map(Some);
         }
         if !declaration.type_().is_nil() {
             return Ok(None);
@@ -568,6 +639,25 @@ impl Lowerer<'_> {
                     && !matches!(projected, Type::Null | Type::Undefined | Type::Void)
                     && self.unions[*union_id].arms.contains(&projected)
                 {
+                    // TypeScript infers number for arithmetic on two erased
+                    // operands. That declaration is not a flow guard: the
+                    // computed value can be a BigInt when both inputs are.
+                    if projected == Type::F64
+                        && self.unions[*union_id].arms.contains(&Type::Bigint)
+                        && symbol != 0
+                    {
+                        let declared = self
+                            .checker
+                            .get_type_of_symbol(source_frontend::prelude::SymbolId(symbol));
+                        if self
+                            .checker
+                            .ty(declared)
+                            .flags
+                            .intersects(TypeFlags::NUMBER_LIKE)
+                        {
+                            return Some(ty);
+                        }
+                    }
                     // Planning runs before statement lowering, so it has no
                     // `var_defined` facts yet. The checker still exposes a
                     // point-in-time guard such as `if (value === undefined)
@@ -663,7 +753,23 @@ impl Lowerer<'_> {
             .iter()
             .map(|element| self.planned_assignment_value(element))
             .collect::<Option<Vec<_>>>()?;
+        // A row of like values is an ordinary array.
+        if elements.iter().all(|element| *element == elements[0]) {
+            return Some(Type::Array {
+                elem: Box::new(elements[0].clone()),
+            });
+        }
         self.intern_tuple(elements)
+    }
+
+    /// Whether `arms` name arrays of different layouts.
+    fn unlike_sequences(&self, arms: &[Type]) -> bool {
+        let mut sequences = arms.iter().filter(|arm| {
+            matches!(arm, Type::Array { .. })
+                || matches!(arm, Type::Record { shape_id } if self.records[*shape_id].tuple)
+        });
+        let first = sequences.next();
+        sequences.any(|arm| Some(arm) != first)
     }
 
     /// Mutable locals need one owning cell layout across every assignment.
@@ -706,9 +812,12 @@ impl Lowerer<'_> {
             }
         }
         let mut initial = HashMap::new();
+        // Erased by an assignment, whatever the initializer would hold.
+        let mut erased = HashSet::new();
         let mut inferred_javascript = HashSet::new();
         let mut contextual_elements = HashSet::new();
         let mut widened_arrays = HashSet::new();
+        let mut changed_rows = None;
         for event in events {
             match event {
                 StorageEvent::Declaration(declaration) => {
@@ -732,7 +841,10 @@ impl Lowerer<'_> {
                     {
                         contextual_elements.insert(symbol);
                     }
-                    let checker_storage = if inferred && raw_initializer.is_nil() {
+                    let checker_storage = if inferred
+                        && raw_initializer.is_nil()
+                        && !self.reassigned.opened.contains(&declaration)
+                    {
                         Ok(Type::Undefined)
                     } else {
                         self.storage_type(declaration.name())
@@ -787,14 +899,15 @@ impl Lowerer<'_> {
                     } else {
                         false
                     };
-                    let storage = if !raw_initializer.is_nil()
-                        && (self.inferred_nonnull_array_element(declaration)
-                            || self.inferred_nonnull_array_removal(declaration)
-                            || self.native_dynamic_result_call(raw_initializer)
-                            || self.intersection_receiver_call(raw_initializer)
-                            || self.native_weak_reference_constructor(raw_initializer)
-                            || self.erased_regex_exec(raw_initializer)
-                            || self.native_computed_symbol_result_call(raw_initializer))
+                    let storage = if self.reassigned.opened.contains(&declaration)
+                        || (!raw_initializer.is_nil()
+                            && (self.inferred_nonnull_array_element(declaration)
+                                || self.inferred_nonnull_array_removal(declaration)
+                                || self.native_dynamic_result_call(raw_initializer)
+                                || self.intersection_receiver_call(raw_initializer)
+                                || self.native_weak_reference_constructor(raw_initializer)
+                                || self.erased_regex_exec(raw_initializer)
+                                || self.native_computed_symbol_result_call(raw_initializer)))
                     {
                         Ok(Type::Dyn)
                     } else if let Some(symbol) = symbol_storage {
@@ -810,6 +923,7 @@ impl Lowerer<'_> {
                         // record projection.
                         Ok(object)
                     } else if matches!(&checker_storage, Ok(Type::Dyn) | Err(_))
+                        && !self.native_dynamic_values.contains(&symbol)
                         && let Some(planned) = planned_initializer_storage
                     {
                         // The checker may expose an imported JSDoc interface
@@ -817,7 +931,10 @@ impl Lowerer<'_> {
                         // though the JavaScript initializer has a concrete
                         // declared implementation ABI. The cell owns that
                         // initializer value, so retain its planned layout.
-                        Ok(planned)
+                        Ok(match self.reassigned.cleared.get(&declaration).copied() {
+                            Some(missing) => self.nullable_type(planned, missing),
+                            None => planned,
+                        })
                     } else if let Some(element) = indexed_element {
                         Ok(element)
                     } else {
@@ -843,6 +960,9 @@ impl Lowerer<'_> {
                         self.var_types.insert(symbol, ty);
                         if inferred {
                             inferred_javascript.insert(symbol);
+                        }
+                        if self.reassigned.refilled.contains(&declaration) {
+                            widened_arrays.insert(symbol);
                         }
                     }
                 }
@@ -894,6 +1014,9 @@ impl Lowerer<'_> {
                             continue;
                         }
                     }
+                    if value == Type::Dyn && inferred_javascript.contains(&symbol) {
+                        erased.insert(symbol);
+                    }
                     if current == value {
                         continue;
                     }
@@ -908,6 +1031,13 @@ impl Lowerer<'_> {
                     match value {
                         Type::Union { union_id } => arms.extend(self.unions[union_id].arms.clone()),
                         ty => arms.push(ty),
+                    }
+                    if self.unlike_sequences(&arms) {
+                        // `parts = ["{"]` replaces an array of another layout.
+                        // Every method and store works on whichever is there.
+                        erased.insert(symbol);
+                        self.var_types.insert(symbol, Type::Dyn);
+                        continue;
                     }
                     if let Some(storage) = self.intern_union(arms) {
                         self.var_types.insert(symbol, storage);
@@ -976,22 +1106,67 @@ impl Lowerer<'_> {
                     if !inferred_javascript.contains(&symbol) || widened_arrays.contains(&symbol) {
                         continue;
                     }
-                    let Some(Type::Array { elem }) = self.var_types.get(&symbol).cloned() else {
-                        continue;
+                    // `var parts; parts = [""]; parts.push(nested)` also holds
+                    // the undefined it started with.
+                    let (elem, mut arms) = match self.var_types.get(&symbol).cloned() {
+                        Some(Type::Array { elem }) => (elem, Vec::new()),
+                        Some(Type::Union { union_id }) => {
+                            let mut arms = self.unions[union_id].arms.clone();
+                            let Some(index) = arms
+                                .iter()
+                                .position(|arm| matches!(arm, Type::Array { .. }))
+                            else {
+                                continue;
+                            };
+                            let Type::Array { elem } = arms.remove(index) else {
+                                unreachable!()
+                            };
+                            if !arms
+                                .iter()
+                                .all(|arm| matches!(arm, Type::Null | Type::Undefined))
+                            {
+                                continue;
+                            }
+                            (elem, arms)
+                        }
+                        _ => continue,
                     };
-                    let Some(value) = self.planned_array_push_value(argument) else {
-                        continue;
+                    // An item without a planned layout still lands in the
+                    // array: use its own type, or keep every slot dynamic.
+                    let value = self
+                        .planned_array_push_value(argument)
+                        .or_else(|| self.ty(argument).ok())
+                        .unwrap_or(Type::Dyn);
+                    let value = if matches!(value, Type::Record { shape_id } if self.records[shape_id].tuple)
+                        && changed_rows
+                            .get_or_insert_with(|| {
+                                let mut names = Vec::new();
+                                arrays_of_changed_rows(function.body(), &mut names);
+                                names
+                                    .into_iter()
+                                    .map(|name| self.symbol(name))
+                                    .collect::<HashSet<_>>()
+                            })
+                            .contains(&symbol)
+                    {
+                        Type::Array {
+                            elem: Box::new(Type::Dyn),
+                        }
+                    } else {
+                        value
                     };
                     // The checker exposes a context-free empty JavaScript
                     // literal as an uninhabited/undefined element slot. Like
                     // `Dyn`, that is only a placeholder until the first
                     // concrete push; it must not become the array's permanent
                     // native ABI.
-                    let next = if *elem == Type::Dyn && value == Type::Undefined {
-                        // `undefined` is also the checker port's failure
-                        // sentinel for some unannotated JS bindings. It is not
-                        // evidence strong enough to narrow an erased array.
-                        continue;
+                    //
+                    // `undefined` is also the checker port's failure sentinel
+                    // for some unannotated JS bindings, so it says nothing
+                    // about the item and keeps the slots dynamic too.
+                    let next = if matches!(value, Type::Dyn | Type::Undefined | Type::Void) {
+                        widened_arrays.insert(symbol);
+                        Type::Dyn
                     } else if matches!(*elem, Type::Dyn | Type::Undefined) {
                         value
                     } else if *elem == value {
@@ -1000,12 +1175,17 @@ impl Lowerer<'_> {
                         widened_arrays.insert(symbol);
                         Type::Dyn
                     };
-                    self.var_types.insert(
-                        symbol,
-                        Type::Array {
-                            elem: Box::new(next),
-                        },
-                    );
+                    let mut storage = Type::Array {
+                        elem: Box::new(next),
+                    };
+                    if !arms.is_empty() {
+                        arms.push(storage);
+                        let Some(union) = self.intern_union(arms) else {
+                            continue;
+                        };
+                        storage = union;
+                    }
+                    self.var_types.insert(symbol, storage);
                 }
                 StorageEvent::ContextualArrayElement(argument, receiver) => {
                     let symbol = self.symbol(argument);
@@ -1049,7 +1229,7 @@ impl Lowerer<'_> {
         }
         for (symbol, original) in initial {
             if let Some(storage) = self.var_types.get(&symbol)
-                && *storage != original
+                && (*storage != original || (*storage == Type::Dyn && erased.contains(&symbol)))
             {
                 self.planned_local_storage.insert(symbol, storage.clone());
             }
@@ -1274,7 +1454,11 @@ impl Lowerer<'_> {
             && left.index_value.is_none()
             && right.index_value.is_none()
             && !left.fields.is_empty()
-            && left.fields.iter().map(|f| &f.name).eq(right.fields.iter().map(|f| &f.name))
+            && left
+                .fields
+                .iter()
+                .map(|f| &f.name)
+                .eq(right.fields.iter().map(|f| &f.name))
     }
 
     pub(super) fn call_record_storage(&self, source: &Type, inferred: &Type) -> bool {

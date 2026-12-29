@@ -30,6 +30,7 @@ impl Helper {
             function: Function {
                 is_async: false,
                 generator: None,
+                adopts: None,
                 rest: false,
                 name: kind.into(),
                 params,

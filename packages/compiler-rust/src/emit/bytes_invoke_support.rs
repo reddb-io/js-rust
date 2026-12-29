@@ -109,6 +109,44 @@ fn native_bytes_invoke(
                 number(3, 0.0),
             ))
         }
+        // Buffer.prototype.indexOf and its relatives look for text, for
+        // bytes or for one byte value.
+        "indexOf" | "lastIndexOf" | "includes" if buffer => {
+            let forward = method != "lastIndexOf";
+            let (offset, encoding) = match (arg(1), arg(2)) {
+                (NativeValue::String(encoding), _) => (f64::NAN, encoding),
+                (offset, encoding) => (
+                    match offset {
+                        NativeValue::Undefined => f64::NAN,
+                        value => native_compare_number(&value),
+                    },
+                    match encoding {
+                        NativeValue::Undefined => runtime::string("utf8"),
+                        value => native_value_string(value),
+                    },
+                ),
+            };
+            let needle = match arg(0) {
+                NativeValue::Number(value) => Err(value),
+                NativeValue::String(text) => Ok(runtime::buffer_from_string(&text, &encoding)),
+                value => Ok(native_value_bytes(&value).unwrap_or_else(|| {
+                    runtime::throw_type_error_code(
+                        "The \"value\" argument must be one of type number or string or an instance of Buffer or Uint8Array.".into(),
+                        "ERR_INVALID_ARG_TYPE",
+                    )
+                })),
+            };
+            let found = match needle {
+                Err(value) => runtime::bytes_index_of_num(bytes, value, offset, forward),
+                Ok(needle) => {
+                    let wide = ["ucs2", "ucs-2", "utf16le", "utf-16le"]
+                        .iter()
+                        .any(|name| encoding.to_utf8_lossy().eq_ignore_ascii_case(name));
+                    runtime::bytes_index_of(bytes, &needle, offset, if wide { 2.0 } else { 1.0 }, forward)
+                }
+            };
+            if method == "includes" { NativeValue::Boolean(found >= 0.0) } else { NativeValue::Number(found) }
+        }
         "equals" if buffer => {
             let Some(other) = native_value_bytes(&arg(0)) else {
                 runtime::throw_type_error_code(
@@ -118,34 +156,30 @@ fn native_bytes_invoke(
             };
             NativeValue::Boolean(runtime::bytes_equals(bytes, &other))
         }
-        "readUInt8" | "readUint8" if buffer => {
-            NativeValue::Number(runtime::bytes_read_num_var(bytes, "ube", number(0, 0.0), 1.0))
-        }
-        "readUInt16BE" | "readUint16BE" if buffer => {
-            NativeValue::Number(runtime::bytes_read_num_var(bytes, "ube", number(0, 0.0), 2.0))
-        }
-        "readUInt32BE" | "readUint32BE" if buffer => {
-            NativeValue::Number(runtime::bytes_read_num_var(bytes, "ube", number(0, 0.0), 4.0))
-        }
-        // `value = +value` (undefined writes 0 via NaN); offset defaults to 0.
-        "writeUInt8" | "writeUint8" | "writeUInt16BE" | "writeUint16BE" | "writeUInt32BE"
-        | "writeUint32BE"
-            if buffer =>
-        {
-            let width = if method.contains("32") {
-                4.0
-            } else if method.contains("16") {
-                2.0
-            } else {
-                1.0
-            };
-            NativeValue::Number(runtime::bytes_write_num_var(
-                bytes,
-                "ube",
-                number(0, f64::NAN),
-                number(1, 0.0),
-                width,
-            ))
+        // Numeric accessors, with the offset defaulting to 0. Writes take
+        // `value = +value` (undefined writes NaN's bits, or 0 for integers).
+        name if buffer && native_buffer_numeric_method(name).is_some() => {
+            let (write, kind) = native_buffer_numeric_method(name).expect("checked numeric method");
+            let variable = matches!(kind, "ube" | "ule" | "ibe" | "ile");
+            NativeValue::Number(match (write, variable) {
+                (true, true) => runtime::bytes_write_num_var(
+                    bytes,
+                    kind,
+                    number(0, f64::NAN),
+                    number(1, f64::NAN),
+                    number(2, f64::NAN),
+                ),
+                (true, false) => {
+                    runtime::bytes_write_num(bytes, kind, number(0, f64::NAN), number(1, 0.0))
+                }
+                (false, true) => runtime::bytes_read_num_var(
+                    bytes,
+                    kind,
+                    number(0, f64::NAN),
+                    number(1, f64::NAN),
+                ),
+                (false, false) => runtime::bytes_read_num(bytes, kind, number(0, 0.0)),
+            })
         }
         // Buffer.prototype's per-encoding internals: `xSlice(start, end)` and
         // `xWrite(string, offset, length)`.
@@ -160,6 +194,7 @@ fn native_bytes_invoke(
                 number(1, f64::MAX),
             ))
         }
+        "write" if buffer => NativeValue::Number(native_buffer_write_dynamic(bytes, args.to_vec())),
         "utf8Write" | "ucs2Write" | "latin1Write" | "asciiWrite" | "hexWrite" | "base64Write"
         | "base64urlWrite"
             if buffer =>
@@ -187,25 +222,40 @@ fn native_bytes_invoke(
 fn native_bytes_has_method(bytes: &runtime::JsBytes<u8>, method: &str) -> bool {
     let buffer = runtime::bytes_is_buffer(bytes);
     matches!(method, "toString" | "slice" | "subarray" | "copyWithin")
-        || (buffer
-            && matches!(
-                method,
-                "copy"
-                    | "equals"
-                    | "readUInt8"
-                    | "readUint8"
-                    | "readUInt16BE"
-                    | "readUint16BE"
-                    | "readUInt32BE"
-                    | "readUint32BE"
-                    | "writeUInt8"
-                    | "writeUint8"
-                    | "writeUInt16BE"
-                    | "writeUint16BE"
-                    | "writeUInt32BE"
-                    | "writeUint32BE"
-            ))
+        || (buffer && matches!(method, "copy" | "equals" | "write"))
+        || (buffer && native_buffer_numeric_method(method).is_some())
         || (buffer && !native_buffer_internal_encoding(method).is_empty())
+}
+
+/// `readInt32BE`-style accessors as (writes, numeric kind); the `ube`/`ibe`
+/// families take their byte length as an operand.
+fn native_buffer_numeric_method(method: &str) -> Option<(bool, &'static str)> {
+    let (write, name) = match method.strip_prefix("read") {
+        Some(name) => (false, name),
+        None => (true, method.strip_prefix("write")?),
+    };
+    let kind = match name {
+        "Int8" => "i8",
+        "UInt8" | "Uint8" => "u8",
+        "Int16BE" => "i16be",
+        "Int16LE" => "i16le",
+        "UInt16BE" | "Uint16BE" => "u16be",
+        "UInt16LE" | "Uint16LE" => "u16le",
+        "Int32BE" => "i32be",
+        "Int32LE" => "i32le",
+        "UInt32BE" | "Uint32BE" => "u32be",
+        "UInt32LE" | "Uint32LE" => "u32le",
+        "FloatBE" => "f32be",
+        "FloatLE" => "f32le",
+        "DoubleBE" => "f64be",
+        "DoubleLE" => "f64le",
+        "IntBE" => "ibe",
+        "IntLE" => "ile",
+        "UIntBE" | "UintBE" => "ube",
+        "UIntLE" | "UintLE" => "ule",
+        _ => return None,
+    };
+    Some((write, kind))
 }
 
 /// The encoding of a `utf8Slice`/`latin1Write`-style internal, else "".
@@ -247,21 +297,26 @@ fn native_typed_from_dynamic<T: runtime::ByteElement>(
                 .collect::<Vec<_>>();
             runtime::bytes_from_array::<T>(&runtime::array_new(numbers))
         }
-        other => {
-            let count = native_compare_number(&native_value_get(other.clone(), runtime::string("length")));
-            let count = if count.is_finite() && count > 0.0 { count as usize } else { 0 };
-            let numbers = (0..count)
-                .map(|index| native_compare_number(&native_value_get(other.clone(), runtime::string(&index.to_string()))))
-                .collect::<Vec<_>>();
-            runtime::bytes_from_array::<T>(&runtime::array_new(numbers))
+        other if !native_value_test(&other, "objectInstance") => {
+            runtime::bytes_alloc::<T>(native_compare_number(&other))
         }
+        other => runtime::bytes_from_array::<T>(&runtime::array_new(
+            if native_value_test(&other, "map") || native_value_test(&other, "set") {
+                runtime::array_values(&native_value_iterable_drained(other))
+                    .iter()
+                    .map(native_compare_number)
+                    .collect()
+            } else {
+                native_typed_source_numbers(&other)
+            },
+        )),
     }
 }
 
 /// %TypedArray%.prototype methods any erased typed array answers (Emscripten's
 /// `HEAP8.set(array, pointer)`, `HEAPU8.subarray(a, b)`).
 fn native_typed_generic_method(method: &str) -> bool {
-    matches!(method, "set" | "subarray" | "slice" | "fill" | "indexOf" | "includes" | "at" | "join")
+    matches!(method, "set" | "subarray" | "slice" | "fill" | "indexOf" | "lastIndexOf" | "includes" | "at" | "join")
 }
 
 fn native_typed_source_numbers(source: &NativeValue) -> Vec<f64> {
@@ -324,6 +379,9 @@ fn native_typed_generic_invoke<T: runtime::ByteElement>(
             }
             wrap(bytes.clone())
         }
+        // Elements are numbers and nothing is converted: "1" is never found.
+        "indexOf" | "lastIndexOf" if !matches!(arg(0), NativeValue::Number(_)) => NativeValue::Number(-1.0),
+        "includes" if !matches!(arg(0), NativeValue::Number(_)) => NativeValue::Boolean(false),
         "indexOf" | "includes" => {
             let target = native_compare_number(&arg(0));
             let start = relative(1, 0.0);
@@ -341,6 +399,22 @@ fn native_typed_generic_invoke<T: runtime::ByteElement>(
             } else {
                 NativeValue::Number(found)
             }
+        }
+        "lastIndexOf" => {
+            let target = native_compare_number(&arg(0));
+            let from = match args.get(1) {
+                None => length - 1.0,
+                Some(value) => {
+                    let number = native_compare_number(value);
+                    let integer = if number.is_nan() { 0.0 } else { number.trunc() };
+                    if integer < 0.0 { length + integer } else { integer.min(length - 1.0) }
+                }
+            };
+            let mut index = from;
+            while index >= 0.0 && runtime::bytes_get(bytes, index) != target {
+                index -= 1.0;
+            }
+            NativeValue::Number(if index >= 0.0 { index } else { -1.0 })
         }
         "at" => {
             let index = native_compare_number(&arg(0));

@@ -40,6 +40,13 @@ impl<'a> Layout<'a> {
     }
 }
 
+impl Layout<'_> {
+    /// The storage group of a global and its slot there.
+    pub(super) fn slot(&self, id: &str) -> (usize, usize) {
+        self.globals[id]
+    }
+}
+
 pub(super) fn definitions(module: &Emission<'_>, output: &mut String) {
     let layout = &module.storage;
     if !layout.lazy.is_empty() {
@@ -109,9 +116,13 @@ fn native_global_clear<T>(slots: &'static NativeBindingSlots<T>, index: usize) {
             writeln!(output, "thread_local! {{ static GLOBAL_{group}: Vec<std::cell::RefCell<Option<{ty}>>> = (0..{count}).map(|_| std::cell::RefCell::new(None)).collect(); }}").unwrap();
         }
     }
+    module_resets(module, output);
     output.push_str("fn clear_module_storage() {\n");
     if module.cached_namespaces {
         output.push_str("NATIVE_MODULE_NAMESPACES.with(|slots| slots.borrow_mut().clear());\n");
+    }
+    if !module.node_modules.is_empty() {
+        output.push_str("NATIVE_NODE_OBJECTS.with(|slots| slots.borrow_mut().clear());\nNATIVE_ZLIB_CONSTANTS_OBJECT.with(|slot| slot.borrow_mut().take());\n");
     }
     // These objects keep the Buffer exports and their property descriptors
     // alive for identity checks. Release both roots before the heap audit.
@@ -131,6 +142,76 @@ fn native_global_clear<T>(slots: &'static NativeBindingSlots<T>, index: usize) {
         writeln!(output, "native_global_clear(&GLOBAL_{group}, {index});").unwrap();
     }
     output.push_str("}\n");
+}
+
+/// A CommonJS module that runs again starts with fresh bindings: the ones its
+/// statements initialize are empty, and its hoisted ones have their first value.
+fn module_resets(module: &Emission<'_>, output: &mut String) {
+    let mut resets = std::collections::BTreeSet::new();
+    module.visit_expressions(&mut |value| {
+        if let Expr::Intrinsic { name, args, .. } = value
+            && name == "module.reset"
+            && let [Expr::NumLit { value, .. }] = args.as_slice()
+        {
+            resets.insert(*value as usize);
+        }
+    });
+    if resets.is_empty() {
+        return;
+    }
+    let mut own = HashMap::<&str, Vec<&str>>::new();
+    let mut hoisted = HashMap::<&str, Vec<(&str, &Expr, &Function)>>::new();
+    let mut files = HashMap::new();
+    for function in &module.functions {
+        let name = function
+            .name
+            .strip_suffix("_body")
+            .unwrap_or(&function.name);
+        let entry = function.name == module.entry;
+        if !entry && !name.starts_with("cjs") {
+            continue;
+        }
+        files.insert(name, function.loc.file.as_str());
+        for statement in &function.body {
+            if let Stmt::Assign {
+                local_id,
+                value,
+                initializes_global: true,
+                loc,
+            } = statement
+            {
+                if entry {
+                    let hoisted = hoisted.entry(&loc.file).or_default();
+                    hoisted.push((local_id, value, function));
+                } else {
+                    own.entry(name).or_default().push(local_id);
+                }
+            }
+        }
+    }
+    for index in resets {
+        let name = format!("cjs{index}");
+        let own = own.get(name.as_str()).into_iter().flatten().copied();
+        let hoisted = files
+            .get(name.as_str())
+            .and_then(|file| hoisted.get(file))
+            .map_or(&[][..], Vec::as_slice);
+        writeln!(output, "fn native_module_reset_{index}() {{").unwrap();
+        for id in own.chain(hoisted.iter().map(|(id, ..)| *id)) {
+            let (group, slot) = module.storage.globals[id];
+            writeln!(output, "native_global_clear(&GLOBAL_{group}, {slot});").unwrap();
+        }
+        for (id, value, function) in hoisted {
+            let (group, slot) = module.storage.globals[*id];
+            let value = super::expr(value, function, module);
+            writeln!(
+                output,
+                "native_global_write(&GLOBAL_{group}, {slot}, {value}, None);"
+            )
+            .unwrap();
+        }
+        output.push_str("}\n");
+    }
 }
 
 pub(super) fn cache(module: &Emission<'_>, index: usize) -> String {

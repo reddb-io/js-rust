@@ -6,34 +6,45 @@ impl runtime::HeapValue for NativeRegexGroups {
     }
 }
 
+// Every array type instantiates this function, so it only reads the row.
 fn native_regex_metadata<T: runtime::ArrayElement>(row: &runtime::JsArray<T>, key: &runtime::JsString) -> Option<NativeValue> {
     if key == "groups" {
         let (owner, groups) = runtime::array_regex_group_values(row)?;
-        if groups.is_empty() {
-            return Some(NativeValue::Undefined);
-        }
-        if let Some(cached) = runtime::weak_map_get::<NativeRegexGroups>(&owner, &owner) {
-            return Some(cached.0);
-        }
-        let object = NativeValue::Object(runtime::Gc::new(NativeMap {
-            null_prototype: true,
-            symbol_properties: None,
-            entries: groups.into_iter().map(|(name, value)| {
-                (name, value.map(NativeValue::String).unwrap_or(NativeValue::Undefined))
-            }).collect(),
-            hash_index: NativeHashIndex::default(),
-        }));
-        runtime::weak_map_set(&owner, &owner, NativeRegexGroups(object.clone()));
-        return Some(object);
+        return Some(native_regex_groups(owner, groups));
     }
-    if key == "indices" && runtime::array_regex_metadata(row).is_some() {
-        runtime::throw_type_error("js-rust: native RegExp result indices are not supported yet".into());
-    }
-    if key == "index" {
-        return Some(runtime::array_regex_metadata(row).map(|(index, _)| NativeValue::Number(index)).unwrap_or(NativeValue::Undefined));
-    }
-    if key == "input" {
-        return Some(runtime::array_regex_metadata(row).map(|(_, input)| NativeValue::String(input)).unwrap_or(NativeValue::Undefined));
+    if key == "indices" || key == "index" || key == "input" {
+        return native_regex_match_field(runtime::array_regex_metadata(row), key);
     }
     None
+}
+fn native_regex_groups(owner: runtime::WeakKey, groups: Vec<(runtime::JsString, Option<runtime::JsString>)>) -> NativeValue {
+    if groups.is_empty() {
+        return NativeValue::Undefined;
+    }
+    if let Some(cached) = runtime::weak_map_get::<NativeRegexGroups>(&owner, &owner) {
+        return cached.0;
+    }
+    let object = NativeValue::Object(runtime::Gc::new(NativeMap {
+        null_prototype: true,
+        symbol_properties: None,
+        entries: groups.into_iter().map(|(name, value)| {
+            (name, value.map(NativeValue::String).unwrap_or(NativeValue::Undefined))
+        }).collect(),
+        hash_index: NativeHashIndex::default(),
+    }));
+    runtime::weak_map_set(&owner, &owner, NativeRegexGroups(object.clone()));
+    object
+}
+fn native_regex_match_field(found: Option<(f64, runtime::JsString)>, key: &runtime::JsString) -> Option<NativeValue> {
+    if key == "indices" {
+        if found.is_some() {
+            runtime::throw_type_error("js-rust: native RegExp result indices are not supported yet".into());
+        }
+        return None;
+    }
+    Some(match found {
+        Some((index, _)) if key == "index" => NativeValue::Number(index),
+        Some((_, input)) => NativeValue::String(input),
+        None => NativeValue::Undefined,
+    })
 }
